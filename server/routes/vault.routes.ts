@@ -108,6 +108,17 @@ vaultRouter.get('/joint-vaults', (req: Request, res: Response) => {
   res.json(vaults);
 });
 
+vaultRouter.get('/joint-vaults/:vaultId', asyncHandler(async (req: Request, res: Response) => {
+  const auth = getAuth(req);
+  const { vaultId } = req.params;
+  const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+  if (!summary) {
+    res.status(404).json({ error: 'Vault not found or access denied' });
+    return;
+  }
+  res.json(summary);
+}));
+
 vaultRouter.post('/joint-vaults', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const body = req.body || {};
@@ -373,6 +384,107 @@ vaultRouter.post('/joint-vaults/:vaultId/settlements', asyncHandler(async (req: 
     const status = err?.status || 400;
     const code = err?.code || 'SETTLEMENT_ERROR';
     const msg = err instanceof Error ? err.message : 'Failed to record settlement';
+    res.status(status).json({ error: msg, code });
+  }
+}));
+
+vaultRouter.post('/joint-vaults/:vaultId/withdrawals', asyncHandler(async (req: Request, res: Response) => {
+  const auth = getAuth(req);
+  const { vaultId } = req.params;
+  const body = req.body || {};
+
+  try {
+    const { request: withdrawalRequest, idempotent } = await vaultBackendService.createWithdrawalRequest(
+      vaultId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
+      {
+        amountPaise: body.amountPaise,
+        reason: body.reason,
+        requestId: body.requestId,
+      }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.status(idempotent ? 200 : 201).json({ withdrawalRequest, summary, idempotent });
+  } catch (err: any) {
+    const status = err?.status || 400;
+    const code = err?.code || 'WITHDRAWAL_ERROR';
+    const msg = err instanceof Error ? err.message : 'Failed to create withdrawal request';
+    res.status(status).json({ error: msg, code });
+  }
+}));
+
+vaultRouter.post('/joint-vaults/:vaultId/withdrawals/:requestId/approve', asyncHandler(async (req: Request, res: Response) => {
+  const auth = getAuth(req);
+  const { vaultId, requestId } = req.params;
+  const body = req.body || {};
+
+  try {
+    const { request: withdrawalRequest, idempotent } = await vaultBackendService.approveWithdrawalRequest(
+      vaultId,
+      requestId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
+      { requestId: body.requestId }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.json({ withdrawalRequest, summary, idempotent });
+  } catch (err: any) {
+    const status = err?.status || 400;
+    const code = err?.code || 'WITHDRAWAL_ERROR';
+    const msg = err instanceof Error ? err.message : 'Failed to approve withdrawal request';
+    res.status(status).json({ error: msg, code });
+  }
+}));
+
+vaultRouter.post('/joint-vaults/:vaultId/withdrawals/:requestId/reject', asyncHandler(async (req: Request, res: Response) => {
+  const auth = getAuth(req);
+  const { vaultId, requestId } = req.params;
+  const body = req.body || {};
+
+  try {
+    const withdrawalRequest = await vaultBackendService.rejectWithdrawalRequest(
+      vaultId,
+      requestId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
+      { reason: body.reason }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.json({ withdrawalRequest, summary });
+  } catch (err: any) {
+    const status = err?.status || 400;
+    const code = err?.code || 'WITHDRAWAL_ERROR';
+    const msg = err instanceof Error ? err.message : 'Failed to reject withdrawal request';
+    res.status(status).json({ error: msg, code });
+  }
+}));
+
+vaultRouter.post('/joint-vaults/:vaultId/withdrawals/:requestId/cancel', asyncHandler(async (req: Request, res: Response) => {
+  const auth = getAuth(req);
+  const { vaultId, requestId } = req.params;
+
+  try {
+    const withdrawalRequest = await vaultBackendService.cancelWithdrawalRequest(
+      vaultId,
+      requestId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.json({ withdrawalRequest, summary });
+  } catch (err: any) {
+    const status = err?.status || 400;
+    const code = err?.code || 'WITHDRAWAL_ERROR';
+    const msg = err instanceof Error ? err.message : 'Failed to cancel withdrawal request';
     res.status(status).json({ error: msg, code });
   }
 }));

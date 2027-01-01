@@ -117,6 +117,31 @@ export interface VaultSettlement {
   createdAt: string;
 }
 
+export type VaultWithdrawalStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface VaultWithdrawalRequest {
+  id: string;
+  vaultId: string;
+  amountPaise: number;
+  currency: CurrencyCode;
+  reason?: string;
+  requestedByUid: string;
+  requestedByName: string;
+  status: VaultWithdrawalStatus;
+  createdAt: string;
+  updatedAt: string;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectedByUid?: string;
+  rejectedByName?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  cancelledByUid?: string;
+  cancelledAt?: string;
+  requestId?: string;
+}
+
 export type VaultActivityType =
   | 'vault_created'
   | 'member_joined'
@@ -125,6 +150,10 @@ export type VaultActivityType =
   | 'expense_added'
   | 'expense_reversed'
   | 'settlement_recorded'
+  | 'withdrawal_requested'
+  | 'withdrawal_approved'
+  | 'withdrawal_rejected'
+  | 'withdrawal_cancelled'
   | 'ratio_updated'
   | 'milestone_achieved'
   | 'member_left'
@@ -196,5 +225,10 @@ export interface VaultSummary {
   recentActivity: VaultActivity[];
   reversedContributionIds?: string[];
   reversedExpenseIds?: string[];
+  totalWithdrawnPaise?: number;
+  currentBalancePaise?: number;
+  pendingWithdrawalPaise?: number;
+  availableForWithdrawalPaise?: number;
+  withdrawalRequests?: VaultWithdrawalRequest[];
 }
 

@@ -11,6 +11,7 @@ import type {
   VaultContribution,
   VaultExpense,
   VaultSettlement,
+  VaultWithdrawalRequest,
 } from '../src/types/index.ts';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 import { buildVaultSummary, computeVaultSettlement } from '../src/lib/vaultIntelligence.ts';
@@ -1396,6 +1397,37 @@ export class VaultBackendService {
   public async getVaultSummary(vaultId: string, userId: string): Promise<VaultSummary | null> {
     const sa = resolveServiceAccount();
     if (!sa) {
+      if (process.env.FIRESTORE_EMULATOR_HOST) {
+        const adminDb = getAdminFirestore();
+        const vaultRef = adminDb.collection('sharedVaults').doc(vaultId);
+        const vaultSnap = await vaultRef.get();
+        if (!vaultSnap.exists) return null;
+        const vault = vaultSnap.data() as JointVault;
+        if (!vault.memberUids || !vault.memberUids.includes(userId)) return null;
+
+        const [membersSnap, contribSnap, expSnap, settleSnap, actSnap, withdrawalSnap] = await Promise.all([
+          vaultRef.collection('members').get(),
+          vaultRef.collection('contributions').get(),
+          vaultRef.collection('expenses').get(),
+          vaultRef.collection('settlements').get(),
+          vaultRef.collection('activity').orderBy('timestamp', 'desc').limit(30).get(),
+          vaultRef.collection('withdrawalRequests').get(),
+        ]);
+
+        const activeMembers = membersSnap.docs
+          .map((d) => d.data() as VaultMember)
+          .filter((m) => m.status === 'active');
+
+        return buildVaultSummary(
+          vault,
+          activeMembers,
+          contribSnap.docs.map((d) => d.data() as VaultContribution),
+          expSnap.docs.map((d) => d.data() as VaultExpense),
+          settleSnap.docs.map((d) => d.data() as VaultSettlement),
+          actSnap.docs.map((d) => d.data() as VaultActivity),
+          withdrawalSnap.docs.map((d) => d.data() as VaultWithdrawalRequest)
+        );
+      }
       return dbService.getVaultSummary(vaultId, userId);
     }
 
@@ -1449,12 +1481,13 @@ export class VaultBackendService {
         return allDocs;
       };
 
-      const [members, contributions, expenses, settlements, activities] = await Promise.all([
+      const [members, contributions, expenses, settlements, activities, withdrawalRequests] = await Promise.all([
         fetchList('members'),
         fetchList('contributions'),
         fetchList('expenses'),
         fetchList('settlements'),
         fetchList('activity'),
+        fetchList('withdrawalRequests'),
       ]);
 
       const activeMembers = (members as VaultMember[]).filter((m) => m.status === 'active');
@@ -1465,7 +1498,8 @@ export class VaultBackendService {
         contributions as VaultContribution[],
         expenses as VaultExpense[],
         settlements as VaultSettlement[],
-        activities as VaultActivity[]
+        activities as VaultActivity[],
+        withdrawalRequests as VaultWithdrawalRequest[]
       );
     } catch (err) {
       console.warn('[vaultBackendService] getVaultSummary error:', err);
@@ -1635,6 +1669,476 @@ export class VaultBackendService {
       tx.update(vaultRef, { updatedAt: nowIso });
 
       return { settlement, idempotent: false };
+    });
+  }
+
+  public async createWithdrawalRequest(
+    vaultId: string,
+    user: { id: string; name?: string; isGuest?: boolean },
+    data: { amountPaise: number; reason?: string; requestId?: string }
+  ): Promise<{ request: VaultWithdrawalRequest; idempotent: boolean }> {
+    if (user.isGuest) {
+      return dbService.createVaultWithdrawalRequest(vaultId, user, data);
+    }
+
+    const amountPaise = data.amountPaise;
+    if (
+      typeof amountPaise !== 'number' ||
+      !Number.isSafeInteger(amountPaise) ||
+      amountPaise <= 0 ||
+      amountPaise > 1_000_000_000_00
+    ) {
+      throw new VaultServiceError(
+        'Withdrawal amount must be a positive safe integer in paise.',
+        400,
+        'INVALID_AMOUNT'
+      );
+    }
+
+    if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+      throw new VaultServiceError(
+        'Firebase Admin credentials unavailable; cannot authorize withdrawal request.',
+        503,
+        'FIRESTORE_UNAVAILABLE'
+      );
+    }
+
+    const reqId = typeof data.requestId === 'string' && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : undefined;
+    const withdrawalId = reqId
+      ? `vwdr_${crypto.createHash('sha256').update(`${vaultId}:${user.id}:${reqId}`).digest('hex').slice(0, 24)}`
+      : `vwdr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+    const adminDb = getAdminFirestore();
+    const vaultRef = adminDb.collection('sharedVaults').doc(vaultId);
+    const reqRef = vaultRef.collection('withdrawalRequests').doc(withdrawalId);
+
+    return adminDb.runTransaction(async (tx) => {
+      const vaultSnap = await tx.get(vaultRef);
+      if (!vaultSnap.exists) {
+        throw new VaultServiceError('Vault not found', 404, 'VAULT_NOT_FOUND');
+      }
+      const vault = vaultSnap.data() as JointVault;
+      if (vault.status !== 'active') {
+        throw new VaultServiceError('Cannot request withdrawal from an archived vault', 400, 'VAULT_ARCHIVED');
+      }
+
+      if (reqId) {
+        const existingSnap = await tx.get(reqRef);
+        if (existingSnap.exists) {
+          return { request: existingSnap.data() as VaultWithdrawalRequest, idempotent: true };
+        }
+      }
+
+      const [membersSnap, contribSnap, reqsSnap] = await Promise.all([
+        tx.get(vaultRef.collection('members')),
+        tx.get(vaultRef.collection('contributions')),
+        tx.get(vaultRef.collection('withdrawalRequests')),
+      ]);
+
+      const activeMembers = membersSnap.docs
+        .map((d) => d.data() as VaultMember)
+        .filter((m) => m.status === 'active');
+      const activeUids = new Set(activeMembers.map((m) => m.uid));
+      if (!activeUids.has(user.id) || !(vault.memberUids || []).includes(user.id)) {
+        throw new VaultServiceError('User is not an active member of this vault', 403, 'NOT_A_MEMBER');
+      }
+
+      const totalContributedPaise = contribSnap.docs
+        .map((d) => d.data() as VaultContribution)
+        .filter((c) => c.status === 'active')
+        .reduce((acc, c) => acc + c.amountPaise, 0);
+
+      const allReqs = reqsSnap.docs.map((d) => d.data() as VaultWithdrawalRequest);
+      const totalWithdrawnPaise = allReqs
+        .filter((w) => w.status === 'approved')
+        .reduce((acc, w) => acc + w.amountPaise, 0);
+      const pendingWithdrawalPaise = allReqs
+        .filter((w) => w.status === 'pending')
+        .reduce((acc, w) => acc + w.amountPaise, 0);
+      const availablePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise - pendingWithdrawalPaise);
+
+      if (amountPaise > availablePaise) {
+        throw new VaultServiceError(
+          `Insufficient available vault balance (${availablePaise} paise available after pending requests)`,
+          409,
+          'INSUFFICIENT_BALANCE'
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim().slice(0, 512) : undefined;
+      const memberInfo = activeMembers.find((m) => m.uid === user.id);
+      const requestedByName = user.name || memberInfo?.name || 'Member';
+
+      const withdrawalRequest: VaultWithdrawalRequest = {
+        id: withdrawalId,
+        vaultId,
+        amountPaise,
+        currency: vault.currency,
+        ...(reason ? { reason } : {}),
+        requestedByUid: user.id,
+        requestedByName,
+        status: 'pending',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        ...(reqId ? { requestId: reqId } : {}),
+      };
+
+      const actId = `act_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const activity: VaultActivity = {
+        id: actId,
+        vaultId,
+        actorUid: user.id,
+        actorName: requestedByName,
+        type: 'withdrawal_requested',
+        title: 'Withdrawal Requested',
+        description: `${requestedByName} requested a withdrawal${reason ? `: ${reason}` : ''}`,
+        amountPaise,
+        timestamp: nowIso,
+        metadata: {
+          withdrawalRequestId: withdrawalId,
+          requestedByUid: user.id,
+          status: 'pending',
+        },
+      };
+
+      tx.set(reqRef, withdrawalRequest, { merge: false });
+      tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+      tx.update(vaultRef, { updatedAt: nowIso });
+
+      return { request: withdrawalRequest, idempotent: false };
+    });
+  }
+
+  public async approveWithdrawalRequest(
+    vaultId: string,
+    withdrawalRequestId: string,
+    approverUser: { id: string; name?: string; isGuest?: boolean },
+    data?: { requestId?: string }
+  ): Promise<{ request: VaultWithdrawalRequest; idempotent: boolean }> {
+    if (approverUser.isGuest) {
+      return dbService.approveVaultWithdrawalRequest(vaultId, withdrawalRequestId, approverUser, data);
+    }
+
+    if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+      throw new VaultServiceError(
+        'Firebase Admin credentials unavailable; cannot authorize withdrawal approval.',
+        503,
+        'FIRESTORE_UNAVAILABLE'
+      );
+    }
+
+    const actionReqId = typeof data?.requestId === 'string' && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : undefined;
+    const adminDb = getAdminFirestore();
+    const vaultRef = adminDb.collection('sharedVaults').doc(vaultId);
+    const reqRef = vaultRef.collection('withdrawalRequests').doc(withdrawalRequestId);
+
+    return adminDb.runTransaction(async (tx) => {
+      const vaultSnap = await tx.get(vaultRef);
+      if (!vaultSnap.exists) {
+        throw new VaultServiceError('Vault not found', 404, 'VAULT_NOT_FOUND');
+      }
+      const vault = vaultSnap.data() as JointVault;
+      if (vault.status !== 'active') {
+        throw new VaultServiceError('Cannot approve withdrawal on an archived vault', 400, 'VAULT_ARCHIVED');
+      }
+
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists) {
+        throw new VaultServiceError('Withdrawal request not found', 404, 'WITHDRAWAL_NOT_FOUND');
+      }
+      const existing = reqSnap.data() as VaultWithdrawalRequest & { approvalRequestId?: string };
+
+      if (existing.requestedByUid === approverUser.id) {
+        throw new VaultServiceError(
+          'Dual-partner approval required: you cannot approve your own withdrawal request.',
+          403,
+          'SELF_APPROVAL_FORBIDDEN'
+        );
+      }
+
+      if (existing.status === 'approved' && actionReqId && existing.approvalRequestId === actionReqId) {
+        return { request: existing, idempotent: true };
+      }
+      if (existing.status !== 'pending') {
+        throw new VaultServiceError(
+          `Withdrawal request is already ${existing.status}.`,
+          409,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const [membersSnap, contribSnap, reqsSnap] = await Promise.all([
+        tx.get(vaultRef.collection('members')),
+        tx.get(vaultRef.collection('contributions')),
+        tx.get(vaultRef.collection('withdrawalRequests')),
+      ]);
+
+      const activeMembers = membersSnap.docs
+        .map((d) => d.data() as VaultMember)
+        .filter((m) => m.status === 'active');
+      const activeUids = new Set(activeMembers.map((m) => m.uid));
+      if (!activeUids.has(approverUser.id) || !(vault.memberUids || []).includes(approverUser.id)) {
+        throw new VaultServiceError('Approver is not an active member of this vault', 403, 'NOT_A_MEMBER');
+      }
+      if (!activeUids.has(existing.requestedByUid) || !(vault.memberUids || []).includes(existing.requestedByUid)) {
+        throw new VaultServiceError('Requester is no longer an active member of this vault', 409, 'REQUESTER_NOT_ACTIVE');
+      }
+
+      const totalContributedPaise = contribSnap.docs
+        .map((d) => d.data() as VaultContribution)
+        .filter((c) => c.status === 'active')
+        .reduce((acc, c) => acc + c.amountPaise, 0);
+
+      const totalWithdrawnPaise = reqsSnap.docs
+        .map((d) => d.data() as VaultWithdrawalRequest)
+        .filter((w) => w.status === 'approved')
+        .reduce((acc, w) => acc + w.amountPaise, 0);
+
+      const currentBalancePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise);
+      if (existing.amountPaise > currentBalancePaise) {
+        throw new VaultServiceError(
+          `Insufficient vault balance (${currentBalancePaise} paise available)`,
+          409,
+          'INSUFFICIENT_BALANCE'
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const memberInfo = activeMembers.find((m) => m.uid === approverUser.id);
+      const approvedByName = approverUser.name || memberInfo?.name || 'Partner';
+
+      const updated: VaultWithdrawalRequest & { approvalRequestId?: string } = {
+        ...existing,
+        status: 'approved',
+        approvedByUid: approverUser.id,
+        approvedByName,
+        approvedAt: nowIso,
+        updatedAt: nowIso,
+        ...(actionReqId ? { approvalRequestId: actionReqId } : {}),
+      };
+
+      const actId = `act_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const activity: VaultActivity = {
+        id: actId,
+        vaultId,
+        actorUid: approverUser.id,
+        actorName: approvedByName,
+        type: 'withdrawal_approved',
+        title: 'Withdrawal Approved & Completed',
+        description: `${approvedByName} approved ${existing.requestedByName}'s withdrawal`,
+        amountPaise: existing.amountPaise,
+        timestamp: nowIso,
+        metadata: {
+          withdrawalRequestId,
+          requestedByUid: existing.requestedByUid,
+          approvedByUid: approverUser.id,
+        },
+      };
+
+      tx.set(reqRef, updated, { merge: false });
+      tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+      tx.update(vaultRef, { updatedAt: nowIso });
+
+      return { request: updated, idempotent: false };
+    });
+  }
+
+  public async rejectWithdrawalRequest(
+    vaultId: string,
+    withdrawalRequestId: string,
+    rejecterUser: { id: string; name?: string; isGuest?: boolean },
+    data?: { reason?: string }
+  ): Promise<VaultWithdrawalRequest> {
+    if (rejecterUser.isGuest) {
+      return dbService.rejectVaultWithdrawalRequest(vaultId, withdrawalRequestId, rejecterUser, data);
+    }
+
+    if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+      throw new VaultServiceError(
+        'Firebase Admin credentials unavailable; cannot reject withdrawal.',
+        503,
+        'FIRESTORE_UNAVAILABLE'
+      );
+    }
+
+    const adminDb = getAdminFirestore();
+    const vaultRef = adminDb.collection('sharedVaults').doc(vaultId);
+    const reqRef = vaultRef.collection('withdrawalRequests').doc(withdrawalRequestId);
+
+    return adminDb.runTransaction(async (tx) => {
+      const vaultSnap = await tx.get(vaultRef);
+      if (!vaultSnap.exists) {
+        throw new VaultServiceError('Vault not found', 404, 'VAULT_NOT_FOUND');
+      }
+      const vault = vaultSnap.data() as JointVault;
+      if (vault.status !== 'active') {
+        throw new VaultServiceError('Cannot reject withdrawal on an archived vault', 400, 'VAULT_ARCHIVED');
+      }
+
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists) {
+        throw new VaultServiceError('Withdrawal request not found', 404, 'WITHDRAWAL_NOT_FOUND');
+      }
+      const existing = reqSnap.data() as VaultWithdrawalRequest;
+
+      if (existing.requestedByUid === rejecterUser.id) {
+        throw new VaultServiceError(
+          'Use cancel to withdraw your own pending request.',
+          403,
+          'SELF_REJECTION_FORBIDDEN'
+        );
+      }
+      if (existing.status !== 'pending') {
+        throw new VaultServiceError(
+          `Withdrawal request is already ${existing.status}.`,
+          409,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const membersSnap = await tx.get(vaultRef.collection('members'));
+      const activeMembers = membersSnap.docs
+        .map((d) => d.data() as VaultMember)
+        .filter((m) => m.status === 'active');
+      const activeUids = new Set(activeMembers.map((m) => m.uid));
+      if (!activeUids.has(rejecterUser.id) || !(vault.memberUids || []).includes(rejecterUser.id)) {
+        throw new VaultServiceError('User is not an active member of this vault', 403, 'NOT_A_MEMBER');
+      }
+
+      const nowIso = new Date().toISOString();
+      const memberInfo = activeMembers.find((m) => m.uid === rejecterUser.id);
+      const rejectedByName = rejecterUser.name || memberInfo?.name || 'Partner';
+      const rejectionReason = typeof data?.reason === 'string' && data.reason.trim() ? data.reason.trim().slice(0, 512) : undefined;
+
+      const updated: VaultWithdrawalRequest = {
+        ...existing,
+        status: 'rejected',
+        rejectedByUid: rejecterUser.id,
+        rejectedByName,
+        rejectedAt: nowIso,
+        ...(rejectionReason ? { rejectionReason } : {}),
+        updatedAt: nowIso,
+      };
+
+      const actId = `act_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const activity: VaultActivity = {
+        id: actId,
+        vaultId,
+        actorUid: rejecterUser.id,
+        actorName: rejectedByName,
+        type: 'withdrawal_rejected',
+        title: 'Withdrawal Rejected',
+        description: `${rejectedByName} rejected ${existing.requestedByName}'s withdrawal${rejectionReason ? `: ${rejectionReason}` : ''}`,
+        amountPaise: existing.amountPaise,
+        timestamp: nowIso,
+        metadata: {
+          withdrawalRequestId,
+          requestedByUid: existing.requestedByUid,
+          rejectedByUid: rejecterUser.id,
+        },
+      };
+
+      tx.set(reqRef, updated, { merge: false });
+      tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+      tx.update(vaultRef, { updatedAt: nowIso });
+
+      return updated;
+    });
+  }
+
+  public async cancelWithdrawalRequest(
+    vaultId: string,
+    withdrawalRequestId: string,
+    actorUser: { id: string; name?: string; isGuest?: boolean }
+  ): Promise<VaultWithdrawalRequest> {
+    if (actorUser.isGuest) {
+      return dbService.cancelVaultWithdrawalRequest(vaultId, withdrawalRequestId, actorUser);
+    }
+
+    if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+      throw new VaultServiceError(
+        'Firebase Admin credentials unavailable; cannot cancel withdrawal.',
+        503,
+        'FIRESTORE_UNAVAILABLE'
+      );
+    }
+
+    const adminDb = getAdminFirestore();
+    const vaultRef = adminDb.collection('sharedVaults').doc(vaultId);
+    const reqRef = vaultRef.collection('withdrawalRequests').doc(withdrawalRequestId);
+
+    return adminDb.runTransaction(async (tx) => {
+      const vaultSnap = await tx.get(vaultRef);
+      if (!vaultSnap.exists) {
+        throw new VaultServiceError('Vault not found', 404, 'VAULT_NOT_FOUND');
+      }
+      const vault = vaultSnap.data() as JointVault;
+      if (vault.status !== 'active') {
+        throw new VaultServiceError('Cannot cancel withdrawal on an archived vault', 400, 'VAULT_ARCHIVED');
+      }
+
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists) {
+        throw new VaultServiceError('Withdrawal request not found', 404, 'WITHDRAWAL_NOT_FOUND');
+      }
+      const existing = reqSnap.data() as VaultWithdrawalRequest;
+
+      if (existing.requestedByUid !== actorUser.id) {
+        throw new VaultServiceError(
+          'Only the requesting partner can cancel this withdrawal request.',
+          403,
+          'FORBIDDEN'
+        );
+      }
+      if (existing.status !== 'pending') {
+        throw new VaultServiceError(
+          `Withdrawal request is already ${existing.status}.`,
+          409,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const membersSnap = await tx.get(vaultRef.collection('members'));
+      const activeMembers = membersSnap.docs
+        .map((d) => d.data() as VaultMember)
+        .filter((m) => m.status === 'active');
+      const activeUids = new Set(activeMembers.map((m) => m.uid));
+      if (!activeUids.has(actorUser.id) || !(vault.memberUids || []).includes(actorUser.id)) {
+        throw new VaultServiceError('User is not an active member of this vault', 403, 'NOT_A_MEMBER');
+      }
+
+      const nowIso = new Date().toISOString();
+      const updated: VaultWithdrawalRequest = {
+        ...existing,
+        status: 'cancelled',
+        cancelledByUid: actorUser.id,
+        cancelledAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const actId = `act_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const activity: VaultActivity = {
+        id: actId,
+        vaultId,
+        actorUid: actorUser.id,
+        actorName: actorUser.name || existing.requestedByName,
+        type: 'withdrawal_cancelled',
+        title: 'Withdrawal Cancelled',
+        description: `${existing.requestedByName} cancelled their withdrawal request`,
+        amountPaise: existing.amountPaise,
+        timestamp: nowIso,
+        metadata: {
+          withdrawalRequestId,
+          requestedByUid: existing.requestedByUid,
+        },
+      };
+
+      tx.set(reqRef, updated, { merge: false });
+      tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
+      tx.update(vaultRef, { updatedAt: nowIso });
+
+      return updated;
     });
   }
 }

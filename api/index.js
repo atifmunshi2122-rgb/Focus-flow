@@ -453,11 +453,15 @@ function computeMilestones(targetPaise, totalContributedPaise, activities = []) 
     };
   });
 }
-function buildVaultSummary(vault, members, contributions, expenses = [], settlements = [], activities = []) {
+function buildVaultSummary(vault, members, contributions, expenses = [], settlements = [], activities = [], withdrawalRequests = []) {
   const activeContributions = contributions.filter((c) => c.status === "active");
   const totalContributedPaise = activeContributions.reduce((acc, c) => acc + c.amountPaise, 0);
-  const remainingTargetPaise = Math.max(0, vault.targetPaise - totalContributedPaise);
-  const progressPercentage = vault.targetPaise > 0 ? Math.min(100, Math.round(totalContributedPaise / vault.targetPaise * 100)) : 100;
+  const totalWithdrawnPaise = withdrawalRequests.filter((w) => w.status === "approved").reduce((acc, w) => acc + w.amountPaise, 0);
+  const currentBalancePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise);
+  const pendingWithdrawalPaise = withdrawalRequests.filter((w) => w.status === "pending").reduce((acc, w) => acc + w.amountPaise, 0);
+  const availableForWithdrawalPaise = Math.max(0, currentBalancePaise - pendingWithdrawalPaise);
+  const remainingTargetPaise = Math.max(0, vault.targetPaise - currentBalancePaise);
+  const progressPercentage = vault.targetPaise > 0 ? Math.min(100, Math.round(currentBalancePaise / vault.targetPaise * 100)) : 100;
   const memberStats = computeMemberContributionStats(vault, members, contributions);
   const settlement = computeVaultSettlement(members, expenses, settlements);
   const milestones = computeMilestones(vault.targetPaise, totalContributedPaise, activities);
@@ -473,6 +477,12 @@ function buildVaultSummary(vault, members, contributions, expenses = [], settlem
   const reversedExpenseIds = Array.from(
     new Set(expenses.filter((e) => e && e.status === "reversed" && e.id).map((e) => e.id))
   );
+  const sortedWithdrawalRequests = [...withdrawalRequests].sort((a, b) => {
+    const tsA = typeof a.createdAt === "string" ? a.createdAt : "";
+    const tsB = typeof b.createdAt === "string" ? b.createdAt : "";
+    const cmp = tsB.localeCompare(tsA);
+    return cmp !== 0 ? cmp : String(b.id || "").localeCompare(String(a.id || ""));
+  });
   return {
     vault,
     members,
@@ -484,7 +494,12 @@ function buildVaultSummary(vault, members, contributions, expenses = [], settlem
     milestones,
     recentActivity,
     reversedContributionIds,
-    reversedExpenseIds
+    reversedExpenseIds,
+    totalWithdrawnPaise,
+    currentBalancePaise,
+    pendingWithdrawalPaise,
+    availableForWithdrawalPaise,
+    withdrawalRequests: sortedWithdrawalRequests
   };
 }
 var init_vaultIntelligence = __esm({
@@ -629,6 +644,7 @@ var init_db = __esm({
           vaultContributions: [],
           vaultExpenses: [],
           vaultSettlements: [],
+          vaultWithdrawalRequests: [],
           vaultActivities: [],
           skillNodes: [],
           whiteboardDrawings: [],
@@ -809,6 +825,7 @@ var init_db = __esm({
             vaultContributions: Array.isArray(parsed.vaultContributions) ? parsed.vaultContributions : [],
             vaultExpenses: Array.isArray(parsed.vaultExpenses) ? parsed.vaultExpenses : [],
             vaultSettlements: Array.isArray(parsed.vaultSettlements) ? parsed.vaultSettlements : [],
+            vaultWithdrawalRequests: Array.isArray(parsed.vaultWithdrawalRequests) ? parsed.vaultWithdrawalRequests : [],
             vaultActivities: Array.isArray(parsed.vaultActivities) ? parsed.vaultActivities : [],
             skillNodes: this.sanitizeAndQuarantineRecords(parsed.skillNodes, "skillNodes"),
             whiteboardDrawings: this.sanitizeAndQuarantineRecords(parsed.whiteboardDrawings, "whiteboardDrawings"),
@@ -3154,6 +3171,7 @@ var init_db = __esm({
         if (!this.db.vaultContributions) this.db.vaultContributions = [];
         if (!this.db.vaultExpenses) this.db.vaultExpenses = [];
         if (!this.db.vaultSettlements) this.db.vaultSettlements = [];
+        if (!this.db.vaultWithdrawalRequests) this.db.vaultWithdrawalRequests = [];
         if (!this.db.vaultActivities) this.db.vaultActivities = [];
       }
       createJointVault(data, creatorUser) {
@@ -3235,8 +3253,9 @@ var init_db = __esm({
         const contributions = (this.db.vaultContributions || []).filter((c) => c.vaultId === vaultId);
         const expenses = (this.db.vaultExpenses || []).filter((e) => e.vaultId === vaultId);
         const settlements = (this.db.vaultSettlements || []).filter((s) => s.vaultId === vaultId);
+        const withdrawalRequests = (this.db.vaultWithdrawalRequests || []).filter((w) => w.vaultId === vaultId);
         const activities = (this.db.vaultActivities || []).filter((a) => a.vaultId === vaultId);
-        return buildVaultSummary(vault, members, contributions, expenses, settlements, activities);
+        return buildVaultSummary(vault, members, contributions, expenses, settlements, activities, withdrawalRequests);
       }
       getVault(vaultId, userId) {
         this.ensureJointVaultsArrays();
@@ -3626,6 +3645,305 @@ var init_db = __esm({
         vault.updatedAt = nowIso;
         this.save();
         return settlement;
+      }
+      computeVaultBalancesInMemory(vaultId) {
+        const contributions = (this.db.vaultContributions || []).filter(
+          (c) => c.vaultId === vaultId && c.status === "active"
+        );
+        const totalContributedPaise = contributions.reduce((acc, c) => acc + c.amountPaise, 0);
+        const requests = (this.db.vaultWithdrawalRequests || []).filter((w) => w.vaultId === vaultId);
+        const totalWithdrawnPaise = requests.filter((w) => w.status === "approved").reduce((acc, w) => acc + w.amountPaise, 0);
+        const currentBalancePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise);
+        const pendingWithdrawalPaise = requests.filter((w) => w.status === "pending").reduce((acc, w) => acc + w.amountPaise, 0);
+        const availableForWithdrawalPaise = Math.max(0, currentBalancePaise - pendingWithdrawalPaise);
+        return { totalContributedPaise, totalWithdrawnPaise, currentBalancePaise, pendingWithdrawalPaise, availableForWithdrawalPaise };
+      }
+      createVaultWithdrawalRequest(vaultId, user, data) {
+        this.ensureJointVaultsArrays();
+        const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+        if (!vault) {
+          const err = new Error("Vault not found");
+          err.status = 404;
+          throw err;
+        }
+        if (!vault.memberUids.includes(user.id)) {
+          const err = new Error("Unauthorized: only vault members can request withdrawals");
+          err.status = 403;
+          throw err;
+        }
+        if (vault.status !== "active") {
+          const err = new Error("Cannot withdraw from an archived vault");
+          err.status = 400;
+          throw err;
+        }
+        if (typeof data.amountPaise !== "number" || !Number.isSafeInteger(data.amountPaise) || data.amountPaise <= 0 || data.amountPaise > 1e11) {
+          const err = new Error("Withdrawal amount must be a positive safe integer in paise");
+          err.status = 400;
+          throw err;
+        }
+        const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
+        const deterministicId = reqId ? `vwdr_${crypto2.createHash("sha256").update(`${vaultId}:${user.id}:${reqId}`).digest("hex").slice(0, 20)}` : `vwdr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        if (reqId) {
+          const existing = (this.db.vaultWithdrawalRequests || []).find(
+            (w) => w.vaultId === vaultId && w.id === deterministicId
+          );
+          if (existing) {
+            return { request: existing, idempotent: true };
+          }
+        }
+        const { availableForWithdrawalPaise } = this.computeVaultBalancesInMemory(vaultId);
+        if (data.amountPaise > availableForWithdrawalPaise) {
+          const err = new Error(
+            `Insufficient available vault balance (${availableForWithdrawalPaise} paise available after pending requests)`
+          );
+          err.status = 409;
+          err.code = "INSUFFICIENT_BALANCE";
+          throw err;
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 512) : void 0;
+        const withdrawalRequest = {
+          id: deterministicId,
+          vaultId,
+          amountPaise: data.amountPaise,
+          currency: vault.currency,
+          reason,
+          requestedByUid: user.id,
+          requestedByName: user.name || "Member",
+          status: "pending",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          ...reqId ? { requestId: reqId } : {}
+        };
+        this.db.vaultWithdrawalRequests.push(withdrawalRequest);
+        this.db.vaultActivities.push({
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          vaultId,
+          actorUid: user.id,
+          actorName: user.name || "Member",
+          type: "withdrawal_requested",
+          title: "Withdrawal Requested",
+          description: `${withdrawalRequest.requestedByName} requested to withdraw ${formatCurrency(withdrawalRequest.amountPaise, vault.currency)}${reason ? ` \u2014 ${reason}` : ""}`,
+          amountPaise: withdrawalRequest.amountPaise,
+          timestamp: nowIso,
+          metadata: {
+            withdrawalRequestId: withdrawalRequest.id,
+            requestedByUid: user.id,
+            status: "pending"
+          }
+        });
+        vault.updatedAt = nowIso;
+        this.save();
+        return { request: withdrawalRequest, idempotent: false };
+      }
+      approveVaultWithdrawalRequest(vaultId, withdrawalRequestId, approverUser, data) {
+        this.ensureJointVaultsArrays();
+        const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+        if (!vault) {
+          const err = new Error("Vault not found");
+          err.status = 404;
+          throw err;
+        }
+        if (!vault.memberUids.includes(approverUser.id)) {
+          const err = new Error("Unauthorized: only active vault members can approve withdrawals");
+          err.status = 403;
+          throw err;
+        }
+        if (vault.status !== "active") {
+          const err = new Error("Cannot approve withdrawal in an archived vault");
+          err.status = 400;
+          throw err;
+        }
+        const request = (this.db.vaultWithdrawalRequests || []).find(
+          (w) => w.vaultId === vaultId && w.id === withdrawalRequestId
+        );
+        if (!request) {
+          const err = new Error("Withdrawal request not found");
+          err.status = 404;
+          throw err;
+        }
+        if (request.requestedByUid === approverUser.id) {
+          const err = new Error("Dual-partner approval required: you cannot approve your own withdrawal request");
+          err.status = 403;
+          err.code = "SELF_APPROVAL_FORBIDDEN";
+          throw err;
+        }
+        if (!vault.memberUids.includes(request.requestedByUid)) {
+          const err = new Error("Requester is no longer an active member of this vault");
+          err.status = 409;
+          throw err;
+        }
+        const actionReqId = typeof data?.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
+        if (request.status === "approved" && actionReqId && request.approvalRequestId === actionReqId) {
+          return { request, idempotent: true };
+        }
+        if (request.status !== "pending") {
+          const err = new Error(`Withdrawal request is already ${request.status}`);
+          err.status = 409;
+          err.code = "INVALID_STATUS_TRANSITION";
+          throw err;
+        }
+        const { currentBalancePaise } = this.computeVaultBalancesInMemory(vaultId);
+        if (request.amountPaise > currentBalancePaise) {
+          const err = new Error(`Insufficient vault balance (${currentBalancePaise} paise available)`);
+          err.status = 409;
+          err.code = "INSUFFICIENT_BALANCE";
+          throw err;
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        request.status = "approved";
+        request.approvedByUid = approverUser.id;
+        request.approvedByName = approverUser.name || "Partner";
+        request.approvedAt = nowIso;
+        request.updatedAt = nowIso;
+        if (actionReqId) request.approvalRequestId = actionReqId;
+        this.db.vaultActivities.push({
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          vaultId,
+          actorUid: approverUser.id,
+          actorName: approverUser.name || "Partner",
+          type: "withdrawal_approved",
+          title: "Withdrawal Approved & Completed",
+          description: `${request.approvedByName} approved ${request.requestedByName}'s withdrawal of ${formatCurrency(request.amountPaise, vault.currency)}`,
+          amountPaise: request.amountPaise,
+          timestamp: nowIso,
+          metadata: {
+            withdrawalRequestId: request.id,
+            requestedByUid: request.requestedByUid,
+            approvedByUid: approverUser.id
+          }
+        });
+        vault.updatedAt = nowIso;
+        this.save();
+        return { request, idempotent: false };
+      }
+      rejectVaultWithdrawalRequest(vaultId, withdrawalRequestId, rejecterUser, data) {
+        this.ensureJointVaultsArrays();
+        const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+        if (!vault) {
+          const err = new Error("Vault not found");
+          err.status = 404;
+          throw err;
+        }
+        if (!vault.memberUids.includes(rejecterUser.id)) {
+          const err = new Error("Unauthorized: only active vault members can reject withdrawals");
+          err.status = 403;
+          throw err;
+        }
+        if (vault.status !== "active") {
+          const err = new Error("Cannot reject withdrawal in an archived vault");
+          err.status = 400;
+          throw err;
+        }
+        const request = (this.db.vaultWithdrawalRequests || []).find(
+          (w) => w.vaultId === vaultId && w.id === withdrawalRequestId
+        );
+        if (!request) {
+          const err = new Error("Withdrawal request not found");
+          err.status = 404;
+          throw err;
+        }
+        if (request.requestedByUid === rejecterUser.id) {
+          const err = new Error("Use cancel to withdraw your own pending request");
+          err.status = 403;
+          err.code = "SELF_REJECTION_FORBIDDEN";
+          throw err;
+        }
+        if (request.status !== "pending") {
+          const err = new Error(`Withdrawal request is already ${request.status}`);
+          err.status = 409;
+          err.code = "INVALID_STATUS_TRANSITION";
+          throw err;
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const rejectionReason = typeof data?.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 512) : void 0;
+        request.status = "rejected";
+        request.rejectedByUid = rejecterUser.id;
+        request.rejectedByName = rejecterUser.name || "Partner";
+        request.rejectedAt = nowIso;
+        request.rejectionReason = rejectionReason;
+        request.updatedAt = nowIso;
+        this.db.vaultActivities.push({
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          vaultId,
+          actorUid: rejecterUser.id,
+          actorName: rejecterUser.name || "Partner",
+          type: "withdrawal_rejected",
+          title: "Withdrawal Rejected",
+          description: `${request.rejectedByName} rejected ${request.requestedByName}'s withdrawal of ${formatCurrency(request.amountPaise, vault.currency)}${rejectionReason ? ` \u2014 ${rejectionReason}` : ""}`,
+          amountPaise: request.amountPaise,
+          timestamp: nowIso,
+          metadata: {
+            withdrawalRequestId: request.id,
+            requestedByUid: request.requestedByUid,
+            rejectedByUid: rejecterUser.id
+          }
+        });
+        vault.updatedAt = nowIso;
+        this.save();
+        return request;
+      }
+      cancelVaultWithdrawalRequest(vaultId, withdrawalRequestId, actorUser) {
+        this.ensureJointVaultsArrays();
+        const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+        if (!vault) {
+          const err = new Error("Vault not found");
+          err.status = 404;
+          throw err;
+        }
+        if (!vault.memberUids.includes(actorUser.id)) {
+          const err = new Error("Unauthorized: only active vault members can cancel withdrawals");
+          err.status = 403;
+          throw err;
+        }
+        if (vault.status !== "active") {
+          const err = new Error("Cannot cancel withdrawal in an archived vault");
+          err.status = 400;
+          throw err;
+        }
+        const request = (this.db.vaultWithdrawalRequests || []).find(
+          (w) => w.vaultId === vaultId && w.id === withdrawalRequestId
+        );
+        if (!request) {
+          const err = new Error("Withdrawal request not found");
+          err.status = 404;
+          throw err;
+        }
+        if (request.requestedByUid !== actorUser.id) {
+          const err = new Error("Only the requesting partner can cancel this withdrawal request");
+          err.status = 403;
+          err.code = "FORBIDDEN";
+          throw err;
+        }
+        if (request.status !== "pending") {
+          const err = new Error(`Withdrawal request is already ${request.status}`);
+          err.status = 409;
+          err.code = "INVALID_STATUS_TRANSITION";
+          throw err;
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        request.status = "cancelled";
+        request.cancelledByUid = actorUser.id;
+        request.cancelledAt = nowIso;
+        request.updatedAt = nowIso;
+        this.db.vaultActivities.push({
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          vaultId,
+          actorUid: actorUser.id,
+          actorName: actorUser.name || "Member",
+          type: "withdrawal_cancelled",
+          title: "Withdrawal Cancelled",
+          description: `${request.requestedByName} cancelled their withdrawal request of ${formatCurrency(request.amountPaise, vault.currency)}`,
+          amountPaise: request.amountPaise,
+          timestamp: nowIso,
+          metadata: {
+            withdrawalRequestId: request.id,
+            requestedByUid: request.requestedByUid
+          }
+        });
+        vault.updatedAt = nowIso;
+        this.save();
+        return request;
       }
       updateVaultRatio(vaultId, userId, targetRatio) {
         this.ensureJointVaultsArrays();
@@ -6218,6 +6536,32 @@ var init_vaultBackendService = __esm({
       async getVaultSummary(vaultId, userId) {
         const sa = resolveServiceAccount();
         if (!sa) {
+          if (process.env.FIRESTORE_EMULATOR_HOST) {
+            const adminDb = getAdminFirestore();
+            const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
+            const vaultSnap = await vaultRef.get();
+            if (!vaultSnap.exists) return null;
+            const vault = vaultSnap.data();
+            if (!vault.memberUids || !vault.memberUids.includes(userId)) return null;
+            const [membersSnap, contribSnap, expSnap, settleSnap, actSnap, withdrawalSnap] = await Promise.all([
+              vaultRef.collection("members").get(),
+              vaultRef.collection("contributions").get(),
+              vaultRef.collection("expenses").get(),
+              vaultRef.collection("settlements").get(),
+              vaultRef.collection("activity").orderBy("timestamp", "desc").limit(30).get(),
+              vaultRef.collection("withdrawalRequests").get()
+            ]);
+            const activeMembers = membersSnap.docs.map((d) => d.data()).filter((m) => m.status === "active");
+            return buildVaultSummary(
+              vault,
+              activeMembers,
+              contribSnap.docs.map((d) => d.data()),
+              expSnap.docs.map((d) => d.data()),
+              settleSnap.docs.map((d) => d.data()),
+              actSnap.docs.map((d) => d.data()),
+              withdrawalSnap.docs.map((d) => d.data())
+            );
+          }
           return dbService.getVaultSummary(vaultId, userId);
         }
         const token = await getGoogleOAuthAccessToken(sa);
@@ -6264,12 +6608,13 @@ var init_vaultBackendService = __esm({
             }
             return allDocs;
           };
-          const [members, contributions, expenses, settlements, activities] = await Promise.all([
+          const [members, contributions, expenses, settlements, activities, withdrawalRequests] = await Promise.all([
             fetchList("members"),
             fetchList("contributions"),
             fetchList("expenses"),
             fetchList("settlements"),
-            fetchList("activity")
+            fetchList("activity"),
+            fetchList("withdrawalRequests")
           ]);
           const activeMembers = members.filter((m) => m.status === "active");
           return buildVaultSummary(
@@ -6278,7 +6623,8 @@ var init_vaultBackendService = __esm({
             contributions,
             expenses,
             settlements,
-            activities
+            activities,
+            withdrawalRequests
           );
         } catch (err) {
           console.warn("[vaultBackendService] getVaultSummary error:", err);
@@ -6414,6 +6760,373 @@ var init_vaultBackendService = __esm({
           tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
           tx.update(vaultRef, { updatedAt: nowIso });
           return { settlement, idempotent: false };
+        });
+      }
+      async createWithdrawalRequest(vaultId, user, data) {
+        if (user.isGuest) {
+          return dbService.createVaultWithdrawalRequest(vaultId, user, data);
+        }
+        const amountPaise = data.amountPaise;
+        if (typeof amountPaise !== "number" || !Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > 1e11) {
+          throw new VaultServiceError(
+            "Withdrawal amount must be a positive safe integer in paise.",
+            400,
+            "INVALID_AMOUNT"
+          );
+        }
+        if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+          throw new VaultServiceError(
+            "Firebase Admin credentials unavailable; cannot authorize withdrawal request.",
+            503,
+            "FIRESTORE_UNAVAILABLE"
+          );
+        }
+        const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
+        const withdrawalId = reqId ? `vwdr_${crypto5.createHash("sha256").update(`${vaultId}:${user.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vwdr_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
+        const adminDb = getAdminFirestore();
+        const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
+        const reqRef = vaultRef.collection("withdrawalRequests").doc(withdrawalId);
+        return adminDb.runTransaction(async (tx) => {
+          const vaultSnap = await tx.get(vaultRef);
+          if (!vaultSnap.exists) {
+            throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+          }
+          const vault = vaultSnap.data();
+          if (vault.status !== "active") {
+            throw new VaultServiceError("Cannot request withdrawal from an archived vault", 400, "VAULT_ARCHIVED");
+          }
+          if (reqId) {
+            const existingSnap = await tx.get(reqRef);
+            if (existingSnap.exists) {
+              return { request: existingSnap.data(), idempotent: true };
+            }
+          }
+          const [membersSnap, contribSnap, reqsSnap] = await Promise.all([
+            tx.get(vaultRef.collection("members")),
+            tx.get(vaultRef.collection("contributions")),
+            tx.get(vaultRef.collection("withdrawalRequests"))
+          ]);
+          const activeMembers = membersSnap.docs.map((d) => d.data()).filter((m) => m.status === "active");
+          const activeUids = new Set(activeMembers.map((m) => m.uid));
+          if (!activeUids.has(user.id) || !(vault.memberUids || []).includes(user.id)) {
+            throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          const totalContributedPaise = contribSnap.docs.map((d) => d.data()).filter((c) => c.status === "active").reduce((acc, c) => acc + c.amountPaise, 0);
+          const allReqs = reqsSnap.docs.map((d) => d.data());
+          const totalWithdrawnPaise = allReqs.filter((w) => w.status === "approved").reduce((acc, w) => acc + w.amountPaise, 0);
+          const pendingWithdrawalPaise = allReqs.filter((w) => w.status === "pending").reduce((acc, w) => acc + w.amountPaise, 0);
+          const availablePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise - pendingWithdrawalPaise);
+          if (amountPaise > availablePaise) {
+            throw new VaultServiceError(
+              `Insufficient available vault balance (${availablePaise} paise available after pending requests)`,
+              409,
+              "INSUFFICIENT_BALANCE"
+            );
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const reason = typeof data.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 512) : void 0;
+          const memberInfo = activeMembers.find((m) => m.uid === user.id);
+          const requestedByName = user.name || memberInfo?.name || "Member";
+          const withdrawalRequest = {
+            id: withdrawalId,
+            vaultId,
+            amountPaise,
+            currency: vault.currency,
+            ...reason ? { reason } : {},
+            requestedByUid: user.id,
+            requestedByName,
+            status: "pending",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            ...reqId ? { requestId: reqId } : {}
+          };
+          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const activity = {
+            id: actId,
+            vaultId,
+            actorUid: user.id,
+            actorName: requestedByName,
+            type: "withdrawal_requested",
+            title: "Withdrawal Requested",
+            description: `${requestedByName} requested a withdrawal${reason ? `: ${reason}` : ""}`,
+            amountPaise,
+            timestamp: nowIso,
+            metadata: {
+              withdrawalRequestId: withdrawalId,
+              requestedByUid: user.id,
+              status: "pending"
+            }
+          };
+          tx.set(reqRef, withdrawalRequest, { merge: false });
+          tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
+          tx.update(vaultRef, { updatedAt: nowIso });
+          return { request: withdrawalRequest, idempotent: false };
+        });
+      }
+      async approveWithdrawalRequest(vaultId, withdrawalRequestId, approverUser, data) {
+        if (approverUser.isGuest) {
+          return dbService.approveVaultWithdrawalRequest(vaultId, withdrawalRequestId, approverUser, data);
+        }
+        if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+          throw new VaultServiceError(
+            "Firebase Admin credentials unavailable; cannot authorize withdrawal approval.",
+            503,
+            "FIRESTORE_UNAVAILABLE"
+          );
+        }
+        const actionReqId = typeof data?.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
+        const adminDb = getAdminFirestore();
+        const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
+        const reqRef = vaultRef.collection("withdrawalRequests").doc(withdrawalRequestId);
+        return adminDb.runTransaction(async (tx) => {
+          const vaultSnap = await tx.get(vaultRef);
+          if (!vaultSnap.exists) {
+            throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+          }
+          const vault = vaultSnap.data();
+          if (vault.status !== "active") {
+            throw new VaultServiceError("Cannot approve withdrawal on an archived vault", 400, "VAULT_ARCHIVED");
+          }
+          const reqSnap = await tx.get(reqRef);
+          if (!reqSnap.exists) {
+            throw new VaultServiceError("Withdrawal request not found", 404, "WITHDRAWAL_NOT_FOUND");
+          }
+          const existing = reqSnap.data();
+          if (existing.requestedByUid === approverUser.id) {
+            throw new VaultServiceError(
+              "Dual-partner approval required: you cannot approve your own withdrawal request.",
+              403,
+              "SELF_APPROVAL_FORBIDDEN"
+            );
+          }
+          if (existing.status === "approved" && actionReqId && existing.approvalRequestId === actionReqId) {
+            return { request: existing, idempotent: true };
+          }
+          if (existing.status !== "pending") {
+            throw new VaultServiceError(
+              `Withdrawal request is already ${existing.status}.`,
+              409,
+              "INVALID_STATUS_TRANSITION"
+            );
+          }
+          const [membersSnap, contribSnap, reqsSnap] = await Promise.all([
+            tx.get(vaultRef.collection("members")),
+            tx.get(vaultRef.collection("contributions")),
+            tx.get(vaultRef.collection("withdrawalRequests"))
+          ]);
+          const activeMembers = membersSnap.docs.map((d) => d.data()).filter((m) => m.status === "active");
+          const activeUids = new Set(activeMembers.map((m) => m.uid));
+          if (!activeUids.has(approverUser.id) || !(vault.memberUids || []).includes(approverUser.id)) {
+            throw new VaultServiceError("Approver is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          if (!activeUids.has(existing.requestedByUid) || !(vault.memberUids || []).includes(existing.requestedByUid)) {
+            throw new VaultServiceError("Requester is no longer an active member of this vault", 409, "REQUESTER_NOT_ACTIVE");
+          }
+          const totalContributedPaise = contribSnap.docs.map((d) => d.data()).filter((c) => c.status === "active").reduce((acc, c) => acc + c.amountPaise, 0);
+          const totalWithdrawnPaise = reqsSnap.docs.map((d) => d.data()).filter((w) => w.status === "approved").reduce((acc, w) => acc + w.amountPaise, 0);
+          const currentBalancePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise);
+          if (existing.amountPaise > currentBalancePaise) {
+            throw new VaultServiceError(
+              `Insufficient vault balance (${currentBalancePaise} paise available)`,
+              409,
+              "INSUFFICIENT_BALANCE"
+            );
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const memberInfo = activeMembers.find((m) => m.uid === approverUser.id);
+          const approvedByName = approverUser.name || memberInfo?.name || "Partner";
+          const updated = {
+            ...existing,
+            status: "approved",
+            approvedByUid: approverUser.id,
+            approvedByName,
+            approvedAt: nowIso,
+            updatedAt: nowIso,
+            ...actionReqId ? { approvalRequestId: actionReqId } : {}
+          };
+          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const activity = {
+            id: actId,
+            vaultId,
+            actorUid: approverUser.id,
+            actorName: approvedByName,
+            type: "withdrawal_approved",
+            title: "Withdrawal Approved & Completed",
+            description: `${approvedByName} approved ${existing.requestedByName}'s withdrawal`,
+            amountPaise: existing.amountPaise,
+            timestamp: nowIso,
+            metadata: {
+              withdrawalRequestId,
+              requestedByUid: existing.requestedByUid,
+              approvedByUid: approverUser.id
+            }
+          };
+          tx.set(reqRef, updated, { merge: false });
+          tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
+          tx.update(vaultRef, { updatedAt: nowIso });
+          return { request: updated, idempotent: false };
+        });
+      }
+      async rejectWithdrawalRequest(vaultId, withdrawalRequestId, rejecterUser, data) {
+        if (rejecterUser.isGuest) {
+          return dbService.rejectVaultWithdrawalRequest(vaultId, withdrawalRequestId, rejecterUser, data);
+        }
+        if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+          throw new VaultServiceError(
+            "Firebase Admin credentials unavailable; cannot reject withdrawal.",
+            503,
+            "FIRESTORE_UNAVAILABLE"
+          );
+        }
+        const adminDb = getAdminFirestore();
+        const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
+        const reqRef = vaultRef.collection("withdrawalRequests").doc(withdrawalRequestId);
+        return adminDb.runTransaction(async (tx) => {
+          const vaultSnap = await tx.get(vaultRef);
+          if (!vaultSnap.exists) {
+            throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+          }
+          const vault = vaultSnap.data();
+          if (vault.status !== "active") {
+            throw new VaultServiceError("Cannot reject withdrawal on an archived vault", 400, "VAULT_ARCHIVED");
+          }
+          const reqSnap = await tx.get(reqRef);
+          if (!reqSnap.exists) {
+            throw new VaultServiceError("Withdrawal request not found", 404, "WITHDRAWAL_NOT_FOUND");
+          }
+          const existing = reqSnap.data();
+          if (existing.requestedByUid === rejecterUser.id) {
+            throw new VaultServiceError(
+              "Use cancel to withdraw your own pending request.",
+              403,
+              "SELF_REJECTION_FORBIDDEN"
+            );
+          }
+          if (existing.status !== "pending") {
+            throw new VaultServiceError(
+              `Withdrawal request is already ${existing.status}.`,
+              409,
+              "INVALID_STATUS_TRANSITION"
+            );
+          }
+          const membersSnap = await tx.get(vaultRef.collection("members"));
+          const activeMembers = membersSnap.docs.map((d) => d.data()).filter((m) => m.status === "active");
+          const activeUids = new Set(activeMembers.map((m) => m.uid));
+          if (!activeUids.has(rejecterUser.id) || !(vault.memberUids || []).includes(rejecterUser.id)) {
+            throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const memberInfo = activeMembers.find((m) => m.uid === rejecterUser.id);
+          const rejectedByName = rejecterUser.name || memberInfo?.name || "Partner";
+          const rejectionReason = typeof data?.reason === "string" && data.reason.trim() ? data.reason.trim().slice(0, 512) : void 0;
+          const updated = {
+            ...existing,
+            status: "rejected",
+            rejectedByUid: rejecterUser.id,
+            rejectedByName,
+            rejectedAt: nowIso,
+            ...rejectionReason ? { rejectionReason } : {},
+            updatedAt: nowIso
+          };
+          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const activity = {
+            id: actId,
+            vaultId,
+            actorUid: rejecterUser.id,
+            actorName: rejectedByName,
+            type: "withdrawal_rejected",
+            title: "Withdrawal Rejected",
+            description: `${rejectedByName} rejected ${existing.requestedByName}'s withdrawal${rejectionReason ? `: ${rejectionReason}` : ""}`,
+            amountPaise: existing.amountPaise,
+            timestamp: nowIso,
+            metadata: {
+              withdrawalRequestId,
+              requestedByUid: existing.requestedByUid,
+              rejectedByUid: rejecterUser.id
+            }
+          };
+          tx.set(reqRef, updated, { merge: false });
+          tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
+          tx.update(vaultRef, { updatedAt: nowIso });
+          return updated;
+        });
+      }
+      async cancelWithdrawalRequest(vaultId, withdrawalRequestId, actorUser) {
+        if (actorUser.isGuest) {
+          return dbService.cancelVaultWithdrawalRequest(vaultId, withdrawalRequestId, actorUser);
+        }
+        if (!process.env.FIRESTORE_EMULATOR_HOST && !hasServiceAccountCredentials()) {
+          throw new VaultServiceError(
+            "Firebase Admin credentials unavailable; cannot cancel withdrawal.",
+            503,
+            "FIRESTORE_UNAVAILABLE"
+          );
+        }
+        const adminDb = getAdminFirestore();
+        const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
+        const reqRef = vaultRef.collection("withdrawalRequests").doc(withdrawalRequestId);
+        return adminDb.runTransaction(async (tx) => {
+          const vaultSnap = await tx.get(vaultRef);
+          if (!vaultSnap.exists) {
+            throw new VaultServiceError("Vault not found", 404, "VAULT_NOT_FOUND");
+          }
+          const vault = vaultSnap.data();
+          if (vault.status !== "active") {
+            throw new VaultServiceError("Cannot cancel withdrawal on an archived vault", 400, "VAULT_ARCHIVED");
+          }
+          const reqSnap = await tx.get(reqRef);
+          if (!reqSnap.exists) {
+            throw new VaultServiceError("Withdrawal request not found", 404, "WITHDRAWAL_NOT_FOUND");
+          }
+          const existing = reqSnap.data();
+          if (existing.requestedByUid !== actorUser.id) {
+            throw new VaultServiceError(
+              "Only the requesting partner can cancel this withdrawal request.",
+              403,
+              "FORBIDDEN"
+            );
+          }
+          if (existing.status !== "pending") {
+            throw new VaultServiceError(
+              `Withdrawal request is already ${existing.status}.`,
+              409,
+              "INVALID_STATUS_TRANSITION"
+            );
+          }
+          const membersSnap = await tx.get(vaultRef.collection("members"));
+          const activeMembers = membersSnap.docs.map((d) => d.data()).filter((m) => m.status === "active");
+          const activeUids = new Set(activeMembers.map((m) => m.uid));
+          if (!activeUids.has(actorUser.id) || !(vault.memberUids || []).includes(actorUser.id)) {
+            throw new VaultServiceError("User is not an active member of this vault", 403, "NOT_A_MEMBER");
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const updated = {
+            ...existing,
+            status: "cancelled",
+            cancelledByUid: actorUser.id,
+            cancelledAt: nowIso,
+            updatedAt: nowIso
+          };
+          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const activity = {
+            id: actId,
+            vaultId,
+            actorUid: actorUser.id,
+            actorName: actorUser.name || existing.requestedByName,
+            type: "withdrawal_cancelled",
+            title: "Withdrawal Cancelled",
+            description: `${existing.requestedByName} cancelled their withdrawal request`,
+            amountPaise: existing.amountPaise,
+            timestamp: nowIso,
+            metadata: {
+              withdrawalRequestId,
+              requestedByUid: existing.requestedByUid
+            }
+          };
+          tx.set(reqRef, updated, { merge: false });
+          tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
+          tx.update(vaultRef, { updatedAt: nowIso });
+          return updated;
         });
       }
     };
@@ -21074,7 +21787,7 @@ function recomputePeriodsWithAutoCarryForward(periods) {
     };
     const remaining = computePeriodUnspent(next);
     next.endingUnspentMinor = remaining;
-    carryIn = remaining > 0 ? remaining : 0;
+    carryIn = next.carryForwardDisabled ? 0 : remaining > 0 ? remaining : 0;
     return next;
   });
 }
@@ -21322,6 +22035,55 @@ function computeStudentAlerts(params) {
   }
   return alerts;
 }
+function getMonthEndDate(monthKey) {
+  const [y, m] = monthKey.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${monthKey}-${String(lastDay).padStart(2, "0")}`;
+}
+function computeRemainingCalendarDays(todayDate, endDate) {
+  const startMs = Date.parse(`${todayDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return 0;
+  return Math.floor((endMs - startMs) / 864e5) + 1;
+}
+function computeStudentPlanningMetrics(params) {
+  const { summary, periods, commitments, todayDate } = params;
+  const student = summary.student;
+  const budgetMode = student.budgetMode ?? "monthly_allocation";
+  const sortedPeriods = [...periods].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  const planningStartMonth = student.planningStartMonth ?? sortedPeriods[0]?.monthKey ?? summary.currentMonthKey;
+  const planningDurationMonths = Math.max(
+    1,
+    student.planningDurationMonths ?? summary.activePlan?.coverageMonths ?? (sortedPeriods.length || 1)
+  );
+  const endMonthKey = sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth ? sortedPeriods[sortedPeriods.length - 1].monthKey : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
+  const planningEndDate = getMonthEndDate(endMonthKey);
+  const remainingDaysInPlan = Math.max(1, computeRemainingCalendarDays(todayDate, planningEndDate));
+  const unpaidCommitmentsMinor = commitments.filter((c) => c.status === "unpaid").reduce((sum, c) => sum + c.amountMinor, 0);
+  const availableDiscretionaryMinor = Math.max(
+    0,
+    summary.totalRemainingMoneyMinor - unpaidCommitmentsMinor - summary.emergencyReserveMinor
+  );
+  const remainingMonths = Math.max(
+    1,
+    periods.filter((p) => p.monthKey >= summary.currentMonthKey && p.status !== "closed").length || planningDurationMonths
+  );
+  const recommendedMonthlyMinor = budgetMode === "full_balance" ? Math.floor(availableDiscretionaryMinor / remainingMonths) : summary.currentMonthSpendableMinor > 0 ? summary.currentMonthSpendableMinor : Math.floor(availableDiscretionaryMinor / remainingMonths);
+  const recommendedDailyMinor = Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
+  const finalMonthRoundingMinor = availableDiscretionaryMinor - Math.floor(availableDiscretionaryMinor / remainingMonths) * (remainingMonths - 1);
+  return {
+    budgetMode,
+    planningDurationMonths,
+    planningStartMonth,
+    planningEndDate,
+    remainingDaysInPlan,
+    unpaidCommitmentsMinor,
+    availableDiscretionaryMinor,
+    recommendedMonthlyMinor,
+    recommendedDailyMinor,
+    finalMonthRoundingMinor
+  };
+}
 
 // server/repositories/studentBudgetRepository.ts
 init_firebaseAdmin();
@@ -21532,6 +22294,12 @@ function requireRecurringFrequency(val) {
   }
   return val;
 }
+function requireBudgetMode(val) {
+  if (val !== "full_balance" && val !== "monthly_allocation") {
+    throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "budgetMode must be full_balance or monthly_allocation.");
+  }
+  return val;
+}
 function requireIntervalDays(val) {
   if (typeof val !== "number" || !Number.isSafeInteger(val) || val < 1 || val > 365) {
     throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "intervalDays must be an integer between 1 and 365.");
@@ -21565,6 +22333,7 @@ function getMemoryBucket(ownerUid) {
       savings: /* @__PURE__ */ new Map(),
       recurringRules: /* @__PURE__ */ new Map(),
       savingsGoals: /* @__PURE__ */ new Map(),
+      fixedCommitments: /* @__PURE__ */ new Map(),
       allowanceLink: null,
       audits: /* @__PURE__ */ new Map(),
       idempotency: /* @__PURE__ */ new Map()
@@ -21657,6 +22426,19 @@ function createMemoryTxContext(bucket) {
     async saveAllowanceLink(link) {
       bucket.allowanceLink = clone(link);
     },
+    async getFixedCommitment(_ownerUid, studentId, commitmentId) {
+      const c = bucket.fixedCommitments.get(`${studentId}:${commitmentId}`);
+      return c ? clone(c) : null;
+    },
+    async listFixedCommitments(_ownerUid, studentId) {
+      return Array.from(bucket.fixedCommitments.values()).filter((c) => c.studentId === studentId).map(clone);
+    },
+    async saveFixedCommitment(commitment) {
+      bucket.fixedCommitments.set(`${commitment.studentId}:${commitment.id}`, clone(commitment));
+    },
+    async deleteFixedCommitment(_ownerUid, studentId, commitmentId) {
+      bucket.fixedCommitments.delete(`${studentId}:${commitmentId}`);
+    },
     async saveAuditEvent(event) {
       bucket.audits.set(`${event.studentId}:${event.id}`, clone(event));
     },
@@ -21710,6 +22492,7 @@ var StudentBudgetRepository = class {
         savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
         recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
         savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
+        fixedCommitments: new Map(Array.from(bucket.fixedCommitments.entries()).map(([k, v]) => [k, clone(v)])),
         allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
         audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
         idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)]))
@@ -21818,6 +22601,20 @@ var StudentBudgetRepository = class {
         },
         async saveAllowanceLink(link) {
           tx.set(userRef.collection("student_budget_settings").doc("allowance_link"), link);
+        },
+        async getFixedCommitment(_uid, studentId, commitmentId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection("fixed_commitments").doc(commitmentId));
+          return snap.exists ? snap.data() : null;
+        },
+        async listFixedCommitments(_uid, studentId) {
+          const snap = await tx.get(profileCol.doc(studentId).collection("fixed_commitments"));
+          return snap.docs.map((d) => d.data());
+        },
+        async saveFixedCommitment(commitment) {
+          tx.set(profileCol.doc(commitment.studentId).collection("fixed_commitments").doc(commitment.id), commitment);
+        },
+        async deleteFixedCommitment(_uid, studentId, commitmentId) {
+          tx.delete(profileCol.doc(studentId).collection("fixed_commitments").doc(commitmentId));
         },
         async saveAuditEvent(event) {
           tx.set(profileCol.doc(event.studentId).collection("audit_events").doc(event.id), event);
@@ -21981,6 +22778,9 @@ var StudentBudgetService = class {
         currencyCode: input.currencyCode,
         timezone: input.timezone,
         status: "active",
+        budgetMode: input.budgetMode ?? "monthly_allocation",
+        ...input.planningDurationMonths !== void 0 ? { planningDurationMonths: input.planningDurationMonths } : {},
+        ...input.planningStartMonth !== void 0 ? { planningStartMonth: input.planningStartMonth } : {},
         ...input.notes !== void 0 ? { notes: input.notes } : {},
         schemaVersion: 1,
         createdAt: now,
@@ -22775,6 +23575,212 @@ var StudentBudgetService = class {
       return updated;
     });
   }
+  async setBudgetMode(ownerUid, studentId, input) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      const existing = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const updated = {
+        ...existing,
+        budgetMode: input.budgetMode,
+        ...input.planningDurationMonths !== void 0 ? { planningDurationMonths: input.planningDurationMonths } : {},
+        ...input.planningStartMonth !== void 0 ? { planningStartMonth: input.planningStartMonth } : {},
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await tx.saveProfile(updated);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "budget_mode_updated",
+        studentId,
+        `Switched budget mode to ${input.budgetMode}${input.planningDurationMonths ? ` (${input.planningDurationMonths}m)` : ""}`
+      );
+      return updated;
+    });
+  }
+  async createFixedCommitment(ownerUid, studentId, idempotencyKey, input) {
+    return await this.runIdempotent(ownerUid, `create_commitment:${studentId}`, idempotencyKey, input, 201, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      if (input.currencyCode !== student.currencyCode) {
+        throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Commitment currency must match student profile currency.");
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const commitment = {
+        id: makeId("cmt"),
+        studentId,
+        ownerUid,
+        title: input.title,
+        categoryName: input.categoryName,
+        amountMinor: input.amountMinor,
+        currencyCode: input.currencyCode,
+        kind: input.kind,
+        dueDate: input.dueDate,
+        status: "unpaid",
+        paidDate: null,
+        paidExpenseId: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      await tx.saveFixedCommitment(commitment);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "commitment_created",
+        commitment.id,
+        `Added fixed commitment ${commitment.title} (${commitment.amountMinor})`
+      );
+      return commitment;
+    });
+  }
+  async payFixedCommitment(ownerUid, studentId, commitmentId, idempotencyKey, input) {
+    return await this.runIdempotent(ownerUid, `pay_commitment:${studentId}:${commitmentId}`, idempotencyKey, input, 200, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const commitment = await tx.getFixedCommitment(ownerUid, studentId, commitmentId);
+      if (!commitment) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Fixed commitment not found.");
+      }
+      if (commitment.status === "paid") {
+        throw new StudentBudgetApiError(409, "COMMITMENT_ALREADY_PAID", "This fixed commitment has already been paid.");
+      }
+      const monthKey = input.paidDate.slice(0, 7);
+      const [existingPeriod, existingPeriods] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, monthKey),
+        tx.listPeriods(ownerUid, studentId)
+      ]);
+      if (existingPeriod && existingPeriod.status === "closed") {
+        throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const base = existingPeriod ?? this.buildEmptyPeriod(ownerUid, studentId, monthKey, student.currencyCode, getCurrentMonthKey(student.timezone));
+      const nextPeriod = {
+        ...base,
+        expensesTotalMinor: base.expensesTotalMinor + commitment.amountMinor,
+        version: base.version + 1,
+        updatedAt: now
+      };
+      nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+      await tx.savePeriod(nextPeriod);
+      const expense = {
+        id: makeId("exp"),
+        studentId,
+        ownerUid,
+        periodId: monthKey,
+        date: input.paidDate,
+        amountMinorUnits: commitment.amountMinor,
+        currencyCode: commitment.currencyCode,
+        categoryName: commitment.categoryName,
+        description: `${commitment.title} (Fixed Commitment)`,
+        idempotencyKey,
+        createdAt: now,
+        updatedAt: now,
+        reversedAt: null,
+        reversalReason: null
+      };
+      await tx.saveExpense(expense);
+      const paidCommitment = {
+        ...commitment,
+        status: "paid",
+        paidDate: input.paidDate,
+        paidExpenseId: expense.id,
+        updatedAt: now
+      };
+      await tx.saveFixedCommitment(paidCommitment);
+      await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "commitment_paid",
+        commitment.id,
+        `Paid fixed commitment ${commitment.title} (${commitment.amountMinor})`
+      );
+      return { commitment: paidCommitment, expense };
+    });
+  }
+  async deleteFixedCommitment(ownerUid, studentId, commitmentId) {
+    await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await tx.getFixedCommitment(ownerUid, studentId, commitmentId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Fixed commitment not found.");
+      }
+      if (existing.status === "paid") {
+        throw new StudentBudgetApiError(422, "COMMITMENT_ALREADY_PAID", "Cannot delete a paid commitment; reverse its expense instead.");
+      }
+      await tx.deleteFixedCommitment(ownerUid, studentId, commitmentId);
+      await this.appendAudit(tx, ownerUid, studentId, "commitment_deleted", commitmentId, `Removed unpaid commitment ${existing.title}`);
+    });
+  }
+  async reallocatePlanDuration(ownerUid, studentId, input) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existingPeriods = await tx.listPeriods(ownerUid, studentId);
+      const currentMonthKey = getCurrentMonthKey(student.timezone);
+      const anchorMonth = input.startMonth || currentMonthKey;
+      const openTargetPeriods = existingPeriods.filter(
+        (p) => p.monthKey >= anchorMonth && p.status !== "closed"
+      );
+      const totalOpenFunded = openTargetPeriods.reduce((s, p) => s + p.fundedAllocationMinor, 0);
+      const newMonths = [];
+      for (let i = 0; i < input.coverageMonths; i++) {
+        newMonths.push(addMonthsToMonthKey(anchorMonth, i));
+      }
+      for (const mk of newMonths) {
+        const ex = existingPeriods.find((p) => p.monthKey === mk);
+        if (ex?.status === "closed") {
+          throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${mk} is closed and cannot be reallocated.`);
+        }
+      }
+      const basePerMonth = Math.floor(totalOpenFunded / newMonths.length);
+      const remainder = totalOpenFunded - basePerMonth * newMonths.length;
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const byMonth = new Map(existingPeriods.map((p) => [p.monthKey, p]));
+      const updatedPeriods = [];
+      for (const p of openTargetPeriods) {
+        if (!newMonths.includes(p.monthKey)) {
+          const cleared = {
+            ...p,
+            fundedAllocationMinor: 0,
+            version: p.version + 1,
+            updatedAt: now
+          };
+          cleared.endingUnspentMinor = computePeriodUnspent(cleared);
+          await tx.savePeriod(cleared);
+          updatedPeriods.push(cleared);
+        }
+      }
+      for (let i = 0; i < newMonths.length; i++) {
+        const mk = newMonths[i];
+        const allocated = i === newMonths.length - 1 ? basePerMonth + remainder : basePerMonth;
+        const base = byMonth.get(mk) ?? this.buildEmptyPeriod(ownerUid, studentId, mk, student.currencyCode, currentMonthKey);
+        const nextP = {
+          ...base,
+          fundedAllocationMinor: allocated,
+          version: base.version + 1,
+          updatedAt: now
+        };
+        nextP.endingUnspentMinor = computePeriodUnspent(nextP);
+        await tx.savePeriod(nextP);
+        updatedPeriods.push(nextP);
+      }
+      await tx.saveProfile({
+        ...student,
+        planningDurationMonths: input.coverageMonths,
+        planningStartMonth: anchorMonth,
+        updatedAt: now
+      });
+      const synced = await this.syncPeriodsCarryForward(tx, existingPeriods, updatedPeriods);
+      await this.appendAudit(
+        tx,
+        ownerUid,
+        studentId,
+        "plan_reallocated",
+        studentId,
+        `Reallocated ${totalOpenFunded} across ${input.coverageMonths} month(s) from ${anchorMonth}`
+      );
+      return synced;
+    });
+  }
   async setEmergencyReserve(ownerUid, studentId, amountMinor) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       const existing = await this.requireOwnedProfile(tx, ownerUid, studentId);
@@ -22805,6 +23811,13 @@ var StudentBudgetService = class {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
       if (student.status === "archived") {
         throw new StudentBudgetApiError(422, "PROFILE_ARCHIVED", "Cannot link an archived student profile.");
+      }
+      if (student.currencyCode !== "INR") {
+        throw new StudentBudgetApiError(
+          422,
+          "CURRENCY_UNSUPPORTED_FOR_ALLOWANCE",
+          `Monthly Allowance currently supports INR profiles only (selected profile uses ${student.currencyCode}).`
+        );
       }
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const link = {
@@ -22860,16 +23873,21 @@ var StudentBudgetService = class {
       }
       const student = await this.requireOwnedProfile(tx, ownerUid, link.studentId);
       if (input.currencyCode !== student.currencyCode) {
+        await tx.saveAllowanceLink({
+          ...link,
+          lastSyncError: `Currency mismatch: received ${input.currencyCode}, expected ${student.currencyCode}.`
+        });
         return { synced: false, reason: "CURRENCY_MISMATCH" };
       }
       const canonicalExtId = `ma_exp:${input.externalExpenseId}`;
-      const monthKey = input.date.slice(0, 7);
-      const [existingExpenses, existingPeriods, existingPeriod] = await Promise.all([
-        tx.listExpenses(ownerUid, student.id),
+      const existingExpenses = await tx.listExpenses(ownerUid, student.id);
+      const match = existingExpenses.find((e) => e.externalSourceId === canonicalExtId) ?? null;
+      const resolvedDate = input.date || match?.date || getCurrentDateString(student.timezone);
+      const monthKey = resolvedDate.slice(0, 7);
+      const [existingPeriods, existingPeriod] = await Promise.all([
         tx.listPeriods(ownerUid, student.id),
         tx.getPeriod(ownerUid, student.id, monthKey)
       ]);
-      const match = existingExpenses.find((e) => e.externalSourceId === canonicalExtId) ?? null;
       const now = (/* @__PURE__ */ new Date()).toISOString();
       if (input.action === "delete") {
         if (!match || match.reversedAt) {
@@ -22919,6 +23937,7 @@ var StudentBudgetService = class {
             "Simultaneous edit conflict detected on this transaction."
           );
         }
+        const nextAmount = input.amountMinorUnits ?? match.amountMinorUnits;
         if (match.periodId !== monthKey) {
           const oldPeriod = existingPeriods.find((p) => p.monthKey === match.periodId);
           if (oldPeriod?.status === "closed" || existingPeriod?.status === "closed") {
@@ -22939,7 +23958,7 @@ var StudentBudgetService = class {
           const baseNew = existingPeriod ?? this.buildEmptyPeriod(ownerUid, student.id, monthKey, student.currencyCode, getCurrentMonthKey(student.timezone));
           const pNew = {
             ...baseNew,
-            expensesTotalMinor: baseNew.expensesTotalMinor + input.amountMinorUnits,
+            expensesTotalMinor: baseNew.expensesTotalMinor + nextAmount,
             version: baseNew.version + 1,
             updatedAt: now
           };
@@ -22948,7 +23967,7 @@ var StudentBudgetService = class {
           changedPeriods.push(pNew);
           await this.syncPeriodsCarryForward(tx, existingPeriods, changedPeriods);
         } else {
-          const delta = input.amountMinorUnits - match.amountMinorUnits;
+          const delta = nextAmount - match.amountMinorUnits;
           if (delta !== 0) {
             const p = existingPeriods.find((x) => x.monthKey === monthKey);
             if (p && p.status === "closed") {
@@ -22970,16 +23989,23 @@ var StudentBudgetService = class {
         const updatedExp = {
           ...match,
           periodId: monthKey,
-          date: input.date,
-          amountMinorUnits: input.amountMinorUnits,
-          categoryName: input.categoryName,
-          description: input.description,
+          date: resolvedDate,
+          amountMinorUnits: nextAmount,
+          categoryName: input.categoryName ?? match.categoryName,
+          description: input.description ?? match.description,
           ...input.notes !== void 0 ? { notes: input.notes } : {},
           updatedAt: now
         };
         await tx.saveExpense(updatedExp);
         await tx.saveAllowanceLink({ ...link, lastSyncedAt: now, lastSyncError: null });
         return { synced: true, action: "updated", expenseId: updatedExp.id };
+      }
+      if (!input.amountMinorUnits || input.amountMinorUnits <= 0) {
+        throw new StudentBudgetApiError(
+          400,
+          "VALIDATION_ERROR",
+          "amountMinorUnits is required when creating a new synced expense."
+        );
       }
       if (existingPeriod && existingPeriod.status === "closed") {
         throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
@@ -22998,11 +24024,11 @@ var StudentBudgetService = class {
         studentId: student.id,
         ownerUid,
         periodId: monthKey,
-        date: input.date,
+        date: resolvedDate,
         amountMinorUnits: input.amountMinorUnits,
         currencyCode: input.currencyCode,
-        categoryName: input.categoryName,
-        description: input.description,
+        categoryName: input.categoryName || "General",
+        description: input.description || "Monthly Allowance Expense",
         externalSourceId: canonicalExtId,
         sourceModule: "monthly_allowance",
         ...input.notes !== void 0 ? { notes: input.notes } : {},
@@ -23029,7 +24055,10 @@ var StudentBudgetService = class {
   async closePeriod(ownerUid, studentId, monthKey, carryForwardUnspent) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const period = await tx.getPeriod(ownerUid, studentId, monthKey);
+      const [period, existingPeriods] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, monthKey),
+        tx.listPeriods(ownerUid, studentId)
+      ]);
       if (!period) {
         throw new StudentBudgetApiError(404, "NOT_FOUND", `Period ${monthKey} not found.`);
       }
@@ -23043,42 +24072,37 @@ var StudentBudgetService = class {
         throw new StudentBudgetApiError(409, "RECONCILIATION_MISMATCH", "Period does not reconcile.");
       }
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      let nextMonthPeriod = null;
-      let closedPeriod = {
+      const closedPeriod = {
         ...period,
         status: "closed",
+        carryForwardDisabled: !carryForwardUnspent,
         closedAt: now,
         updatedAt: now,
         version: period.version + 1
       };
+      closedPeriod.endingUnspentMinor = computePeriodUnspent(closedPeriod);
+      await tx.savePeriod(closedPeriod);
+      const updatedList = [closedPeriod];
+      const nextMonthKey = addMonthsToMonthKey(monthKey, 1);
+      const existingNext = existingPeriods.find((p) => p.monthKey === nextMonthKey) ?? null;
       if (carryForwardUnspent && unspent > 0) {
-        const nextMonthKey = addMonthsToMonthKey(monthKey, 1);
-        const existingNext = await tx.getPeriod(ownerUid, studentId, nextMonthKey);
         if (existingNext?.status === "closed") {
           throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Next period ${nextMonthKey} is closed.`);
         }
-        const nextBase = existingNext ?? this.buildEmptyPeriod(
-          ownerUid,
-          studentId,
-          nextMonthKey,
-          student.currencyCode,
-          getCurrentMonthKey(student.timezone)
-        );
-        closedPeriod = {
-          ...closedPeriod,
-          approvedTransfersOutMinor: closedPeriod.approvedTransfersOutMinor + unspent
-        };
-        closedPeriod.endingUnspentMinor = computePeriodUnspent(closedPeriod);
-        nextMonthPeriod = {
-          ...nextBase,
-          beginningCarryForwardMinor: nextBase.beginningCarryForwardMinor + unspent,
-          version: nextBase.version + 1,
-          updatedAt: now
-        };
-        nextMonthPeriod.endingUnspentMinor = computePeriodUnspent(nextMonthPeriod);
-        await tx.savePeriod(nextMonthPeriod);
+        if (!existingNext) {
+          const nextBase = this.buildEmptyPeriod(
+            ownerUid,
+            studentId,
+            nextMonthKey,
+            student.currencyCode,
+            getCurrentMonthKey(student.timezone)
+          );
+          await tx.savePeriod(nextBase);
+          updatedList.push(nextBase);
+        }
       }
-      await tx.savePeriod(closedPeriod);
+      const synced = await this.syncPeriodsCarryForward(tx, existingPeriods, updatedList);
+      const nextMonthPeriod = synced.find((p) => p.monthKey === nextMonthKey) ?? existingNext;
       await this.appendAudit(
         tx,
         ownerUid,
@@ -23087,13 +24111,20 @@ var StudentBudgetService = class {
         monthKey,
         carryForwardUnspent ? `Closed ${monthKey} with carry-forward` : `Closed ${monthKey}`
       );
-      return { closedPeriod, nextMonthPeriod, reconciliationDiffMinor: 0 };
+      return {
+        closedPeriod: synced.find((p) => p.monthKey === monthKey) ?? closedPeriod,
+        nextMonthPeriod,
+        reconciliationDiffMinor: 0
+      };
     });
   }
   async reopenPeriod(ownerUid, studentId, monthKey, reason) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const period = await tx.getPeriod(ownerUid, studentId, monthKey);
+      const [period, existingPeriods] = await Promise.all([
+        tx.getPeriod(ownerUid, studentId, monthKey),
+        tx.listPeriods(ownerUid, studentId)
+      ]);
       if (!period) {
         throw new StudentBudgetApiError(404, "NOT_FOUND", `Period ${monthKey} not found.`);
       }
@@ -23101,19 +24132,21 @@ var StudentBudgetService = class {
       const reopened = {
         ...period,
         status: monthKey > currentMonthKey ? "upcoming" : "active",
+        carryForwardDisabled: false,
         closedAt: null,
         version: period.version + 1,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
       };
       await tx.savePeriod(reopened);
+      const synced = await this.syncPeriodsCarryForward(tx, existingPeriods, [reopened]);
       await this.appendAudit(tx, ownerUid, studentId, "period_reopened", monthKey, `Reopened ${monthKey}: ${reason}`);
-      return reopened;
+      return synced.find((p) => p.monthKey === monthKey) ?? reopened;
     });
   }
   async getStudentReport(ownerUid, studentId) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      const [plans, receipts, periods, expenses, transfers, savingsMovements, recurringRules, savingsGoals, auditEvents] = await Promise.all([
+      const [plans, receipts, periods, expenses, transfers, savingsMovements, recurringRules, savingsGoals, commitments, auditEvents] = await Promise.all([
         tx.listPlans(ownerUid, studentId),
         tx.listReceipts(ownerUid, studentId),
         tx.listPeriods(ownerUid, studentId),
@@ -23122,6 +24155,7 @@ var StudentBudgetService = class {
         tx.listSavingsMovements(ownerUid, studentId),
         tx.listRecurringRules(ownerUid, studentId),
         tx.listSavingsGoals(ownerUid, studentId),
+        tx.listFixedCommitments(ownerUid, studentId),
         tx.listAuditEvents(ownerUid, studentId)
       ]);
       const recomputedPeriods = recomputePeriodsWithAutoCarryForward(periods);
@@ -23134,6 +24168,12 @@ var StudentBudgetService = class {
         expenses,
         savingsMovements,
         currentMonthKey: todayDate.slice(0, 7)
+      });
+      const planningMetrics = computeStudentPlanningMetrics({
+        summary,
+        periods: recomputedPeriods,
+        commitments,
+        todayDate
       });
       const forecast = computeStudentForecast({
         summary,
@@ -23149,6 +24189,7 @@ var StudentBudgetService = class {
       const categoryBreakdown = computeCategoryBreakdown(expenses);
       return {
         summary,
+        planningMetrics,
         plans,
         receipts,
         periods: recomputedPeriods,
@@ -23157,6 +24198,7 @@ var StudentBudgetService = class {
         savingsMovements,
         recurringRules,
         savingsGoals,
+        commitments,
         forecast,
         alerts,
         categoryBreakdown,
@@ -24681,12 +25723,15 @@ financeRouter.post("/finance/student-budgets/profiles", asyncHandler(async (req,
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body);
-    rejectUnknownFields(body, /* @__PURE__ */ new Set(["displayName", "currencyCode", "timezone", "notes", "idempotencyKey"]));
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["displayName", "currencyCode", "timezone", "budgetMode", "planningDurationMonths", "planningStartMonth", "notes", "idempotencyKey"]));
     const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
     const { result, statusCode } = await studentBudgetService.createProfile(userId, idemp, {
       displayName: requireNonEmptyStr(body.displayName, "displayName", 120),
       currencyCode: requireCurrency(body.currencyCode),
       timezone: optionalStr(body.timezone, "timezone", 64) || DEFAULT_TIMEZONE,
+      ...body.budgetMode !== void 0 ? { budgetMode: requireBudgetMode(body.budgetMode) } : {},
+      ...body.planningDurationMonths !== void 0 ? { planningDurationMonths: requireCoverageMonths("custom", body.planningDurationMonths) } : {},
+      ...body.planningStartMonth !== void 0 ? { planningStartMonth: requireMonthKey(body.planningStartMonth, "planningStartMonth") } : {},
       notes: optionalStr(body.notes, "notes", 500)
     });
     res.status(statusCode).json(result);
@@ -25127,6 +26172,86 @@ financeRouter.patch("/finance/student-budgets/profiles/:studentId/emergency-rese
     handleStudentBudgetError(res, err);
   }
 }));
+financeRouter.patch("/finance/student-budgets/profiles/:studentId/planning-mode", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["budgetMode", "planningDurationMonths", "planningStartMonth"]));
+    res.json(
+      await studentBudgetService.setBudgetMode(userId, req.params.studentId, {
+        budgetMode: requireBudgetMode(body.budgetMode),
+        ...body.planningDurationMonths !== void 0 ? { planningDurationMonths: requireCoverageMonths("custom", body.planningDurationMonths) } : {},
+        ...body.planningStartMonth !== void 0 ? { planningStartMonth: requireMonthKey(body.planningStartMonth, "planningStartMonth") } : {}
+      })
+    );
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/commitments", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["title", "categoryName", "amountMinor", "currencyCode", "kind", "dueDate", "idempotencyKey"]));
+    const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
+    if (body.kind !== "one_time" && body.kind !== "recurring") {
+      throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "kind must be one_time or recurring.");
+    }
+    const { result, statusCode } = await studentBudgetService.createFixedCommitment(userId, req.params.studentId, idemp, {
+      title: requireNonEmptyStr(body.title, "title", 120),
+      categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80),
+      amountMinor: requirePositiveMinor(body.amountMinor, "amountMinor"),
+      currencyCode: requireCurrency(body.currencyCode),
+      kind: body.kind,
+      dueDate: requireCalendarDate(body.dueDate, "dueDate")
+    });
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/commitments/:commitmentId/pay", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body ?? {});
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["paidDate", "idempotencyKey"]));
+    const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
+    const { result, statusCode } = await studentBudgetService.payFixedCommitment(
+      userId,
+      req.params.studentId,
+      req.params.commitmentId,
+      idemp,
+      { paidDate: requireCalendarDate(body.paidDate, "paidDate") }
+    );
+    res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.delete("/finance/student-budgets/profiles/:studentId/commitments/:commitmentId", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    await studentBudgetService.deleteFixedCommitment(userId, req.params.studentId, req.params.commitmentId);
+    res.json({ deleted: true });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/reallocate", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = assertPlainObject(req.body);
+    rejectUnknownFields(body, /* @__PURE__ */ new Set(["coverageMonths", "startMonth"]));
+    res.json({
+      periods: await studentBudgetService.reallocatePlanDuration(userId, req.params.studentId, {
+        coverageMonths: requireCoverageMonths("custom", body.coverageMonths),
+        ...body.startMonth !== void 0 ? { startMonth: requireMonthKey(body.startMonth, "startMonth") } : {}
+      })
+    });
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
 financeRouter.get("/finance/student-budgets/allowance-link", asyncHandler(async (req, res) => {
   try {
     const { userId } = getAuth(req);
@@ -25170,11 +26295,13 @@ financeRouter.post("/finance/student-budgets/allowance-sync/expense", asyncHandl
     const { result, statusCode } = await studentBudgetService.syncAllowanceExpense(userId, idemp, {
       externalExpenseId: requireNonEmptyStr(body.externalExpenseId, "externalExpenseId", 128),
       action: body.action,
-      date: requireCalendarDate(body.date, "date"),
-      amountMinorUnits: body.action === "delete" ? requireNonNegativeMinor(body.amountMinorUnits ?? 0, "amountMinorUnits") : requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits"),
+      ...body.date !== void 0 && body.date !== null ? { date: requireCalendarDate(body.date, "date") } : {},
+      ...body.amountMinorUnits !== void 0 && body.amountMinorUnits !== null ? {
+        amountMinorUnits: body.action === "delete" ? requireNonNegativeMinor(body.amountMinorUnits, "amountMinorUnits") : requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits")
+      } : {},
       currencyCode: requireCurrency(body.currencyCode),
-      categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80),
-      description: requireNonEmptyStr(body.description, "description", 200),
+      ...body.categoryName !== void 0 && body.categoryName !== null ? { categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80) } : {},
+      ...body.description !== void 0 && body.description !== null ? { description: requireNonEmptyStr(body.description, "description", 200) } : {},
       ...body.expectedUpdatedAt ? { expectedUpdatedAt: optionalStr(body.expectedUpdatedAt, "expectedUpdatedAt", 64) ?? null } : {},
       notes: optionalStr(body.notes, "notes", 500)
     });
@@ -33343,6 +34470,16 @@ vaultRouter.get("/joint-vaults", (req, res) => {
   const vaults = dbService.getJointVaultsForUser(userId);
   res.json(vaults);
 });
+vaultRouter.get("/joint-vaults/:vaultId", asyncHandler(async (req, res) => {
+  const auth = getAuth(req);
+  const { vaultId } = req.params;
+  const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+  if (!summary) {
+    res.status(404).json({ error: "Vault not found or access denied" });
+    return;
+  }
+  res.json(summary);
+}));
 vaultRouter.post("/joint-vaults", asyncHandler(async (req, res) => {
   const auth = getAuth(req);
   const body = req.body || {};
@@ -33587,6 +34724,99 @@ vaultRouter.post("/joint-vaults/:vaultId/settlements", asyncHandler(async (req, 
     const status = err?.status || 400;
     const code = err?.code || "SETTLEMENT_ERROR";
     const msg = err instanceof Error ? err.message : "Failed to record settlement";
+    res.status(status).json({ error: msg, code });
+  }
+}));
+vaultRouter.post("/joint-vaults/:vaultId/withdrawals", asyncHandler(async (req, res) => {
+  const auth = getAuth(req);
+  const { vaultId } = req.params;
+  const body = req.body || {};
+  try {
+    const { request: withdrawalRequest, idempotent } = await vaultBackendService.createWithdrawalRequest(
+      vaultId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
+      {
+        amountPaise: body.amountPaise,
+        reason: body.reason,
+        requestId: body.requestId
+      }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.status(idempotent ? 200 : 201).json({ withdrawalRequest, summary, idempotent });
+  } catch (err) {
+    const status = err?.status || 400;
+    const code = err?.code || "WITHDRAWAL_ERROR";
+    const msg = err instanceof Error ? err.message : "Failed to create withdrawal request";
+    res.status(status).json({ error: msg, code });
+  }
+}));
+vaultRouter.post("/joint-vaults/:vaultId/withdrawals/:requestId/approve", asyncHandler(async (req, res) => {
+  const auth = getAuth(req);
+  const { vaultId, requestId } = req.params;
+  const body = req.body || {};
+  try {
+    const { request: withdrawalRequest, idempotent } = await vaultBackendService.approveWithdrawalRequest(
+      vaultId,
+      requestId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
+      { requestId: body.requestId }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.json({ withdrawalRequest, summary, idempotent });
+  } catch (err) {
+    const status = err?.status || 400;
+    const code = err?.code || "WITHDRAWAL_ERROR";
+    const msg = err instanceof Error ? err.message : "Failed to approve withdrawal request";
+    res.status(status).json({ error: msg, code });
+  }
+}));
+vaultRouter.post("/joint-vaults/:vaultId/withdrawals/:requestId/reject", asyncHandler(async (req, res) => {
+  const auth = getAuth(req);
+  const { vaultId, requestId } = req.params;
+  const body = req.body || {};
+  try {
+    const withdrawalRequest = await vaultBackendService.rejectWithdrawalRequest(
+      vaultId,
+      requestId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest },
+      { reason: body.reason }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.json({ withdrawalRequest, summary });
+  } catch (err) {
+    const status = err?.status || 400;
+    const code = err?.code || "WITHDRAWAL_ERROR";
+    const msg = err instanceof Error ? err.message : "Failed to reject withdrawal request";
+    res.status(status).json({ error: msg, code });
+  }
+}));
+vaultRouter.post("/joint-vaults/:vaultId/withdrawals/:requestId/cancel", asyncHandler(async (req, res) => {
+  const auth = getAuth(req);
+  const { vaultId, requestId } = req.params;
+  try {
+    const withdrawalRequest = await vaultBackendService.cancelWithdrawalRequest(
+      vaultId,
+      requestId,
+      { id: auth.userId, name: auth.name, isGuest: auth.isGuest }
+    );
+    if (auth.isGuest) {
+      await dbService.flush();
+    }
+    const summary = await vaultBackendService.getVaultSummary(vaultId, auth.userId);
+    res.json({ withdrawalRequest, summary });
+  } catch (err) {
+    const status = err?.status || 400;
+    const code = err?.code || "WITHDRAWAL_ERROR";
+    const msg = err instanceof Error ? err.message : "Failed to cancel withdrawal request";
     res.status(status).json({ error: msg, code });
   }
 }));
