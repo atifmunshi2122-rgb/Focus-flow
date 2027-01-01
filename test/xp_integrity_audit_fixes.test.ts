@@ -495,6 +495,7 @@ test('Audit D: 50m Pomodoro + 25m Double XP awards 75 XP via recordServerUnified
     userId: uid,
     mode: 'work',
     completed: true,
+    serverVerified: true,
     durationMinutes: 50,
     startedAt: '2026-12-30T10:00:00.000Z',
     endedAt: '2026-12-30T10:50:00.000Z',

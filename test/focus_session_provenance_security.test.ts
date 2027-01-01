@@ -202,3 +202,164 @@ test('P1 Security: Focus routes reject forged live_timer, import, backdated, and
     assert.ok(legitXp.xpAdded > 0);
   });
 });
+
+test('P1 & P2 Security: rejects Break->Work conversion, concurrent active sessions, unverified task Pomodoro increments, and legacy undefined serverVerified', async () => {
+  clearMemoryUnifiedStatesForTests();
+  const uid = `u_focus_lock_${Date.now()}`;
+  const db = dbService.getRaw();
+  db.users.push({
+    id: uid,
+    name: 'Focus Lock User',
+    email: 'focuslock@test.com',
+    createdAt: '2027-01-01T00:00:00.000Z',
+  } as any);
+  db.tasks.push({
+    id: 'task_pomo_guard',
+    userId: uid,
+    title: 'Guarded Task',
+    description: '',
+    priority: 'medium',
+    status: 'todo',
+    estimatedPomodoros: 4,
+    completedPomodoros: 0,
+    dueDate: null,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  });
+
+  // 1. Legacy session without serverVerified === true is rejected by XP & RPG
+  db.focusSessions.push({
+    id: 'foc_legacy_no_flag',
+    userId: uid,
+    taskId: null,
+    mode: 'work',
+    durationMinutes: 25,
+    durationSeconds: 1500,
+    completed: true,
+    startedAt: '2027-01-01T09:00:00.000Z',
+    endedAt: '2027-01-01T09:25:00.000Z',
+  });
+  const legacyXp = awardAuthoritativeXP(db, uid, {
+    eventId: 'xp_legacy_no_flag',
+    source: 'focus_session',
+    sourceId: 'foc_legacy_no_flag',
+  });
+  assert.equal(legacyXp.awarded, false);
+
+  await withFocusServer(uid, async (baseUrl) => {
+    // 2. Unverified direct completed POST with taskId must NOT increment completedPomodoros
+    const unverifiedTaskRes = await fetch(`${baseUrl}/focus/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'work',
+        taskId: 'task_pomo_guard',
+        durationMinutes: 25,
+        durationSeconds: 1500,
+        completed: true,
+        status: 'completed',
+      }),
+    });
+    assert.equal(unverifiedTaskRes.status, 201);
+    assert.equal(db.tasks.find((t) => t.id === 'task_pomo_guard')?.completedPomodoros, 0);
+
+    // 3. Start a break session -> converting to mode: 'work' via POST or PATCH returns 409
+    const breakId = `foc_break_${Date.now()}`;
+    const breakStart = await fetch(`${baseUrl}/focus/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: breakId,
+        mode: 'short_break',
+        durationMinutes: 5,
+        durationSeconds: 300,
+        completed: false,
+        status: 'in_progress',
+      }),
+    });
+    assert.equal(breakStart.status, 201);
+
+    const convertViaPost = await fetch(`${baseUrl}/focus/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: breakId,
+        mode: 'work',
+        durationMinutes: 5,
+        durationSeconds: 300,
+        completed: true,
+        status: 'completed',
+      }),
+    });
+    assert.equal(convertViaPost.status, 409);
+
+    const convertViaPatch = await fetch(`${baseUrl}/focus/sessions/${encodeURIComponent(breakId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'work', completed: true }),
+    });
+    assert.equal(convertViaPatch.status, 409);
+
+    // 4. Starting a 2nd concurrent in_progress session while breakId is still active returns 409
+    const concurrentStart = await fetch(`${baseUrl}/focus/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: `foc_concurrent_${Date.now()}`,
+        mode: 'work',
+        durationMinutes: 25,
+        durationSeconds: 1500,
+        completed: false,
+        status: 'in_progress',
+      }),
+    });
+    assert.equal(concurrentStart.status, 409);
+
+    // Release breakId via PATCH interrupted -> now a new work session can start
+    const endBreak = await fetch(`${baseUrl}/focus/sessions/${encodeURIComponent(breakId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'interrupted', completed: false, endReason: 'reset' }),
+    });
+    assert.equal(endBreak.status, 200);
+
+    const workId = `foc_work_ok_${Date.now()}`;
+    const workStart = await fetch(`${baseUrl}/focus/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: workId,
+        mode: 'work',
+        taskId: 'task_pomo_guard',
+        durationMinutes: 25,
+        durationSeconds: 1500,
+        completed: false,
+        status: 'in_progress',
+      }),
+    });
+    assert.equal(workStart.status, 201);
+
+    // Simulate 25m elapsed -> complete once -> completedPomodoros becomes 1, toggling false->true never double-counts
+    const storedWork = db.focusSessions.find((s) => s.id === workId)!;
+    storedWork.serverStartedAt = new Date(Date.now() - 25 * 60 * 1000).toISOString();
+    const workDone = await fetch(`${baseUrl}/focus/sessions/${encodeURIComponent(workId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ completed: true, status: 'completed', actualDurationSeconds: 1500 }),
+    });
+    assert.equal(workDone.status, 200);
+    assert.equal(db.tasks.find((t) => t.id === 'task_pomo_guard')?.completedPomodoros, 1);
+
+    await fetch(`${baseUrl}/focus/sessions/${encodeURIComponent(workId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ completed: false, status: 'interrupted' }),
+    });
+    await fetch(`${baseUrl}/focus/sessions/${encodeURIComponent(workId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ completed: true, status: 'completed' }),
+    });
+    assert.equal(db.tasks.find((t) => t.id === 'task_pomo_guard')?.completedPomodoros, 1);
+  });
+});

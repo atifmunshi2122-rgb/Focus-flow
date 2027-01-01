@@ -573,7 +573,7 @@ export const SocialHubView: React.FC = () => {
               onInvite={async (uid) => {
                 try {
                   await api.sendRoomInvitation({
-                    roomId: selectedSquadId || 'global_lounge',
+                    roomId: activeSession?.id || selectedSquadId || 'global_lounge',
                     squadId: selectedSquadId || undefined,
                     roomName: squads.find((s) => s.id === selectedSquadId)?.name || 'Study Lounge',
                     recipientId: uid,
@@ -1108,7 +1108,8 @@ export const SocialHubView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        void api.respondRoomInvitation(inv.id, 'accept').then(() => {
+                        void api.respondRoomInvitation(inv.id, 'accept').then(async () => {
+                          await loadOverview();
                           setCurrentTab('leaderboard');
                         })
                       }

@@ -533,5 +533,114 @@ describe('Google Calendar OAuth, Crypto & Route Security Suite', () => {
         (googleCalendarService as any).setFirestoreForTesting(origFirestore);
       }
     });
+
+    it('syncs canonical nextRevisionAt (overdue, today, future) and migrates events when target calendarId changes', async () => {
+      const userId = `usr_cal_mig_${Date.now()}`;
+      const revDocs = [
+        {
+          id: 'rev_overdue',
+          data: () => ({ id: 'rev_overdue', topicTitle: 'Overdue Rev', nextRevisionAt: '2026-12-20', status: 'pending' }),
+        },
+        {
+          id: 'rev_today',
+          data: () => ({ id: 'rev_today', topicTitle: 'Today Rev', nextRevisionAt: '2027-01-01', status: 'pending' }),
+        },
+        {
+          id: 'rev_future',
+          data: () => ({ id: 'rev_future', topicTitle: 'Future Rev', nextRevisionAt: '2027-01-10', status: 'pending' }),
+        },
+      ];
+
+      const storedLinks = new Map<string, any>();
+      const createdCalls: Array<{ calendarId: string; summary: string }> = [];
+      const deletedCalls: Array<{ eventId: string; calendarId: string }> = [];
+
+      const mockFs = {
+        collection: () => ({
+          doc: () => ({
+            collection: (col: string) => {
+              if (col === 'study_revisions') {
+                return { get: async () => ({ docs: revDocs }) };
+              }
+              if (col === 'calendar_event_links') {
+                return {
+                  get: async () => ({
+                    docs: Array.from(storedLinks.values()).map((d) => ({ data: () => d })),
+                  }),
+                  doc: (id: string) => ({
+                    set: async (data: any) => storedLinks.set(id, data),
+                    update: async (patch: any) => {
+                      const prev = storedLinks.get(id) || {};
+                      storedLinks.set(id, { ...prev, ...patch });
+                    },
+                  }),
+                };
+              }
+              return {
+                get: async () => ({ docs: [] }),
+                doc: () => ({ get: async () => ({ exists: false }), update: async () => undefined }),
+              };
+            },
+          }),
+        }),
+      };
+
+      const origFirestore = (googleCalendarService as any).customFirestore;
+      const origGetAccessToken = (googleCalendarService as any).getValidAccessToken;
+      const origCreateEvent = (googleCalendarService as any).createEvent;
+      const origDeleteEvent = (googleCalendarService as any).deleteEvent;
+      let failCreate = false;
+      (googleCalendarService as any).setFirestoreForTesting(mockFs);
+      (googleCalendarService as any).getValidAccessToken = async () => 'mock_access_token';
+      (googleCalendarService as any).createEvent = async (_uid: string, ev: any) => {
+        if (failCreate) throw new Error('Target calendar unreachable');
+        createdCalls.push({ calendarId: ev.calendarId, summary: ev.summary });
+        return { id: `evt_${createdCalls.length}` };
+      };
+      (googleCalendarService as any).deleteEvent = async (_uid: string, eventId: string, calId: string) => {
+        deletedCalls.push({ eventId, calendarId: calId });
+      };
+
+      try {
+        // 1. Initial sync to 'primary' picks up all 3 nextRevisionAt revisions
+        const res1 = await googleCalendarService.syncTasks(userId, {
+          calendarId: 'primary',
+          autoSyncTasks: false,
+          autoSyncTimeBlocks: false,
+          autoSyncStudySchedule: true,
+        });
+        assert.equal(res1.synced, 3);
+        assert.equal(storedLinks.get('rev_rev_overdue')?.calendarId, 'primary');
+
+        // 2. If createEvent fails during migration to 'cal_new', old mapping on 'primary' remains intact
+        failCreate = true;
+        await googleCalendarService.syncTasks(userId, {
+          calendarId: 'cal_new',
+          autoSyncTasks: false,
+          autoSyncTimeBlocks: false,
+          autoSyncStudySchedule: true,
+        });
+        assert.equal(storedLinks.get('rev_rev_overdue')?.calendarId, 'primary');
+        assert.equal(deletedCalls.length, 0);
+
+        // 3. Successful migration to 'cal_new' creates new events, updates links, and deletes old 'primary' events
+        failCreate = false;
+        const res2 = await googleCalendarService.syncTasks(userId, {
+          calendarId: 'cal_new',
+          autoSyncTasks: false,
+          autoSyncTimeBlocks: false,
+          autoSyncStudySchedule: true,
+        });
+        assert.equal(res2.updated, 3);
+        assert.equal(storedLinks.get('rev_rev_overdue')?.calendarId, 'cal_new');
+        assert.equal(deletedCalls.length, 3);
+        assert.ok(deletedCalls.every((d) => d.calendarId === 'primary'));
+      } finally {
+        (googleCalendarService as any).deleteEvent = origDeleteEvent;
+        (googleCalendarService as any).createEvent = origCreateEvent;
+        (googleCalendarService as any).getValidAccessToken = origGetAccessToken;
+        (googleCalendarService as any).setFirestoreForTesting(origFirestore);
+      }
+    });
   });
 });

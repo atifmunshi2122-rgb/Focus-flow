@@ -318,6 +318,7 @@ test('Stage B–F: Dynamic Habit XP, Workout calculators, Health 260 cap, Double
       userId: uid,
       taskId: null,
       mode: 'work',
+      serverVerified: true,
       durationMinutes: 30,
       durationSeconds: 1800,
       completed: true,

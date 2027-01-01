@@ -460,11 +460,27 @@ const HomeSceneContent: React.FC<HomeSceneContentProps> = ({
   const wasdKeysRef = useRef<Record<string, boolean>>({});
   const isWasdMovingRef = useRef(false);
 
-  // Keyboard WASD / Arrow movement listener (disabled while typing in inputs)
+  // Keyboard WASD / Arrow movement listener (disabled while typing, in modal dialogs, or blurred)
   useEffect(() => {
+    const clearKeys = () => {
+      wasdKeysRef.current = {};
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        Boolean(target?.closest?.('[role="dialog"], [aria-modal="true"]')) ||
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+      ) {
+        return;
+      }
       const k = e.key.toLowerCase();
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
         wasdKeysRef.current[k] = true;
@@ -473,11 +489,21 @@ const HomeSceneContent: React.FC<HomeSceneContentProps> = ({
     const onKeyUp = (e: KeyboardEvent) => {
       wasdKeysRef.current[e.key.toLowerCase()] = false;
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        clearKeys();
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearKeys);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      clearKeys();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearKeys);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 

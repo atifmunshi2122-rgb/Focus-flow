@@ -417,6 +417,7 @@ test('Phase 1.6: server rejects manual focus logs & sub-5-minute focus sessions 
       mode: 'work',
       status: 'completed',
       source: 'live_timer',
+      serverVerified: true,
       durationMinutes: 3,
       deletedAt: null,
     }

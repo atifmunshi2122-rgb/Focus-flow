@@ -466,7 +466,7 @@ export function awardAuthoritativeXP(
       sf.source === 'manual_log' ||
       sf.source === 'import' ||
       sf.source === 'unverified_direct' ||
-      sf.serverVerified === false ||
+      sf.serverVerified !== true ||
       (sf.durationMinutes || 0) < 5
     ) {
       return {

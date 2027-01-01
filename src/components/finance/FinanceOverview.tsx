@@ -296,6 +296,27 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
   };
 
   const [moreFinanceOpen, setMoreFinanceOpen] = useState(false);
+  const moreFinanceRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreFinanceOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreFinanceRef.current && !moreFinanceRef.current.contains(e.target as Node)) {
+        setMoreFinanceOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreFinanceOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreFinanceOpen]);
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
@@ -305,7 +326,10 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           <ThemeSegmentedControl<FinanceSubTab>
             ariaLabel="Finance sections"
             value={subTab}
-            onChange={setSubTab}
+            onChange={(next) => {
+              setSubTab(next);
+              setMoreFinanceOpen(false);
+            }}
             wrap
             options={[
               { id: 'overview', label: 'Overview & Budgets' },
@@ -316,7 +340,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
               { id: 'debt_splits', label: 'Debt & Splits' },
             ]}
           />
-          <div className="relative">
+          <div className="relative" ref={moreFinanceRef}>
             <ThemeButton
               variant={(['calendar', 'vaults', 'sandbox', 'inflation', 'emergency', 'reports', 'student_budgets'] as FinanceSubTab[]).includes(subTab) ? 'primary' : 'secondary'}
               size="sm"
@@ -354,7 +378,15 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <ThemeButton variant="secondary" size="sm" onClick={() => setCurrentTab('calendar')} className="whitespace-nowrap">
+          <ThemeButton
+            variant={subTab === 'calendar' ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => {
+              setSubTab('calendar');
+              setMoreFinanceOpen(false);
+            }}
+            className="whitespace-nowrap"
+          >
             <Calendar className="w-3.5 h-3.5 shrink-0" /> Financial Calendar
           </ThemeButton>
           <ThemeButton variant="secondary" size="sm" onClick={() => setTrashModalOpen(true)} className="whitespace-nowrap">

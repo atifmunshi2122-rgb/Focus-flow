@@ -93,6 +93,7 @@ test('Phase 5.1: unlocking Skill Tree nodes measurably increases server Boss dam
       mode: 'work',
       status: 'completed',
       source: 'live_timer',
+      serverVerified: true,
       durationMinutes: 30,
       deletedAt: null,
     });

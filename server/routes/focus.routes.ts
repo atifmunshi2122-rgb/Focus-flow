@@ -5,6 +5,12 @@ import {
   canAccess,
   requireAuthUser,
   dbService,
+} from './shared.js';
+import {
+  acquireGlobalActiveSessionLock,
+  transitionGlobalActiveSessionLock,
+} from '../unifiedRpgServerService.js';
+import {
   vaultBackendService,
   awardAuthoritativeXP,
   getGamificationSnapshot,
@@ -244,18 +250,57 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     ? db.focusSessions.find((s) => s.id === resolvedSessionId && s.userId === userId)
     : undefined;
   const wasCompleted = Boolean(existing?.completed);
+  if (existing && mode !== undefined && parsedMode !== existing.mode) {
+    res.status(409).json({ error: 'Cannot change mode of an existing focus session.' });
+    return;
+  }
+  const effectiveMode = existing ? existing.mode : parsedMode;
+
+  if (!existing && !isCompleted) {
+    const activeInDb = db.focusSessions.find(
+      (s) =>
+        s.userId === userId &&
+        s.status === 'in_progress' &&
+        !s.completed &&
+        !(s as FocusSession & { deletedAt?: unknown }).deletedAt
+    );
+    if (activeInDb) {
+      const activeStartMs = Date.parse(activeInDb.serverStartedAt || activeInDb.startedAt);
+      const maxLifetimeMs = ((activeInDb.durationSeconds || 1500) + 3600) * 1000;
+      if (Number.isFinite(activeStartMs) && Date.now() - activeStartMs <= maxLifetimeMs) {
+        res.status(409).json({
+          error: 'Another focus session is already in progress.',
+          code: 'ACTIVE_SESSION_EXISTS',
+          activeSessionId: activeInDb.id,
+        });
+        return;
+      }
+      activeInDb.status = 'interrupted';
+      activeInDb.completed = false;
+      activeInDb.endReason = 'abandoned';
+      activeInDb.serverVerified = false;
+    }
+    const lockRes = await acquireGlobalActiveSessionLock(db, userId, {
+      sessionId: resolvedSessionId,
+      activityType: 'pomodoro',
+    });
+    if (lockRes.status === 'conflict') {
+      res.status(409).json({
+        error: 'Another focus session is already in progress.',
+        code: 'ACTIVE_SESSION_EXISTS',
+        activeSessionId: lockRes.lock?.sessionId,
+      });
+      return;
+    }
+  }
 
   let taskTitle: string | null | undefined = existing?.taskTitle;
   const resolvedTaskId = typeof taskId === 'string' && taskId.trim() ? taskId.trim() : null;
-  if (resolvedTaskId) {
-    const task = db.tasks.find((t) => t.id === resolvedTaskId && t.userId === userId && !t.deletedAt);
-    if (task) {
-      taskTitle = task.title;
-      if (!wasCompleted && isCompleted && parsedMode === 'work') {
-        task.completedPomodoros = (task.completedPomodoros || 0) + 1;
-        task.updatedAt = new Date().toISOString();
-      }
-    }
+  const taskRecord = resolvedTaskId
+    ? db.tasks.find((t) => t.id === resolvedTaskId && t.userId === userId && !t.deletedAt)
+    : undefined;
+  if (taskRecord) {
+    taskTitle = taskRecord.title;
   }
 
   const resolvedSubjectCode = typeof subjectCode === 'string' && subjectCode.trim() ? subjectCode.trim() : null;
@@ -296,13 +341,27 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
       resolvedActualSeconds = Math.min(parsedActualDurationSeconds, elapsedSeconds + 15);
       const requiredSeconds = Math.max(300, Math.floor(Math.max(300, resolvedActualSeconds) * 0.8) - 15);
       serverVerified =
-        parsedMode === 'work' &&
+        effectiveMode === 'work' &&
         Boolean(existing.serverStartedAt) &&
         resolvedSource !== 'manual_log' &&
         resolvedSource !== 'import' &&
         resolvedSource !== 'unverified_direct' &&
         elapsedSeconds >= requiredSeconds;
     }
+  }
+
+  let pomodoroCounted = Boolean(existing?.pomodoroCounted);
+  if (serverVerified && effectiveMode === 'work' && !pomodoroCounted && taskRecord) {
+    taskRecord.completedPomodoros = (taskRecord.completedPomodoros || 0) + 1;
+    taskRecord.updatedAt = new Date().toISOString();
+    pomodoroCounted = true;
+  }
+
+  if (existing && (isCompleted || resolvedStatus === 'interrupted')) {
+    await transitionGlobalActiveSessionLock(db, userId, {
+      sessionId: resolvedSessionId,
+      action: isCompleted ? 'complete' : 'abandon',
+    }).catch(() => undefined);
   }
 
   const sessionPayload: FocusSession = {
@@ -314,11 +373,12 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     subjectId: resolvedSubjectId,
     topicId: resolvedTopicId,
     activityType: resolvedActivityType,
-    mode: parsedMode,
+    mode: effectiveMode,
     presetId: resolvedPresetId,
     source: resolvedSource,
     serverStartedAt,
     serverVerified,
+    pomodoroCounted,
     durationMinutes: parsedMinutes,
     durationSeconds: parsedSeconds,
     actualDurationSeconds: resolvedActualSeconds,
@@ -359,6 +419,10 @@ focusRouter.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: 
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const wasCompleted = Boolean(session.completed);
+  if (body.mode !== undefined && body.mode !== session.mode) {
+    res.status(409).json({ error: 'Cannot change mode of an existing focus session.' });
+    return;
+  }
 
   if (body.status !== undefined) {
     const parsedStatus = parseEnum(body.status, ['in_progress', 'completed', 'interrupted'] as const);
@@ -465,12 +529,19 @@ focusRouter.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: 
       elapsedSeconds >= requiredSeconds;
   }
 
-  if (!wasCompleted && session.completed && session.mode === 'work' && session.taskId) {
+  if (session.serverVerified === true && session.mode === 'work' && !session.pomodoroCounted && session.taskId) {
     const task = db.tasks.find((t) => t.id === session.taskId && t.userId === userId && !t.deletedAt);
     if (task) {
       task.completedPomodoros = (task.completedPomodoros || 0) + 1;
       task.updatedAt = new Date().toISOString();
+      session.pomodoroCounted = true;
     }
+  }
+  if (session.completed || session.status === 'interrupted') {
+    await transitionGlobalActiveSessionLock(db, userId, {
+      sessionId: session.id,
+      action: session.completed ? 'complete' : 'abandon',
+    }).catch(() => undefined);
   }
 
   try {

@@ -401,7 +401,7 @@ function getVerifiedFocusSessions(db: DatabaseSchema, userId: string) {
       sf.source !== 'manual_log' &&
       sf.source !== 'import' &&
       sf.source !== 'unverified_direct' &&
-      sf.serverVerified !== false
+      sf.serverVerified === true
     );
   });
 }
@@ -1355,7 +1355,7 @@ async function verifyUnifiedEventAgainstDatabase(
       sf.source === 'manual_log' ||
       sf.source === 'import' ||
       sf.source === 'unverified_direct' ||
-      sf.serverVerified === false
+      sf.serverVerified !== true
     ) {
       return { ok: false, reason: 'unverified_source_record' };
     }
@@ -1938,7 +1938,7 @@ export async function syncLegacyAwardIntoUnifiedState(
       dbSession.source === 'manual_log' ||
       dbSession.source === 'import' ||
       dbSession.source === 'unverified_direct' ||
-      dbSession.serverVerified === false
+      dbSession.serverVerified !== true
     ) {
       return;
     }

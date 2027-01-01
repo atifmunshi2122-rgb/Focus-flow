@@ -66,6 +66,7 @@ function makeMockDb(): DatabaseSchema {
         userId: 'u_atif',
         taskId: null,
         mode: 'work',
+        serverVerified: true,
         durationMinutes: 25,
         durationSeconds: 1500,
         completed: true,

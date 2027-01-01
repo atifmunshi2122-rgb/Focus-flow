@@ -662,14 +662,24 @@ export function sendRoomInvitation(
   if (!privacy.allowRoomInvites || isBlockedBetween(db, senderId, input.recipientId)) {
     throw new Error('Recipient is not accepting study room invitations.');
   }
-  const activeRoom = db.groupSessions?.find((s) => s.id === input.roomId && s.status !== 'completed');
-  if (activeRoom && activeRoom.participantIds.length >= MAX_ROOM_CAPACITY) {
-    throw new Error('Study room has reached maximum capacity.');
+  const activeRoom =
+    db.groupSessions?.find((s) => s.id === input.roomId && s.status !== 'completed') ||
+    (input.squadId
+      ? db.groupSessions?.find((s) => s.squadId === input.squadId && s.status !== 'completed')
+      : undefined);
+  if (activeRoom) {
+    if (!activeRoom.participantIds.includes(senderId) && activeRoom.hostId !== senderId) {
+      throw new Error('Only active room participants can send invitations to this session.');
+    }
+    if (activeRoom.participantIds.length >= MAX_ROOM_CAPACITY) {
+      throw new Error('Study room has reached maximum capacity.');
+    }
   }
+  const canonicalRoomId = activeRoom ? activeRoom.id : input.roomId;
   const now = Date.now();
   const dup = db.roomInvitations!.find(
     (r) =>
-      r.roomId === input.roomId &&
+      r.roomId === canonicalRoomId &&
       r.recipientId === input.recipientId &&
       r.status === 'pending' &&
       r.expiresAt > now
@@ -679,7 +689,7 @@ export function sendRoomInvitation(
   const sender = db.users.find((u) => u.id === senderId);
   const inv: RoomInvitation = {
     id: `rinv_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    roomId: input.roomId,
+    roomId: canonicalRoomId,
     squadId: input.squadId,
     roomName: (input.roomName || 'Study Lounge').slice(0, 64),
     senderId,
@@ -716,6 +726,26 @@ export function respondRoomInvitation(
     throw new Error('Room invitation has expired.');
   }
   inv.status = action === 'accept' ? 'accepted' : 'rejected';
+
+  if (action === 'accept') {
+    const targetSession = db.groupSessions?.find(
+      (s) =>
+        s.status !== 'completed' &&
+        (s.id === inv.roomId ||
+          (inv.squadId && s.squadId === inv.squadId) ||
+          (!inv.squadId && s.roomId === inv.roomId && s.hostId === inv.senderId))
+    );
+    if (targetSession && !targetSession.participantIds.includes(userId)) {
+      if (targetSession.squadId && !getMemberRole(db, targetSession.squadId, userId)) {
+        throw new Error('Unauthorized to join private squad session.');
+      }
+      if (targetSession.participantIds.length >= MAX_ROOM_CAPACITY) {
+        throw new Error('Session room capacity reached.');
+      }
+      targetSession.participantIds.push(userId);
+      targetSession.updatedAt = Date.now();
+    }
+  }
   return inv;
 }
 
@@ -758,8 +788,20 @@ export function transitionGroupStudySession(
   if (!session) throw new Error('Group study session not found.');
 
   if (action === 'join') {
-    if (session.squadId && !getMemberRole(db, session.squadId, actorId)) {
-      throw new Error('Unauthorized to join private squad session.');
+    if (session.squadId) {
+      if (!getMemberRole(db, session.squadId, actorId)) {
+        throw new Error('Unauthorized to join private squad session.');
+      }
+    } else if (session.hostId !== actorId && !session.participantIds.includes(actorId)) {
+      const hasAcceptedInvite = db.roomInvitations!.some(
+        (r) =>
+          r.recipientId === actorId &&
+          r.status === 'accepted' &&
+          (r.roomId === session.id || (r.roomId === session.roomId && r.senderId === session.hostId))
+      );
+      if (!hasAcceptedInvite) {
+        throw new Error('Unauthorized: an accepted room invitation is required to join this study room.');
+      }
     }
     if (!session.participantIds.includes(actorId)) {
       if (session.participantIds.length >= MAX_ROOM_CAPACITY) {

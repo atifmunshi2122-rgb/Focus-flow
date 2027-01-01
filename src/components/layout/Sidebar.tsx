@@ -391,8 +391,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const isSectionCollapsed =
               isExpanded &&
               !isHomeArea &&
-              Boolean(collapsedSections[item.section]) &&
-              activeSection !== item.section;
+              Boolean(collapsedSections[item.section]);
 
             return (
               <React.Fragment key={item.id}>
@@ -420,7 +419,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="my-1.5 mx-2 border-t border-[var(--ff-border-color)] opacity-40" />
                 )}
 
-                {!isSectionCollapsed && (
+                {(!isSectionCollapsed || isActive) && (
 
                 <div
                   data-active={isActive ? 'true' : 'false'}
@@ -566,7 +565,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       className={`relative z-10 mr-1.5 min-w-[44px] min-h-[44px] lg:min-w-[28px] lg:min-h-[28px] flex items-center justify-center rounded hover:bg-[var(--ff-surface-hover)] transition-opacity focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ff-accent)] ${
                         favoriteTabs.includes(item.id)
                           ? 'opacity-100 text-amber-400'
-                          : 'opacity-0 group-hover:opacity-60 text-[var(--ff-text-muted)] hover:text-amber-400'
+                          : 'opacity-70 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-60 text-[var(--ff-text-muted)] hover:text-amber-400'
                       }`}
                       title={favoriteTabs.includes(item.id) ? 'Pinned favorite' : 'Pin to favorites'}
                       aria-label={

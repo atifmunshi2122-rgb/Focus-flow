@@ -88,6 +88,7 @@ test('Phase 6.1: server Gate lifecycle enforces S-Rank key/rank access, deduplic
       mode: 'work',
       status: 'completed',
       source: 'live_timer',
+      serverVerified: true,
       durationMinutes: 25,
       deletedAt: null,
     });
@@ -220,6 +221,7 @@ test('P2 Fix: 26th Gate never drops an older active Gate and enforces 10-active-
         userId: uid,
         taskId: null,
         mode: 'work',
+        serverVerified: true,
         durationMinutes: 25,
         durationSeconds: 1500,
         completed: true,

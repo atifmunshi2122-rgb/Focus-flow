@@ -70,6 +70,7 @@ function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
       tag.async = true;
       tag.onerror = () => {
         tag.remove();
+        ytApiPromise = null;
         finish(null);
       };
       document.head.appendChild(tag);
@@ -79,6 +80,7 @@ function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
       if (window.YT && typeof window.YT.Player === 'function') {
         finish(window.YT);
       } else {
+        ytApiPromise = null;
         finish(null);
       }
     }, 3000);
@@ -114,11 +116,14 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
   const errorCbRef = useRef(onPlayerError);
   progressCbRef.current = onPlaybackProgress;
   errorCbRef.current = onPlayerError;
+  const [playerStatus, setPlayerStatus] = React.useState<'loading' | 'ready' | 'error'>('loading');
+  const [retryNonce, setRetryNonce] = React.useState(0);
 
   useEffect(() => {
     if (embedRestricted || !videoId || typeof window === 'undefined' || !containerRef.current) {
       return;
     }
+    setPlayerStatus('loading');
 
     let disposed = false;
     let player: YTPlayerInstance | null = null;
@@ -180,7 +185,11 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     void loadYouTubeIframeApi().then((YT) => {
-      if (disposed || !YT || !containerRef.current) return;
+      if (disposed) return;
+      if (!YT || !containerRef.current) {
+        setPlayerStatus('error');
+        return;
+      }
       const mountEl = document.createElement('div');
       mountEl.className = 'h-full w-full';
       containerRef.current.replaceChildren(mountEl);
@@ -196,7 +205,10 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
         },
         events: {
           onReady: () => {
-            if (!disposed) emitSample(-1);
+            if (!disposed) {
+              setPlayerStatus('ready');
+              emitSample(-1);
+            }
           },
           onStateChange: (event) => {
             if (disposed) return;
@@ -228,7 +240,7 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
         containerRef.current.replaceChildren();
       }
     };
-  }, [videoId, playlistId, embedRestricted]);
+  }, [videoId, playlistId, embedRestricted, retryNonce]);
 
   const watchUrl = videoId
     ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}${
@@ -275,11 +287,48 @@ export const YouTubeEmbedPlayer: React.FC<YouTubeEmbedPlayerProps> = ({
 
   return (
     <div className="space-y-2">
-      <div
-        ref={containerRef}
-        aria-label={title}
-        className="aspect-video w-full overflow-hidden rounded-xl border border-[var(--ff-border-color)] bg-black"
-      />
+      <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--ff-border-color)] bg-black">
+        <div ref={containerRef} aria-label={title} className="h-full w-full" />
+        {playerStatus === 'loading' && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/90 text-xs text-[var(--ff-text-muted)]">
+            <div className="w-7 h-7 rounded-full border-2 border-[var(--ff-accent)] border-t-transparent animate-spin" />
+            <span>Loading YouTube player…</span>
+          </div>
+        )}
+        {playerStatus === 'error' && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-950/95 p-4 text-center">
+            <ShieldAlert className="w-7 h-7 text-rose-400" />
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-[var(--ff-text-primary)]">
+                YouTube Player Unavailable
+              </div>
+              <p className="text-xs text-[var(--ff-text-muted)] max-w-md">
+                Could not load the YouTube player within 3 seconds. Check your connection or open the video directly.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="rounded-lg bg-[var(--ff-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+              >
+                Retry
+              </button>
+              {watchUrl && (
+                <a
+                  href={watchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ff-border-color)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ff-text-primary)] hover:bg-[var(--ff-surface-hover)]"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open on YouTube
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
       {watchUrl && (
         <div className="flex justify-end">
           <a
