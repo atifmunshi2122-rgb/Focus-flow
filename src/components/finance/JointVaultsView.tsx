@@ -10,6 +10,7 @@ import {
   VaultContribution,
   VaultExpense,
   VaultSettlement,
+  VaultWithdrawalRequest,
   VaultSummary,
   VaultActivity,
   ExpenseSplitMode,
@@ -48,6 +49,8 @@ import {
   DollarSign,
   ShieldCheck,
   AlertCircle,
+  ArrowDownToLine,
+  XCircle,
 } from 'lucide-react';
 
 interface CreateJointVaultModalProps {
@@ -201,7 +204,7 @@ const JoinJointVaultModal: React.FC<JoinJointVaultModalProps> = ({
 
 export interface JointVaultsViewProps {
   initialVaults?: VaultSummary[];
-  initialTab?: 'overview' | 'contributions' | 'expenses' | 'activity';
+  initialTab?: 'overview' | 'contributions' | 'expenses' | 'withdrawals' | 'activity';
   initialExtraActivity?: VaultActivity[];
   userOverride?: { id?: string; name?: string } | null;
 }
@@ -223,7 +226,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   const [selectedVaultId, setSelectedVaultId] = useState<string | null>(
     initialVaults && initialVaults.length > 0 ? initialVaults[0].vault.id : null
   );
-  const [activeTab, setActiveTab] = useState<'overview' | 'contributions' | 'expenses' | 'activity'>(
+  const [activeTab, setActiveTab] = useState<'overview' | 'contributions' | 'expenses' | 'withdrawals' | 'activity'>(
     initialTab || 'overview'
   );
   const [loading, setLoading] = useState(initialVaults ? false : true);
@@ -273,6 +276,17 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
   // Settlement Form
   const [settleAmount, setSettleAmount] = useState('');
   const [settleNotes, setSettleNotes] = useState('');
+
+  // Withdrawal Request & Approval State
+  const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawReason, setWithdrawReason] = useState('');
+  const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
+  const [pendingWithdrawRequestId, setPendingWithdrawRequestId] = useState<string | null>(null);
+  const [activeWithdrawalActionId, setActiveWithdrawalActionId] = useState<string | null>(null);
+  const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [isRejectingWithdrawal, setIsRejectingWithdrawal] = useState(false);
 
   // Ratio Form
   const [ratioPreset, setRatioPreset] = useState<'50/50' | '60/40' | '70/30' | 'custom'>('50/50');
@@ -520,6 +534,110 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
       loadVaults();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to record contribution', 'error');
+    }
+  };
+
+  const applySummaryUpdate = (updatedSummary?: VaultSummary | null) => {
+    if (updatedSummary) {
+      setVaults((prev) => prev.map((v) => (v.vault.id === updatedSummary.vault.id ? updatedSummary : v)));
+    } else {
+      loadVaults();
+    }
+  };
+
+  const handleCreateWithdrawalRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentSummary || isSubmittingWithdrawal) return;
+    const amountPaise = parseCurrencyInput(withdrawAmount);
+    const availablePaise =
+      currentSummary.availableForWithdrawalPaise ??
+      currentSummary.currentBalancePaise ??
+      currentSummary.totalContributedPaise;
+
+    if (amountPaise <= 0) {
+      showToast('Withdrawal amount must be greater than zero', 'error');
+      return;
+    }
+    if (amountPaise > availablePaise) {
+      showToast(
+        `Amount exceeds available balance (${formatCurrency(availablePaise, currentSummary.vault.currency)})`,
+        'error'
+      );
+      return;
+    }
+
+    const reqId = pendingWithdrawRequestId || `wdr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (!pendingWithdrawRequestId) setPendingWithdrawRequestId(reqId);
+
+    setIsSubmittingWithdrawal(true);
+    try {
+      const res = await api.createVaultWithdrawalRequest(currentSummary.vault.id, {
+        amountPaise,
+        reason: withdrawReason.trim() || undefined,
+        requestId: reqId,
+      });
+      showToast('Withdrawal request sent for partner approval!', 'success');
+      setIsWithdrawModalOpen(false);
+      setWithdrawAmount('');
+      setWithdrawReason('');
+      setPendingWithdrawRequestId(null);
+      applySummaryUpdate(res.summary);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to submit withdrawal request', 'error');
+    } finally {
+      setIsSubmittingWithdrawal(false);
+    }
+  };
+
+  const handleApproveWithdrawal = async (req: VaultWithdrawalRequest) => {
+    if (!currentSummary || activeWithdrawalActionId) return;
+    setActiveWithdrawalActionId(req.id);
+    try {
+      const res = await api.approveVaultWithdrawalRequest(currentSummary.vault.id, req.id, {
+        requestId: `approve_${req.id}_${Date.now()}`,
+      });
+      showToast(
+        `Approved withdrawal of ${formatCurrency(req.amountPaise, currentSummary.vault.currency)}`,
+        'success'
+      );
+      applySummaryUpdate(res.summary);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to approve withdrawal', 'error');
+    } finally {
+      setActiveWithdrawalActionId(null);
+    }
+  };
+
+  const handleConfirmRejectWithdrawal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentSummary || !rejectTargetId || isRejectingWithdrawal) return;
+    setIsRejectingWithdrawal(true);
+    try {
+      const res = await api.rejectVaultWithdrawalRequest(currentSummary.vault.id, rejectTargetId, {
+        reason: rejectReason.trim() || undefined,
+      });
+      showToast('Withdrawal request rejected. Vault balance unchanged.', 'info');
+      setRejectTargetId(null);
+      setRejectReason('');
+      applySummaryUpdate(res.summary);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to reject withdrawal', 'error');
+    } finally {
+      setIsRejectingWithdrawal(false);
+    }
+  };
+
+  const handleCancelWithdrawal = async (req: VaultWithdrawalRequest) => {
+    if (!currentSummary || activeWithdrawalActionId) return;
+    setActiveWithdrawalActionId(req.id);
+    try {
+      const res = await api.cancelVaultWithdrawalRequest(currentSummary.vault.id, req.id);
+      showToast('Withdrawal request cancelled.', 'info');
+      applySummaryUpdate(res.summary);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to cancel withdrawal', 'error');
+    } finally {
+      setActiveWithdrawalActionId(null);
     }
   };
 
@@ -934,7 +1052,23 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
     );
   }
 
-  const { vault, members, totalContributedPaise, remainingTargetPaise, progressPercentage, memberStats, settlement, milestones, recentActivity } = currentSummary!;
+  const {
+    vault,
+    members,
+    totalContributedPaise,
+    remainingTargetPaise,
+    progressPercentage,
+    memberStats,
+    settlement,
+    milestones,
+    recentActivity,
+    totalWithdrawnPaise = 0,
+    currentBalancePaise = totalContributedPaise,
+    pendingWithdrawalPaise = 0,
+    availableForWithdrawalPaise = totalContributedPaise,
+    withdrawalRequests = [],
+  } = currentSummary!;
+  const pendingWithdrawals = withdrawalRequests.filter((w) => w.status === 'pending');
   const isFull = vault.memberUids.length >= 2;
   const isCreator = vault.createdBy === user?.id;
 
@@ -995,6 +1129,28 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
             <span>Contribute</span>
           </ThemeButton>
 
+          {vault.status === 'active' && (
+            <ThemeButton
+              variant="secondary"
+              size="xs"
+              disabled={availableForWithdrawalPaise <= 0}
+              onClick={() => {
+                setWithdrawAmount('');
+                setWithdrawReason('');
+                setPendingWithdrawRequestId(null);
+                setIsWithdrawModalOpen(true);
+              }}
+              title={
+                availableForWithdrawalPaise <= 0
+                  ? 'No available balance to withdraw'
+                  : 'Request a dual-partner approved withdrawal'
+              }
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5 mr-1 text-amber-500" />
+              <span>Withdraw</span>
+            </ThemeButton>
+          )}
+
           {isFull && (
             <ThemeButton variant="secondary" size="xs" onClick={() => setIsExpenseModalOpen(true)}>
               <Receipt className="w-3.5 h-3.5 mr-1" />
@@ -1023,21 +1179,33 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
 
       {/* KPI Cards Grid */}
       <MotionStaggerGrid className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" style={{ gap: 'var(--ff-grid-gap)' }}>
-        {/* Total Contributed */}
+        {/* Current Vault Balance */}
         <MotionStaggerItem>
           <ThemeCard variant="3d" className="p-4 space-y-2">
             <div className="flex items-center justify-between text-xs text-[var(--ff-text-muted)]">
-              <span className="font-semibold">Total Contributed</span>
+              <span className="font-semibold">Vault Balance</span>
               <Wallet className="w-4 h-4 text-emerald-500" />
             </div>
             <div className="text-2xl font-bold font-mono text-[var(--ff-text-primary)]">
-              <AnimatedNumber value={totalContributedPaise} format={(p) => formatCurrency(p, vault.currency)} />
+              <AnimatedNumber value={currentBalancePaise} format={(p) => formatCurrency(p, vault.currency)} />
             </div>
             <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)]">
               <span>Goal: {formatCurrency(vault.targetPaise, vault.currency)}</span>
               <span className="font-semibold text-emerald-500">{progressPercentage}%</span>
             </div>
-            <AnimatedProgressBar value={totalContributedPaise} max={vault.targetPaise} tone="success" heightClass="h-2" />
+            <AnimatedProgressBar value={currentBalancePaise} max={vault.targetPaise} tone="success" heightClass="h-2" />
+            {(totalWithdrawnPaise > 0 || pendingWithdrawalPaise > 0) && (
+              <div className="text-[10px] text-[var(--ff-text-muted)] flex flex-wrap gap-x-2 gap-y-0.5 pt-0.5">
+                <span>Contributed: {formatCurrency(totalContributedPaise, vault.currency)}</span>
+                {totalWithdrawnPaise > 0 && <span>· Withdrawn: {formatCurrency(totalWithdrawnPaise, vault.currency)}</span>}
+                {pendingWithdrawalPaise > 0 && (
+                  <span className="text-amber-400">
+                    · Pending: {formatCurrency(pendingWithdrawalPaise, vault.currency)} (Avail:{' '}
+                    {formatCurrency(availableForWithdrawalPaise, vault.currency)})
+                  </span>
+                )}
+              </div>
+            )}
           </ThemeCard>
         </MotionStaggerItem>
 
@@ -1238,18 +1406,98 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
         </div>
       </ThemeCard>
 
-      {/* Navigation Subtabs: Overview / Contributions / Expenses / Activity */}
-      <div className="flex items-center gap-2 border-b border-[var(--ff-border)] pb-2 text-xs font-semibold">
-        {(['overview', 'contributions', 'expenses', 'activity'] as const).map((tab) => (
+      {/* Pending Dual-Partner Withdrawal Requests Banner */}
+      {pendingWithdrawals.length > 0 && (
+        <div className="space-y-2" data-testid="pending-withdrawals-banner">
+          {pendingWithdrawals.map((req) => {
+            const isRequester = req.requestedByUid === user?.id;
+            const isBusy = activeWithdrawalActionId === req.id;
+            return (
+              <div
+                key={req.id}
+                className="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-3">
+                  <ArrowDownToLine className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-xs font-bold text-[var(--ff-text-primary)]">
+                        Pending Withdrawal Request: {formatCurrency(req.amountPaise, req.currency)}
+                      </h4>
+                      <ThemeBadge tone="warning">Pending Partner Approval</ThemeBadge>
+                    </div>
+                    <p className="text-xs text-[var(--ff-text-secondary)]">
+                      Requested by <strong>{req.requestedByName}</strong>
+                      {req.reason ? ` — "${req.reason}"` : ''}
+                    </p>
+                    <p className="text-[11px] text-[var(--ff-text-muted)]">
+                      {isRequester
+                        ? 'Awaiting your partner’s approval. Vault balance will not change until approved.'
+                        : 'Requires your approval before funds are deducted from the shared vault.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {isRequester ? (
+                    <ThemeButton
+                      variant="secondary"
+                      size="xs"
+                      disabled={isBusy}
+                      onClick={() => handleCancelWithdrawal(req)}
+                    >
+                      <XCircle className="w-3.5 h-3.5 mr-1" />
+                      <span>{isBusy ? 'Cancelling...' : 'Cancel Request'}</span>
+                    </ThemeButton>
+                  ) : (
+                    <>
+                      <ThemeButton
+                        variant="secondary"
+                        size="xs"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setRejectTargetId(req.id);
+                          setRejectReason('');
+                        }}
+                      >
+                        <XCircle className="w-3.5 h-3.5 mr-1 text-rose-400" />
+                        <span>Reject Withdrawal</span>
+                      </ThemeButton>
+                      <ThemeButton
+                        variant="primary"
+                        size="xs"
+                        disabled={isBusy}
+                        onClick={() => handleApproveWithdrawal(req)}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                        <span>{isBusy ? 'Approving...' : 'Approve Withdrawal'}</span>
+                      </ThemeButton>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Navigation Subtabs: Overview / Contributions / Expenses / Withdrawals / Activity */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ff-border)] pb-2 text-xs font-semibold">
+        {(['overview', 'contributions', 'expenses', 'withdrawals', 'activity'] as const).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`px-3 py-1.5 rounded-lg capitalize transition-colors ${activeTab === tab
+            className={`px-3 py-1.5 rounded-lg capitalize transition-colors flex items-center gap-1.5 ${activeTab === tab
                 ? 'bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)]'
                 : 'text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]'
               }`}
           >
-            {tab}
+            <span>{tab}</span>
+            {tab === 'withdrawals' && pendingWithdrawals.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-400 text-[10px] font-bold">
+                {pendingWithdrawals.length}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -1712,6 +1960,295 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
         createDesc={createDesc}
         setCreateDesc={setCreateDesc}
       />
+
+      {/* Subtab: Withdrawals History & Requests */}
+      {activeTab === 'withdrawals' && (
+        <ThemeCard className="p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="text-xs font-bold text-[var(--ff-text-primary)]">
+                Dual-Partner Withdrawal History
+              </h4>
+              <p className="text-[11px] text-[var(--ff-text-muted)]">
+                Every withdrawal requires explicit approval from the other partner before balance deduction.
+              </p>
+            </div>
+            {vault.status === 'active' && (
+              <ThemeButton
+                variant="primary"
+                size="xs"
+                disabled={availableForWithdrawalPaise <= 0}
+                onClick={() => {
+                  setWithdrawAmount('');
+                  setWithdrawReason('');
+                  setPendingWithdrawRequestId(null);
+                  setIsWithdrawModalOpen(true);
+                }}
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5 mr-1" />
+                <span>Request Withdrawal</span>
+              </ThemeButton>
+            )}
+          </div>
+
+          {withdrawalRequests.length === 0 ? (
+            <div className="text-center py-8 text-xs text-[var(--ff-text-muted)]">
+              No withdrawal requests yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {withdrawalRequests.map((req) => {
+                const isRequester = req.requestedByUid === user?.id;
+                const isBusy = activeWithdrawalActionId === req.id;
+                const statusTone =
+                  req.status === 'approved'
+                    ? 'success'
+                    : req.status === 'pending'
+                      ? 'warning'
+                      : req.status === 'rejected'
+                        ? 'danger'
+                        : 'neutral';
+                return (
+                  <div
+                    key={req.id}
+                    className="p-3 rounded-xl border border-[var(--ff-border)] bg-[var(--ff-surface-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold font-mono text-[var(--ff-text-primary)]">
+                          {formatCurrency(req.amountPaise, req.currency)}
+                        </span>
+                        <ThemeBadge tone={statusTone}>{req.status.toUpperCase()}</ThemeBadge>
+                        <span className="text-xs text-[var(--ff-text-muted)]">
+                          by <strong>{req.requestedByName}</strong>
+                        </span>
+                      </div>
+                      {req.reason && (
+                        <p className="text-xs text-[var(--ff-text-secondary)]">Reason: {req.reason}</p>
+                      )}
+                      {req.status === 'approved' && req.approvedByName && (
+                        <p className="text-[11px] text-emerald-400">
+                          Approved by {req.approvedByName}
+                          {req.approvedAt ? ` on ${req.approvedAt.slice(0, 10)}` : ''}
+                        </p>
+                      )}
+                      {req.status === 'rejected' && req.rejectedByName && (
+                        <p className="text-[11px] text-rose-400">
+                          Rejected by {req.rejectedByName}
+                          {req.rejectionReason ? `: ${req.rejectionReason}` : ''}
+                        </p>
+                      )}
+                      {req.status === 'cancelled' && (
+                        <p className="text-[11px] text-[var(--ff-text-muted)]">
+                          Cancelled by requester
+                        </p>
+                      )}
+                    </div>
+
+                    {req.status === 'pending' && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isRequester ? (
+                          <ThemeButton
+                            variant="secondary"
+                            size="xs"
+                            disabled={isBusy}
+                            onClick={() => handleCancelWithdrawal(req)}
+                          >
+                            {isBusy ? 'Cancelling...' : 'Cancel Request'}
+                          </ThemeButton>
+                        ) : (
+                          <>
+                            <ThemeButton
+                              variant="secondary"
+                              size="xs"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setRejectTargetId(req.id);
+                                setRejectReason('');
+                              }}
+                            >
+                              Reject Withdrawal
+                            </ThemeButton>
+                            <ThemeButton
+                              variant="primary"
+                              size="xs"
+                              disabled={isBusy}
+                              onClick={() => handleApproveWithdrawal(req)}
+                            >
+                              {isBusy ? 'Approving...' : 'Approve Withdrawal'}
+                            </ThemeButton>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </ThemeCard>
+      )}
+
+      {/* MODAL 7: Request Couple Vault Withdrawal */}
+      <ThemeModal
+        isOpen={isWithdrawModalOpen}
+        onClose={() => {
+          if (!isSubmittingWithdrawal) {
+            setIsWithdrawModalOpen(false);
+          }
+        }}
+        title="Request Vault Withdrawal"
+        subtitle="Dual-partner approval is required before any funds are deducted."
+      >
+        <form onSubmit={handleCreateWithdrawalRequest} className="space-y-4">
+          <div className="p-3 rounded-xl bg-[var(--ff-surface-subtle)] border border-[var(--ff-border)] space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--ff-text-muted)]">Current Vault Balance</span>
+              <span className="font-mono font-bold text-[var(--ff-text-primary)]">
+                {formatCurrency(currentBalancePaise, vault.currency)}
+              </span>
+            </div>
+            {pendingWithdrawalPaise > 0 && (
+              <div className="flex items-center justify-between text-amber-400">
+                <span>Pending Withdrawal Requests</span>
+                <span className="font-mono font-semibold">
+                  -{formatCurrency(pendingWithdrawalPaise, vault.currency)}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-between border-t border-[var(--ff-border)] pt-1.5">
+              <span className="text-[var(--ff-text-secondary)] font-semibold">Available for Withdrawal</span>
+              <span className="font-mono font-bold text-emerald-400">
+                {formatCurrency(availableForWithdrawalPaise, vault.currency)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--ff-text-muted)]">
+              <span>Requesting Partner</span>
+              <span className="font-semibold text-[var(--ff-text-primary)]">{user?.name || 'You'}</span>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">
+              Withdrawal Amount ({vault.currency}) *
+            </label>
+            <ThemeInput
+              required
+              type="number"
+              min="1"
+              step="any"
+              disabled={isSubmittingWithdrawal}
+              placeholder="e.g. 500"
+              value={withdrawAmount}
+              onChange={(e) => setWithdrawAmount(e.target.value)}
+            />
+            {(() => {
+              const proposedPaise = parseCurrencyInput(withdrawAmount);
+              if (proposedPaise <= 0) return null;
+              const remainingAfter = availableForWithdrawalPaise - proposedPaise;
+              return (
+                <p
+                  className={`text-[11px] mt-1 font-medium ${
+                    remainingAfter < 0 ? 'text-rose-400' : 'text-[var(--ff-text-muted)]'
+                  }`}
+                >
+                  {remainingAfter < 0
+                    ? `Exceeds available balance by ${formatCurrency(Math.abs(remainingAfter), vault.currency)}`
+                    : `Remaining available balance after approval: ${formatCurrency(remainingAfter, vault.currency)}`}
+                </p>
+              );
+            })()}
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">
+              Reason (optional)
+            </label>
+            <ThemeInput
+              disabled={isSubmittingWithdrawal}
+              placeholder="e.g. Flight booking deposit"
+              value={withdrawReason}
+              onChange={(e) => setWithdrawReason(e.target.value)}
+            />
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-300 flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Your partner will be notified to approve or reject this request. Balance is not deducted until approved.
+            </span>
+          </div>
+
+          <div className="pt-2 flex justify-end gap-2">
+            <ThemeButton
+              variant="secondary"
+              size="sm"
+              type="button"
+              disabled={isSubmittingWithdrawal}
+              onClick={() => setIsWithdrawModalOpen(false)}
+            >
+              Cancel
+            </ThemeButton>
+            <ThemeButton
+              variant="primary"
+              size="sm"
+              type="submit"
+              disabled={
+                isSubmittingWithdrawal ||
+                parseCurrencyInput(withdrawAmount) <= 0 ||
+                parseCurrencyInput(withdrawAmount) > availableForWithdrawalPaise
+              }
+            >
+              {isSubmittingWithdrawal ? 'Submitting...' : 'Submit Withdrawal Request'}
+            </ThemeButton>
+          </div>
+        </form>
+      </ThemeModal>
+
+      {/* MODAL 8: Reject Withdrawal Request */}
+      <ThemeModal
+        isOpen={Boolean(rejectTargetId)}
+        onClose={() => {
+          if (!isRejectingWithdrawal) {
+            setRejectTargetId(null);
+            setRejectReason('');
+          }
+        }}
+        title="Reject Withdrawal Request"
+        subtitle="The shared vault balance will remain unchanged."
+      >
+        <form onSubmit={handleConfirmRejectWithdrawal} className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-[var(--ff-text-secondary)] block mb-1">
+              Rejection Reason (optional)
+            </label>
+            <ThemeInput
+              autoFocus
+              disabled={isRejectingWithdrawal}
+              placeholder="e.g. Let's wait until next month"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <ThemeButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isRejectingWithdrawal}
+              onClick={() => {
+                setRejectTargetId(null);
+                setRejectReason('');
+              }}
+            >
+              Cancel
+            </ThemeButton>
+            <ThemeButton type="submit" variant="danger" size="sm" disabled={isRejectingWithdrawal}>
+              {isRejectingWithdrawal ? 'Rejecting...' : 'Confirm Reject'}
+            </ThemeButton>
+          </div>
+        </form>
+      </ThemeModal>
 
       <ThemeModal
         isOpen={Boolean(reversalTargetId)}

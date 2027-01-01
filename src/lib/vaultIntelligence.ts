@@ -4,6 +4,7 @@ import {
   VaultContribution,
   VaultExpense,
   VaultSettlement,
+  VaultWithdrawalRequest,
   MemberContributionStats,
   VaultSettlementCalculation,
   VaultMilestone,
@@ -319,13 +320,23 @@ export function buildVaultSummary(
   contributions: VaultContribution[],
   expenses: VaultExpense[] = [],
   settlements: VaultSettlement[] = [],
-  activities: VaultActivity[] = []
+  activities: VaultActivity[] = [],
+  withdrawalRequests: VaultWithdrawalRequest[] = []
 ): VaultSummary {
   const activeContributions = contributions.filter((c) => c.status === 'active');
   const totalContributedPaise = activeContributions.reduce((acc, c) => acc + c.amountPaise, 0);
-  const remainingTargetPaise = Math.max(0, vault.targetPaise - totalContributedPaise);
+  const totalWithdrawnPaise = withdrawalRequests
+    .filter((w) => w.status === 'approved')
+    .reduce((acc, w) => acc + w.amountPaise, 0);
+  const currentBalancePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise);
+  const pendingWithdrawalPaise = withdrawalRequests
+    .filter((w) => w.status === 'pending')
+    .reduce((acc, w) => acc + w.amountPaise, 0);
+  const availableForWithdrawalPaise = Math.max(0, currentBalancePaise - pendingWithdrawalPaise);
+
+  const remainingTargetPaise = Math.max(0, vault.targetPaise - currentBalancePaise);
   const progressPercentage =
-    vault.targetPaise > 0 ? Math.min(100, Math.round((totalContributedPaise / vault.targetPaise) * 100)) : 100;
+    vault.targetPaise > 0 ? Math.min(100, Math.round((currentBalancePaise / vault.targetPaise) * 100)) : 100;
 
   const memberStats = computeMemberContributionStats(vault, members, contributions);
   const settlement = computeVaultSettlement(members, expenses, settlements);
@@ -346,6 +357,13 @@ export function buildVaultSummary(
     new Set(expenses.filter((e) => e && e.status === 'reversed' && e.id).map((e) => e.id))
   );
 
+  const sortedWithdrawalRequests = [...withdrawalRequests].sort((a, b) => {
+    const tsA = typeof a.createdAt === 'string' ? a.createdAt : '';
+    const tsB = typeof b.createdAt === 'string' ? b.createdAt : '';
+    const cmp = tsB.localeCompare(tsA);
+    return cmp !== 0 ? cmp : String(b.id || '').localeCompare(String(a.id || ''));
+  });
+
   return {
     vault,
     members,
@@ -358,6 +376,11 @@ export function buildVaultSummary(
     recentActivity,
     reversedContributionIds,
     reversedExpenseIds,
+    totalWithdrawnPaise,
+    currentBalancePaise,
+    pendingWithdrawalPaise,
+    availableForWithdrawalPaise,
+    withdrawalRequests: sortedWithdrawalRequests,
   };
 }
 

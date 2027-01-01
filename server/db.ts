@@ -16,6 +16,7 @@ import type {
   VaultContribution,
   VaultExpense,
   VaultSettlement,
+  VaultWithdrawalRequest,
   VaultActivity,
   VaultSummary,
 } from '../src/types/vault.ts';
@@ -468,6 +469,7 @@ export interface DatabaseSchema {
   vaultContributions?: VaultContribution[];
   vaultExpenses?: VaultExpense[];
   vaultSettlements?: VaultSettlement[];
+  vaultWithdrawalRequests?: VaultWithdrawalRequest[];
   vaultActivities?: VaultActivity[];
   skillNodes?: SkillNode[];
   whiteboardDrawings?: WhiteboardDrawing[];
@@ -562,6 +564,7 @@ export class DatabaseService {
     vaultContributions: [],
     vaultExpenses: [],
     vaultSettlements: [],
+    vaultWithdrawalRequests: [],
     vaultActivities: [],
     skillNodes: [],
     whiteboardDrawings: [],
@@ -766,6 +769,7 @@ export class DatabaseService {
         vaultContributions: Array.isArray(parsed.vaultContributions) ? parsed.vaultContributions : [],
         vaultExpenses: Array.isArray(parsed.vaultExpenses) ? parsed.vaultExpenses : [],
         vaultSettlements: Array.isArray(parsed.vaultSettlements) ? parsed.vaultSettlements : [],
+        vaultWithdrawalRequests: Array.isArray(parsed.vaultWithdrawalRequests) ? parsed.vaultWithdrawalRequests : [],
         vaultActivities: Array.isArray(parsed.vaultActivities) ? parsed.vaultActivities : [],
         skillNodes: this.sanitizeAndQuarantineRecords<SkillNode>(parsed.skillNodes, 'skillNodes'),
         whiteboardDrawings: this.sanitizeAndQuarantineRecords<WhiteboardDrawing>(parsed.whiteboardDrawings, 'whiteboardDrawings'),
@@ -3459,6 +3463,7 @@ export class DatabaseService {
     if (!this.db.vaultContributions) this.db.vaultContributions = [];
     if (!this.db.vaultExpenses) this.db.vaultExpenses = [];
     if (!this.db.vaultSettlements) this.db.vaultSettlements = [];
+    if (!this.db.vaultWithdrawalRequests) this.db.vaultWithdrawalRequests = [];
     if (!this.db.vaultActivities) this.db.vaultActivities = [];
   }
 
@@ -3565,9 +3570,10 @@ export class DatabaseService {
     const contributions = (this.db.vaultContributions || []).filter((c) => c.vaultId === vaultId);
     const expenses = (this.db.vaultExpenses || []).filter((e) => e.vaultId === vaultId);
     const settlements = (this.db.vaultSettlements || []).filter((s) => s.vaultId === vaultId);
+    const withdrawalRequests = (this.db.vaultWithdrawalRequests || []).filter((w) => w.vaultId === vaultId);
     const activities = (this.db.vaultActivities || []).filter((a) => a.vaultId === vaultId);
 
-    return buildVaultSummary(vault, members, contributions, expenses, settlements, activities);
+    return buildVaultSummary(vault, members, contributions, expenses, settlements, activities, withdrawalRequests);
   }
 
   public getVault(vaultId: string, userId: string): JointVault | null {
@@ -4062,6 +4068,360 @@ export class DatabaseService {
     vault.updatedAt = nowIso;
     this.save();
     return settlement;
+  }
+
+  private computeVaultBalancesInMemory(vaultId: string) {
+    const contributions = (this.db.vaultContributions || []).filter(
+      (c) => c.vaultId === vaultId && c.status === 'active'
+    );
+    const totalContributedPaise = contributions.reduce((acc, c) => acc + c.amountPaise, 0);
+    const requests = (this.db.vaultWithdrawalRequests || []).filter((w) => w.vaultId === vaultId);
+    const totalWithdrawnPaise = requests
+      .filter((w) => w.status === 'approved')
+      .reduce((acc, w) => acc + w.amountPaise, 0);
+    const currentBalancePaise = Math.max(0, totalContributedPaise - totalWithdrawnPaise);
+    const pendingWithdrawalPaise = requests
+      .filter((w) => w.status === 'pending')
+      .reduce((acc, w) => acc + w.amountPaise, 0);
+    const availableForWithdrawalPaise = Math.max(0, currentBalancePaise - pendingWithdrawalPaise);
+    return { totalContributedPaise, totalWithdrawnPaise, currentBalancePaise, pendingWithdrawalPaise, availableForWithdrawalPaise };
+  }
+
+  public createVaultWithdrawalRequest(
+    vaultId: string,
+    user: { id: string; name?: string },
+    data: { amountPaise: number; reason?: string; requestId?: string }
+  ): { request: VaultWithdrawalRequest; idempotent: boolean } {
+    this.ensureJointVaultsArrays();
+    const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+    if (!vault) {
+      const err = new Error('Vault not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (!vault.memberUids.includes(user.id)) {
+      const err = new Error('Unauthorized: only vault members can request withdrawals');
+      (err as any).status = 403;
+      throw err;
+    }
+    if (vault.status !== 'active') {
+      const err = new Error('Cannot withdraw from an archived vault');
+      (err as any).status = 400;
+      throw err;
+    }
+    if (
+      typeof data.amountPaise !== 'number' ||
+      !Number.isSafeInteger(data.amountPaise) ||
+      data.amountPaise <= 0 ||
+      data.amountPaise > 1_000_000_000_00
+    ) {
+      const err = new Error('Withdrawal amount must be a positive safe integer in paise');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const reqId = typeof data.requestId === 'string' && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : undefined;
+    const deterministicId = reqId
+      ? `vwdr_${crypto.createHash('sha256').update(`${vaultId}:${user.id}:${reqId}`).digest('hex').slice(0, 20)}`
+      : `vwdr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    if (reqId) {
+      const existing = (this.db.vaultWithdrawalRequests || []).find(
+        (w) => w.vaultId === vaultId && w.id === deterministicId
+      );
+      if (existing) {
+        return { request: existing, idempotent: true };
+      }
+    }
+
+    const { availableForWithdrawalPaise } = this.computeVaultBalancesInMemory(vaultId);
+    if (data.amountPaise > availableForWithdrawalPaise) {
+      const err = new Error(
+        `Insufficient available vault balance (${availableForWithdrawalPaise} paise available after pending requests)`
+      );
+      (err as any).status = 409;
+      (err as any).code = 'INSUFFICIENT_BALANCE';
+      throw err;
+    }
+
+    const nowIso = new Date().toISOString();
+    const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim().slice(0, 512) : undefined;
+    const withdrawalRequest: VaultWithdrawalRequest = {
+      id: deterministicId,
+      vaultId,
+      amountPaise: data.amountPaise,
+      currency: vault.currency,
+      reason,
+      requestedByUid: user.id,
+      requestedByName: user.name || 'Member',
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...(reqId ? { requestId: reqId } : {}),
+    };
+
+    this.db.vaultWithdrawalRequests!.push(withdrawalRequest);
+
+    this.db.vaultActivities!.push({
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      vaultId,
+      actorUid: user.id,
+      actorName: user.name || 'Member',
+      type: 'withdrawal_requested',
+      title: 'Withdrawal Requested',
+      description: `${withdrawalRequest.requestedByName} requested to withdraw ${formatCurrency(withdrawalRequest.amountPaise, vault.currency)}${reason ? ` — ${reason}` : ''}`,
+      amountPaise: withdrawalRequest.amountPaise,
+      timestamp: nowIso,
+      metadata: {
+        withdrawalRequestId: withdrawalRequest.id,
+        requestedByUid: user.id,
+        status: 'pending',
+      },
+    });
+
+    vault.updatedAt = nowIso;
+    this.save();
+    return { request: withdrawalRequest, idempotent: false };
+  }
+
+  public approveVaultWithdrawalRequest(
+    vaultId: string,
+    withdrawalRequestId: string,
+    approverUser: { id: string; name?: string },
+    data?: { requestId?: string }
+  ): { request: VaultWithdrawalRequest; idempotent: boolean } {
+    this.ensureJointVaultsArrays();
+    const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+    if (!vault) {
+      const err = new Error('Vault not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (!vault.memberUids.includes(approverUser.id)) {
+      const err = new Error('Unauthorized: only active vault members can approve withdrawals');
+      (err as any).status = 403;
+      throw err;
+    }
+    if (vault.status !== 'active') {
+      const err = new Error('Cannot approve withdrawal in an archived vault');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const request = (this.db.vaultWithdrawalRequests || []).find(
+      (w) => w.vaultId === vaultId && w.id === withdrawalRequestId
+    );
+    if (!request) {
+      const err = new Error('Withdrawal request not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (request.requestedByUid === approverUser.id) {
+      const err = new Error('Dual-partner approval required: you cannot approve your own withdrawal request');
+      (err as any).status = 403;
+      (err as any).code = 'SELF_APPROVAL_FORBIDDEN';
+      throw err;
+    }
+    if (!vault.memberUids.includes(request.requestedByUid)) {
+      const err = new Error('Requester is no longer an active member of this vault');
+      (err as any).status = 409;
+      throw err;
+    }
+
+    const actionReqId = typeof data?.requestId === 'string' && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : undefined;
+    if (request.status === 'approved' && actionReqId && (request as any).approvalRequestId === actionReqId) {
+      return { request, idempotent: true };
+    }
+    if (request.status !== 'pending') {
+      const err = new Error(`Withdrawal request is already ${request.status}`);
+      (err as any).status = 409;
+      (err as any).code = 'INVALID_STATUS_TRANSITION';
+      throw err;
+    }
+
+    const { currentBalancePaise } = this.computeVaultBalancesInMemory(vaultId);
+    if (request.amountPaise > currentBalancePaise) {
+      const err = new Error(`Insufficient vault balance (${currentBalancePaise} paise available)`);
+      (err as any).status = 409;
+      (err as any).code = 'INSUFFICIENT_BALANCE';
+      throw err;
+    }
+
+    const nowIso = new Date().toISOString();
+    request.status = 'approved';
+    request.approvedByUid = approverUser.id;
+    request.approvedByName = approverUser.name || 'Partner';
+    request.approvedAt = nowIso;
+    request.updatedAt = nowIso;
+    if (actionReqId) (request as any).approvalRequestId = actionReqId;
+
+    this.db.vaultActivities!.push({
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      vaultId,
+      actorUid: approverUser.id,
+      actorName: approverUser.name || 'Partner',
+      type: 'withdrawal_approved',
+      title: 'Withdrawal Approved & Completed',
+      description: `${request.approvedByName} approved ${request.requestedByName}'s withdrawal of ${formatCurrency(request.amountPaise, vault.currency)}`,
+      amountPaise: request.amountPaise,
+      timestamp: nowIso,
+      metadata: {
+        withdrawalRequestId: request.id,
+        requestedByUid: request.requestedByUid,
+        approvedByUid: approverUser.id,
+      },
+    });
+
+    vault.updatedAt = nowIso;
+    this.save();
+    return { request, idempotent: false };
+  }
+
+  public rejectVaultWithdrawalRequest(
+    vaultId: string,
+    withdrawalRequestId: string,
+    rejecterUser: { id: string; name?: string },
+    data?: { reason?: string }
+  ): VaultWithdrawalRequest {
+    this.ensureJointVaultsArrays();
+    const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+    if (!vault) {
+      const err = new Error('Vault not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (!vault.memberUids.includes(rejecterUser.id)) {
+      const err = new Error('Unauthorized: only active vault members can reject withdrawals');
+      (err as any).status = 403;
+      throw err;
+    }
+    if (vault.status !== 'active') {
+      const err = new Error('Cannot reject withdrawal in an archived vault');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const request = (this.db.vaultWithdrawalRequests || []).find(
+      (w) => w.vaultId === vaultId && w.id === withdrawalRequestId
+    );
+    if (!request) {
+      const err = new Error('Withdrawal request not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (request.requestedByUid === rejecterUser.id) {
+      const err = new Error('Use cancel to withdraw your own pending request');
+      (err as any).status = 403;
+      (err as any).code = 'SELF_REJECTION_FORBIDDEN';
+      throw err;
+    }
+    if (request.status !== 'pending') {
+      const err = new Error(`Withdrawal request is already ${request.status}`);
+      (err as any).status = 409;
+      (err as any).code = 'INVALID_STATUS_TRANSITION';
+      throw err;
+    }
+
+    const nowIso = new Date().toISOString();
+    const rejectionReason = typeof data?.reason === 'string' && data.reason.trim() ? data.reason.trim().slice(0, 512) : undefined;
+    request.status = 'rejected';
+    request.rejectedByUid = rejecterUser.id;
+    request.rejectedByName = rejecterUser.name || 'Partner';
+    request.rejectedAt = nowIso;
+    request.rejectionReason = rejectionReason;
+    request.updatedAt = nowIso;
+
+    this.db.vaultActivities!.push({
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      vaultId,
+      actorUid: rejecterUser.id,
+      actorName: rejecterUser.name || 'Partner',
+      type: 'withdrawal_rejected',
+      title: 'Withdrawal Rejected',
+      description: `${request.rejectedByName} rejected ${request.requestedByName}'s withdrawal of ${formatCurrency(request.amountPaise, vault.currency)}${rejectionReason ? ` — ${rejectionReason}` : ''}`,
+      amountPaise: request.amountPaise,
+      timestamp: nowIso,
+      metadata: {
+        withdrawalRequestId: request.id,
+        requestedByUid: request.requestedByUid,
+        rejectedByUid: rejecterUser.id,
+      },
+    });
+
+    vault.updatedAt = nowIso;
+    this.save();
+    return request;
+  }
+
+  public cancelVaultWithdrawalRequest(
+    vaultId: string,
+    withdrawalRequestId: string,
+    actorUser: { id: string; name?: string }
+  ): VaultWithdrawalRequest {
+    this.ensureJointVaultsArrays();
+    const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
+    if (!vault) {
+      const err = new Error('Vault not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (!vault.memberUids.includes(actorUser.id)) {
+      const err = new Error('Unauthorized: only active vault members can cancel withdrawals');
+      (err as any).status = 403;
+      throw err;
+    }
+    if (vault.status !== 'active') {
+      const err = new Error('Cannot cancel withdrawal in an archived vault');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const request = (this.db.vaultWithdrawalRequests || []).find(
+      (w) => w.vaultId === vaultId && w.id === withdrawalRequestId
+    );
+    if (!request) {
+      const err = new Error('Withdrawal request not found');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (request.requestedByUid !== actorUser.id) {
+      const err = new Error('Only the requesting partner can cancel this withdrawal request');
+      (err as any).status = 403;
+      (err as any).code = 'FORBIDDEN';
+      throw err;
+    }
+    if (request.status !== 'pending') {
+      const err = new Error(`Withdrawal request is already ${request.status}`);
+      (err as any).status = 409;
+      (err as any).code = 'INVALID_STATUS_TRANSITION';
+      throw err;
+    }
+
+    const nowIso = new Date().toISOString();
+    request.status = 'cancelled';
+    request.cancelledByUid = actorUser.id;
+    request.cancelledAt = nowIso;
+    request.updatedAt = nowIso;
+
+    this.db.vaultActivities!.push({
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      vaultId,
+      actorUid: actorUser.id,
+      actorName: actorUser.name || 'Member',
+      type: 'withdrawal_cancelled',
+      title: 'Withdrawal Cancelled',
+      description: `${request.requestedByName} cancelled their withdrawal request of ${formatCurrency(request.amountPaise, vault.currency)}`,
+      amountPaise: request.amountPaise,
+      timestamp: nowIso,
+      metadata: {
+        withdrawalRequestId: request.id,
+        requestedByUid: request.requestedByUid,
+      },
+    });
+
+    vault.updatedAt = nowIso;
+    this.save();
+    return request;
   }
 
   public updateVaultRatio(

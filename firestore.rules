@@ -2374,7 +2374,7 @@ service cloud.firestore {
     //     lastAcceptedInviteCode, archivedAt, archivedAtTimestamp, archivedByUid
     //   Subcollections: members/{memberUid}, invitations/{inviteId} (legacy),
     //     contributions/{contribId}, expenses/{expenseId}, settlements/{settleId},
-    //     activity/{activityId}
+    //     withdrawalRequests/{requestId}, activity/{activityId}
     // ==========================================
 
     function getVaultDoc(vId) {
@@ -3069,6 +3069,12 @@ service cloud.firestore {
 
       // Subcollection: settlements (Server-authoritative via Admin SDK only; clients cannot forge settlements)
       match /settlements/{settleId} {
+        allow read: if isMemberOfVault(vaultId);
+        allow create, update, delete: if false;
+      }
+
+      // Subcollection: withdrawalRequests (Server-authoritative via Admin SDK only; clients cannot forge approvals or bypass dual-partner authorization)
+      match /withdrawalRequests/{requestId} {
         allow read: if isMemberOfVault(vaultId);
         allow create, update, delete: if false;
       }

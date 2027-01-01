@@ -48,6 +48,7 @@ import {
   VaultContribution,
   VaultExpense,
   VaultSettlement,
+  VaultWithdrawalRequest,
   VaultSummary,
   ExpenseSplitMode,
 } from '../types/index.ts';
@@ -1284,17 +1285,20 @@ export const api = {
       }
     );
     try {
-      const { enqueueAndSyncAllowanceExpense } = await import('./studentBudgetAllowanceAdapter.ts');
-      await enqueueAndSyncAllowanceExpense({
-        externalExpenseId: created.id || clientId,
-        action: 'upsert',
-        date: created.date || data.date || getTodayDateString(),
-        amountMinorUnits: Number(created.amountPaise ?? data.amountPaise ?? 0),
-        currencyCode: 'INR',
-        categoryName: created.categoryName || data.categoryName || 'General',
-        description: created.description || data.description || 'Monthly Allowance Expense',
-        notes: created.notes || data.notes,
-      });
+      const { enqueueAndSyncAllowanceExpense, getLocalAllowanceLinkCurrency } = await import('./studentBudgetAllowanceAdapter.ts');
+      const linkCurrency = getLocalAllowanceLinkCurrency();
+      if (linkCurrency) {
+        await enqueueAndSyncAllowanceExpense({
+          externalExpenseId: created.id || clientId,
+          action: 'upsert',
+          date: created.date || data.date || getTodayDateString(),
+          amountMinorUnits: Number(created.amountPaise ?? data.amountPaise ?? 0),
+          currencyCode: linkCurrency,
+          categoryName: created.categoryName || data.categoryName || 'General',
+          description: created.description || data.description || 'Monthly Allowance Expense',
+          notes: created.notes || data.notes,
+        });
+      }
     } catch {
       // non-fatal background sync
     }
@@ -1317,17 +1321,24 @@ export const api = {
       }
     );
     try {
-      const { enqueueAndSyncAllowanceExpense } = await import('./studentBudgetAllowanceAdapter.ts');
-      if (Number(updated.amountPaise ?? data.amountPaise ?? 0) > 0) {
+      const { enqueueAndSyncAllowanceExpense, getLocalAllowanceLinkCurrency } = await import('./studentBudgetAllowanceAdapter.ts');
+      const linkCurrency = getLocalAllowanceLinkCurrency();
+      if (linkCurrency) {
+        const rawAmount = Number(updated.amountPaise ?? data.amountPaise ?? 0);
+        const resolvedDate = updated.date || data.date;
+        const resolvedCat = updated.categoryName || data.categoryName;
+        const resolvedDesc = updated.description || data.description;
         await enqueueAndSyncAllowanceExpense({
           externalExpenseId: id,
           action: 'upsert',
-          date: updated.date || data.date || getTodayDateString(),
-          amountMinorUnits: Number(updated.amountPaise ?? data.amountPaise ?? 0),
-          currencyCode: 'INR',
-          categoryName: updated.categoryName || data.categoryName || 'General',
-          description: updated.description || data.description || 'Monthly Allowance Expense',
-          notes: updated.notes || data.notes,
+          ...(resolvedDate ? { date: resolvedDate } : {}),
+          ...(rawAmount > 0 ? { amountMinorUnits: rawAmount } : {}),
+          currencyCode: linkCurrency,
+          ...(resolvedCat ? { categoryName: resolvedCat } : {}),
+          ...(resolvedDesc ? { description: resolvedDesc } : {}),
+          ...(updated.notes !== undefined || data.notes !== undefined
+            ? { notes: updated.notes ?? data.notes }
+            : {}),
         });
       }
     } catch {
@@ -1354,16 +1365,19 @@ export const api = {
       }
     );
     try {
-      const { enqueueAndSyncAllowanceExpense } = await import('./studentBudgetAllowanceAdapter.ts');
-      await enqueueAndSyncAllowanceExpense({
-        externalExpenseId: id,
-        action: 'delete',
-        date: getTodayDateString(),
-        amountMinorUnits: 0,
-        currencyCode: 'INR',
-        categoryName: 'General',
-        description: 'Deleted in Monthly Allowance',
-      });
+      const { enqueueAndSyncAllowanceExpense, getLocalAllowanceLinkCurrency } = await import('./studentBudgetAllowanceAdapter.ts');
+      const linkCurrency = getLocalAllowanceLinkCurrency();
+      if (linkCurrency) {
+        await enqueueAndSyncAllowanceExpense({
+          externalExpenseId: id,
+          action: 'delete',
+          date: getTodayDateString(),
+          amountMinorUnits: 0,
+          currencyCode: linkCurrency,
+          categoryName: 'General',
+          description: 'Deleted in Monthly Allowance',
+        });
+      }
     } catch {
       // non-fatal
     }
@@ -3953,6 +3967,55 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }).then((res) => res.settlement),
+
+  createVaultWithdrawalRequest: (
+    vaultId: string,
+    data: { amountPaise: number; reason?: string; requestId?: string }
+  ): Promise<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null; idempotent?: boolean }> =>
+    request<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null; idempotent?: boolean }>(
+      `/joint-vaults/${vaultId}/withdrawals`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    ),
+
+  approveVaultWithdrawalRequest: (
+    vaultId: string,
+    requestId: string,
+    data?: { requestId?: string }
+  ): Promise<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null; idempotent?: boolean }> =>
+    request<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null; idempotent?: boolean }>(
+      `/joint-vaults/${vaultId}/withdrawals/${requestId}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data || {}),
+      }
+    ),
+
+  rejectVaultWithdrawalRequest: (
+    vaultId: string,
+    requestId: string,
+    data?: { reason?: string }
+  ): Promise<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null }> =>
+    request<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null }>(
+      `/joint-vaults/${vaultId}/withdrawals/${requestId}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data || {}),
+      }
+    ),
+
+  cancelVaultWithdrawalRequest: (
+    vaultId: string,
+    requestId: string
+  ): Promise<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null }> =>
+    request<{ withdrawalRequest: VaultWithdrawalRequest; summary?: VaultSummary | null }>(
+      `/joint-vaults/${vaultId}/withdrawals/${requestId}/cancel`,
+      {
+        method: 'POST',
+      }
+    ),
 
   updateVaultRatio: (vaultId: string, targetRatio: Record<string, number>): Promise<JointVault> =>
     withPrimaryWrite(

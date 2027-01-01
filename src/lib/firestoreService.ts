@@ -89,6 +89,7 @@ import {
   VaultContribution,
   VaultExpense,
   VaultSettlement,
+  VaultWithdrawalRequest,
   VaultActivity,
   VaultSummary,
   ExpenseSplitMode,
@@ -4335,11 +4336,12 @@ export const firestoreService = {
       const vault = vaultSnap.data() as JointVault;
       if (!vault.memberUids.includes(user.uid)) return null;
 
-      const [membersSnap, contribSnap, expSnap, settleSnap, actSnap] = await Promise.all([
+      const [membersSnap, contribSnap, expSnap, settleSnap, withdrawalSnap, actSnap] = await Promise.all([
         getDocs(collection(db, `sharedVaults/${vaultId}/members`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/contributions`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/expenses`)),
         getDocs(collection(db, `sharedVaults/${vaultId}/settlements`)),
+        getDocs(collection(db, `sharedVaults/${vaultId}/withdrawalRequests`)),
         getDocs(
           query(
             collection(db, `sharedVaults/${vaultId}/activity`),
@@ -4354,9 +4356,10 @@ export const firestoreService = {
       const contributions = (contribSnap as any).docs.map((d: any) => d.data() as VaultContribution);
       const expenses = (expSnap as any).docs.map((d: any) => d.data() as VaultExpense);
       const settlements = (settleSnap as any).docs.map((d: any) => d.data() as VaultSettlement);
+      const withdrawalRequests = (withdrawalSnap as any).docs.map((d: any) => d.data() as VaultWithdrawalRequest);
       const activities = (actSnap as any).docs.map((d: any) => d.data() as VaultActivity);
 
-      return buildVaultSummary(vault, members, contributions, expenses, settlements, activities);
+      return buildVaultSummary(vault, members, contributions, expenses, settlements, activities, withdrawalRequests);
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, `sharedVaults/${vaultId}`);
       throw err;
@@ -5210,6 +5213,7 @@ export const firestoreService = {
     let contributions: VaultContribution[] = [];
     let expenses: VaultExpense[] = [];
     let settlements: VaultSettlement[] = [];
+    let withdrawalRequests: VaultWithdrawalRequest[] = [];
     let activities: VaultActivity[] = [];
 
     const loaded = {
@@ -5218,6 +5222,7 @@ export const firestoreService = {
       contributions: false,
       expenses: false,
       settlements: false,
+      withdrawalRequests: false,
       activities: false,
     };
 
@@ -5235,11 +5240,12 @@ export const firestoreService = {
         !loaded.contributions ||
         !loaded.expenses ||
         !loaded.settlements ||
+        !loaded.withdrawalRequests ||
         !loaded.activities
       ) {
         return;
       }
-      onUpdate(buildVaultSummary(vault, members, contributions, expenses, settlements, activities));
+      onUpdate(buildVaultSummary(vault, members, contributions, expenses, settlements, activities, withdrawalRequests));
     };
 
     const handleErr = (err: unknown) => {
@@ -5289,6 +5295,15 @@ export const firestoreService = {
         (snap) => {
           loaded.settlements = true;
           settlements = snap.docs.map((d) => d.data() as VaultSettlement);
+          emitIfReady();
+        },
+        handleErr
+      ),
+      onSnapshot(
+        collection(db, `sharedVaults/${vaultId}/withdrawalRequests`),
+        (snap) => {
+          loaded.withdrawalRequests = true;
+          withdrawalRequests = snap.docs.map((d) => d.data() as VaultWithdrawalRequest);
           emitIfReady();
         },
         handleErr
