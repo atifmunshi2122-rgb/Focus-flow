@@ -96,9 +96,10 @@ import type {
   SheetsSnapshotPayload,
 } from './shared.js';
 import {
-  computePeriodFinancialBreakdown,
-  getOrdinarySpendingPaise,
-} from '../../src/lib/loanClassificationEngine.js';
+  buildUnifiedFinanceLedger,
+  computeUnifiedFinanceSummary,
+  type StudentBudgetReportSlice,
+} from '../../src/lib/unifiedFinanceLedger.js';
 
 import { studentBudgetService } from '../services/studentBudgetService.js';
 import {
@@ -176,7 +177,7 @@ financeRouter.post('/finance/categories', asyncHandler(async (req: Request, res:
 // ----------------------------------------------------
 // Finance: Summary & Analytics with Filter
 // ----------------------------------------------------
-financeRouter.get('/finance/summary', (req: Request, res: Response) => {
+financeRouter.get('/finance/summary', asyncHandler(async (req: Request, res: Response) => {
   const auth = getAuth(req);
   const userId = auth.userId;
   dbService.ensureUserWorkspace(userId, auth);
@@ -189,136 +190,66 @@ financeRouter.get('/finance/summary', (req: Request, res: Response) => {
 
   const userSettings = db.userSettings.find((s) => s.userId === userId);
   const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
-  const todayStr = getTodayDateString(tz);
-  let startDateStr = '';
-  let endDateStr = '';
 
-  if (filter === 'today') {
-    startDateStr = todayStr;
-    endDateStr = todayStr;
-  } else if (filter === 'this_week') {
-    startDateStr = getStartOfWeek(todayStr);
-    endDateStr = getEndOfWeek(todayStr);
-  } else if (filter === 'this_month') {
-    startDateStr = getStartOfMonth(todayStr);
-    endDateStr = getEndOfMonth(todayStr);
-  } else if (filter === 'last_month') {
-    const [yStr, mStr] = todayStr.split('-');
-    let y = parseInt(yStr, 10);
-    let m = parseInt(mStr, 10) - 1;
-    if (m === 0) {
-      m = 12;
-      y -= 1;
-    }
-    const lastMonthSample = `${y}-${String(m).padStart(2, '0')}-01`;
-    startDateStr = getStartOfMonth(lastMonthSample);
-    endDateStr = getEndOfMonth(lastMonthSample);
-  } else if (filter === 'custom' && customStart && customEnd) {
+  if (filter === 'custom' && customStart && customEnd) {
     const validStart = parseIsoDate(customStart);
     const validEnd = parseIsoDate(customEnd);
     if (!validStart || !validEnd) {
       res.status(400).json({ error: 'Custom range requires valid YYYY-MM-DD startDate and endDate' });
       return;
     }
-    startDateStr = validStart;
-    endDateStr = validEnd;
-  } else {
-    startDateStr = getStartOfMonth(todayStr);
-    endDateStr = getEndOfMonth(todayStr);
   }
 
-  const incomes = db.incomeTransactions.filter(
-    (inc) => inc.userId === userId && !inc.deletedAt && inc.date >= startDateStr && inc.date <= endDateStr
+  const financeIncomes = db.incomeTransactions.filter((inc) => inc.userId === userId);
+  const financeExpenses = db.expenseTransactions.filter((exp) => exp.userId === userId);
+  const financeBills = db.bills.filter((b) => b.userId === userId);
+  const categories = db.categories.filter(
+    (c) => c.userId === userId || c.userId === 'usr_atif_default'
   );
-  const totalIncomePaise = incomes.reduce((acc, inc) => acc + inc.amountPaise, 0);
 
-  const expenses = db.expenseTransactions.filter(
-    (exp) => exp.userId === userId && !exp.deletedAt && exp.date >= startDateStr && exp.date <= endDateStr
-  );
-  const breakdown = computePeriodFinancialBreakdown(expenses, incomes);
-  const totalExpensePaise = breakdown.ordinarySpendingPaise;
-  const fixedExpensesPaise = breakdown.fixedOrdinarySpendingPaise;
-  const variableExpensesPaise = breakdown.variableOrdinarySpendingPaise;
-  const remainingBalancePaise = breakdown.netCashBalancePaise;
-
-  const bills = db.bills.filter(
-    (b) => b.userId === userId && !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
-  );
-  const paidBills = bills.filter((b) => b.status === 'PAID');
-  const unpaidBills = bills.filter((b) => b.status === 'UNPAID' || b.status === 'OVERDUE');
-
-  const totalPaidAmountPaise = paidBills.reduce((acc, b) => acc + b.amountPaise, 0);
-  const totalUnpaidAmountPaise = unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0);
-
-  const categoryMap: {
-    [catId: string]: { categoryId: string; name: string; color: string; amountPaise: number };
-  } = {};
-  for (const exp of expenses) {
-    const ordinaryPaise = getOrdinarySpendingPaise(exp);
-    if (ordinaryPaise <= 0) continue;
-    const cat = db.categories.find(
-      (c) => c.id === exp.categoryId && (c.userId === userId || c.userId === 'usr_atif_default')
+  const studentReports: StudentBudgetReportSlice[] = [];
+  try {
+    const profiles = await studentBudgetService.listProfilesWithSummaries(userId);
+    const reports = await Promise.all(
+      profiles.map((p) => studentBudgetService.getStudentReport(userId, p.student.id).catch(() => null))
     );
-    const catId = exp.categoryId || 'other';
-    const catName = cat?.name || (exp.type === 'fixed' ? 'Fixed Expense' : 'Uncategorized');
-    const catColor = cat?.color || '#94a3b8';
-
-    if (!categoryMap[catId]) {
-      categoryMap[catId] = { categoryId: catId, name: catName, color: catColor, amountPaise: 0 };
+    for (const rep of reports) {
+      if (!rep) continue;
+      studentReports.push({
+        student: rep.summary.student,
+        receipts: rep.receipts,
+        expenses: rep.expenses,
+        commitments: rep.commitments,
+        recurringRules: rep.recurringRules,
+        savingsMovements: rep.savingsMovements,
+      });
     }
-    categoryMap[catId].amountPaise += ordinaryPaise;
-  }
-  const categoryBreakdown = Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise);
-
-  const monthlyTrend: { month: string; incomePaise: number; expensePaise: number }[] = [];
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const [currentY, currentM] = todayStr.split('-').map(Number);
-  for (let m = 5; m >= 0; m--) {
-    let y = currentY;
-    let mo = currentM - m;
-    while (mo <= 0) {
-      mo += 12;
-      y -= 1;
-    }
-    const key = `${y}-${String(mo).padStart(2, '0')}`;
-    const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
-
-    const mInc = db.incomeTransactions
-      .filter((inc) => inc.userId === userId && !inc.deletedAt && inc.date.startsWith(key))
-      .reduce((acc, inc) => acc + inc.amountPaise, 0);
-
-    const mExp = db.expenseTransactions
-      .filter((exp) => exp.userId === userId && !exp.deletedAt && exp.date.startsWith(key))
-      .reduce((acc, exp) => acc + getOrdinarySpendingPaise(exp), 0);
-
-    monthlyTrend.push({
-      month: label,
-      incomePaise: mInc,
-      expensePaise: mExp,
-    });
+  } catch {
+    // non-fatal: preserve Finance OS summary if Student Budget storage is unavailable
   }
 
-  res.json({
-    filter,
-    startDate: startDateStr,
-    endDate: endDateStr,
-    totalIncomePaise,
-    totalExpensePaise,
-    fixedExpensesPaise,
-    variableExpensesPaise,
-    remainingBalancePaise,
-    cashInPaise: breakdown.totalCashInPaise,
-    cashOutPaise: breakdown.totalCashOutPaise,
-    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
-    loanSummary: breakdown.loanSummary,
-    totalPaidAmountPaise,
-    totalUnpaidAmountPaise,
-    paidBillsCount: paidBills.length,
-    unpaidBillsCount: unpaidBills.length,
-    categoryBreakdown,
-    monthlyTrend,
+  const ledger = buildUnifiedFinanceLedger({
+    financeExpenses,
+    financeIncomes,
+    financeBills,
+    studentReports,
+    targetCurrency: userSettings?.currency || 'INR',
   });
-});
+
+  const summary = computeUnifiedFinanceSummary({
+    expenses: ledger.expenses,
+    incomes: ledger.incomes,
+    bills: ledger.bills,
+    categories,
+    filter,
+    customStart,
+    customEnd,
+    timezone: tz,
+    integrationMeta: ledger.integrationMeta,
+  });
+
+  res.json(summary);
+}));
 
 // ----------------------------------------------------
 // Income Management

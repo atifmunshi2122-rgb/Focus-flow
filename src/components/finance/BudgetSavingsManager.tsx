@@ -14,6 +14,7 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { formatCurrency, formatPaiseForInput, toPaise } from '../../lib/currency.ts';
+import { loadUnifiedFinanceSnapshot } from '../../lib/unifiedFinanceLedger.ts';
 import {
   ExpenseCategory,
   FinanceSummaryData,
@@ -23,12 +24,17 @@ import { syncCoordinator } from '../../lib/syncCoordinator.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput, ThemeSelect } from '../ui/ThemePrimitives.tsx';
 import { AnimatedProgressBar, EmptyStateIllustration } from '../ui/MotionPrimitives.tsx';
 
-export const BudgetSavingsManager: React.FC<{ showBudgets?: boolean; showSavings?: boolean }> = ({
+export const BudgetSavingsManager: React.FC<{
+  showBudgets?: boolean;
+  showSavings?: boolean;
+  summaryOverride?: FinanceSummaryData | null;
+}> = ({
   showBudgets = true,
   showSavings = true,
+  summaryOverride,
 }) => {
   const { settings, updateSettings, currency, refreshKey, showToast, triggerRefresh, confirmAction } = useApp();
-  const [summary, setSummary] = useState<FinanceSummaryData | null>(null);
+  const [summary, setSummary] = useState<FinanceSummaryData | null>(summaryOverride ?? null);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
 
@@ -52,21 +58,42 @@ export const BudgetSavingsManager: React.FC<{ showBudgets?: boolean; showSavings
   }, [settings?.monthlyBudgetPaise, settings?.dailySpendingLimitPaise, settings?.weeklySpendingLimitPaise]);
 
   useEffect(() => {
-    Promise.all([
-      api.getFinanceSummary('this_month').catch(() => null),
-      api.getCategories().catch(() => [] as ExpenseCategory[]),
-      api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
-    ])
-      .then(([sum, cats, gs]) => {
-        setSummary(sum);
-        setCategories(cats);
-        setGoals(gs);
-        if (!selectedCatId && cats.length > 0) {
-          setSelectedCatId(cats[0].id);
+    if (summaryOverride !== undefined) {
+      setSummary(summaryOverride);
+    }
+  }, [summaryOverride]);
+
+  useEffect(() => {
+    if (summaryOverride !== undefined) {
+      Promise.all([
+        api.getCategories().catch(() => [] as ExpenseCategory[]),
+        api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
+      ])
+        .then(([cats, gs]) => {
+          setCategories(cats);
+          setGoals(gs);
+          if (!selectedCatId && cats.length > 0) {
+            setSelectedCatId(cats[0].id);
+          }
+        })
+        .catch(console.error);
+      return;
+    }
+    loadUnifiedFinanceSnapshot({
+      filter: 'this_month',
+      timezone: settings?.timezone,
+      currency,
+    })
+      .then((snap) => {
+        setSummary(snap.summary);
+        setCategories(snap.categories);
+        setGoals(snap.savingsGoals);
+        if (!selectedCatId && snap.categories.length > 0) {
+          setSelectedCatId(snap.categories[0].id);
         }
       })
       .catch(console.error);
-  }, [refreshKey]);
+  }, [refreshKey, summaryOverride, settings?.timezone, currency]);
 
   const handleSaveMonthlyBudget = async (e: React.FormEvent) => {
     e.preventDefault();
