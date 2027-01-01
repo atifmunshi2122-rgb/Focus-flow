@@ -6639,9 +6639,11 @@ var init_pushNotificationService = __esm({
         return { processedUsers, dispatchedCount };
       }
       /**
-       * Lightweight sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
+       * Fair, durable cursor-paginated sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
+       * Persists the last processed user document ID in system_scheduler/snooze_sweep with a lease lock
+       * so >10,000 users are all reached fairly across invocations without concurrent cursor corruption.
        */
-      async processDueSnoozedSweep() {
+      async processDueSnoozedSweep(opts) {
         if (!hasServiceAccountCredentials() && !this.customFirestore) {
           return {
             processedUsers: 0,
@@ -6649,52 +6651,145 @@ var init_pushNotificationService = __esm({
             failedCount: 0,
             skippedCount: 0,
             remainingCount: 0,
-            errorsCount: 0
+            errorsCount: 0,
+            cursorUserId: null,
+            wrappedAround: false
           };
         }
-        const now = /* @__PURE__ */ new Date();
+        const now = opts?.now ?? /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const SCHEDULER_LEASE_MS = 12e4;
+        const leaseId = crypto5.randomUUID();
+        const leaseExpiresAt = new Date(now.getTime() + SCHEDULER_LEASE_MS).toISOString();
+        const PAGE_SIZE = Math.max(1, Math.min(500, opts?.pageSize ?? 250));
+        const MAX_USER_PAGES = Math.max(1, Math.min(100, opts?.maxPages ?? 40));
+        const snoozeSvc = opts?.snoozeService ?? smartNotificationService;
+        const hasTx = typeof this.firestore.runTransaction === "function";
+        const schedRef = hasTx ? this.firestore.collection("system_scheduler").doc("snooze_sweep") : null;
+        let initialCursor = null;
+        let currentWrapCount = 0;
+        if (hasTx && schedRef) {
+          const acquired = await this.firestore.runTransaction(async (tx) => {
+            const snap = await tx.get(schedRef);
+            const existing = snap.exists ? snap.data() : null;
+            if (existing?.leaseExpiresAt && existing.leaseExpiresAt > nowIso) {
+              return { ok: false, cursorUserId: existing.cursorUserId ?? null, wrapAroundCount: existing.wrapAroundCount || 0 };
+            }
+            const nextState = {
+              cursorUserId: existing?.cursorUserId ?? null,
+              leaseOwner: leaseId,
+              leaseExpiresAt,
+              lastRunStartedAt: nowIso,
+              lastRunCompletedAt: existing?.lastRunCompletedAt ?? null,
+              wrapAroundCount: existing?.wrapAroundCount ?? 0,
+              updatedAt: nowIso
+            };
+            tx.set(schedRef, nextState, { merge: true });
+            return { ok: true, cursorUserId: nextState.cursorUserId, wrapAroundCount: nextState.wrapAroundCount };
+          });
+          if (!acquired.ok) {
+            return {
+              processedUsers: 0,
+              dispatchedCount: 0,
+              failedCount: 0,
+              skippedCount: 0,
+              remainingCount: 0,
+              errorsCount: 0,
+              cursorUserId: acquired.cursorUserId,
+              wrappedAround: false,
+              leaseSkipped: true
+            };
+          }
+          initialCursor = acquired.cursorUserId;
+          currentWrapCount = acquired.wrapAroundCount;
+        }
         let processedUsers = 0;
         let dispatchedCount = 0;
         let failedCount = 0;
         let skippedCount = 0;
         let remainingCount = 0;
         let errorsCount = 0;
-        const PAGE_SIZE = 250;
-        const MAX_USER_PAGES = 40;
-        let lastDoc = null;
+        let activeCursor = initialCursor;
+        let lastCommittedCursor = initialCursor;
+        let nextCursorToPersist = initialCursor;
+        let wrappedAround = false;
         let userPage = 0;
-        while (true) {
-          userPage += 1;
-          const baseCol = this.firestore.collection("users");
-          const query = lastDoc && typeof baseCol.startAfter === "function" ? baseCol.startAfter(lastDoc).limit(PAGE_SIZE) : baseCol.limit(PAGE_SIZE);
-          const usersSnap = await query.get();
-          if (!usersSnap || usersSnap.empty || !(usersSnap.docs || []).length) {
-            break;
-          }
-          for (const userDoc of usersSnap.docs) {
-            const userId = userDoc.id;
-            if (!userId || userId.startsWith("gst_")) continue;
-            processedUsers += 1;
-            try {
-              const stats = await smartNotificationService.dispatchDueSnoozedNotificationsDetailed(userId, now);
-              dispatchedCount += stats.dispatched;
-              failedCount += stats.failed;
-              skippedCount += stats.skipped;
-              remainingCount += stats.remaining;
-            } catch (err) {
-              errorsCount += 1;
-              const msg = err instanceof Error ? err.message : "unknown_error";
-              console.error(`[CronSnooze] User sweep failed (uid=${userId.slice(0, 8)}...): ${msg}`);
+        try {
+          while (true) {
+            userPage += 1;
+            const baseCol = this.firestore.collection("users");
+            let query = baseCol;
+            if (typeof baseCol.orderBy === "function") {
+              query = baseCol.orderBy("__name__", "asc");
+              if (activeCursor && typeof query.startAfter === "function") {
+                query = query.startAfter(activeCursor);
+              }
+            } else if (activeCursor && typeof baseCol.startAfter === "function") {
+              query = baseCol.startAfter(activeCursor);
             }
+            query = query.limit(PAGE_SIZE);
+            const usersSnap = await query.get();
+            const docs = usersSnap?.docs || [];
+            if (!usersSnap || usersSnap.empty || docs.length === 0) {
+              wrappedAround = activeCursor !== null;
+              nextCursorToPersist = null;
+              break;
+            }
+            for (const userDoc of docs) {
+              const userId = userDoc.id;
+              if (userId && !userId.startsWith("gst_")) {
+                processedUsers += 1;
+                try {
+                  const stats = await snoozeSvc.dispatchDueSnoozedNotificationsDetailed(userId, now);
+                  dispatchedCount += stats.dispatched;
+                  failedCount += stats.failed;
+                  skippedCount += stats.skipped;
+                  remainingCount += stats.remaining;
+                } catch (err) {
+                  errorsCount += 1;
+                  const msg = err instanceof Error ? err.message : "unknown_error";
+                  console.error(`[CronSnooze] User sweep failed (uid=${userId.slice(0, 8)}...): ${msg}`);
+                }
+              }
+              lastCommittedCursor = userId;
+              nextCursorToPersist = lastCommittedCursor;
+            }
+            if (docs.length < PAGE_SIZE) {
+              wrappedAround = true;
+              nextCursorToPersist = null;
+              break;
+            }
+            if (userPage >= MAX_USER_PAGES) {
+              remainingCount += 1;
+              nextCursorToPersist = lastCommittedCursor;
+              break;
+            }
+            activeCursor = lastCommittedCursor;
           }
-          if (usersSnap.docs.length < PAGE_SIZE || typeof baseCol.startAfter !== "function") {
-            break;
+        } finally {
+          if (hasTx && schedRef) {
+            const doneIso = (/* @__PURE__ */ new Date()).toISOString();
+            await this.firestore.runTransaction(async (tx) => {
+              const snap = await tx.get(schedRef);
+              const existing = snap.exists ? snap.data() : null;
+              if (existing && existing.leaseOwner && existing.leaseOwner !== leaseId) {
+                return;
+              }
+              tx.set(
+                schedRef,
+                {
+                  cursorUserId: nextCursorToPersist,
+                  leaseOwner: null,
+                  leaseExpiresAt: null,
+                  lastRunCompletedAt: doneIso,
+                  wrapAroundCount: wrappedAround ? currentWrapCount + 1 : currentWrapCount,
+                  updatedAt: doneIso
+                },
+                { merge: true }
+              );
+            }).catch(() => {
+            });
           }
-          if (userPage >= MAX_USER_PAGES) {
-            remainingCount += 1;
-            break;
-          }
-          lastDoc = usersSnap.docs[usersSnap.docs.length - 1];
         }
         return {
           processedUsers,
@@ -6702,7 +6797,9 @@ var init_pushNotificationService = __esm({
           failedCount,
           skippedCount,
           remainingCount,
-          errorsCount
+          errorsCount,
+          cursorUserId: nextCursorToPersist,
+          wrappedAround
         };
       }
     };
@@ -6960,10 +7057,13 @@ var init_smartNotificationService = __esm({
         const claimAttemptId = claimRes.attemptId;
         const priorClaim = claimRes.existingClaim;
         if (!decision.allowInApp && !decision.allowPush) {
-          await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt, {
+          const fencedOut = !await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt, {
             expectedAttemptId: claimAttemptId,
             pushState: "not_applicable"
           });
+          if (fencedOut) {
+            return { sent: false, duplicate: true, skippedReason: "stale_worker_fenced" };
+          }
           return { sent: false, skippedReason: decision.reason || "disabled_by_preferences" };
         }
         if (prefs.antiSpam.groupLowPriority && priority === "low" && eventType === "rpg_xp_earned" && decision.allowInApp) {
@@ -6978,11 +7078,14 @@ var init_smartNotificationService = __esm({
               prefs,
               now
             });
-            await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt, {
+            const ok = await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt, {
               expectedAttemptId: claimAttemptId,
               inAppPersisted: true,
               pushState: "not_applicable"
             });
+            if (!ok) {
+              return { sent: false, duplicate: true, skippedReason: "stale_worker_fenced" };
+            }
             return { sent: true, record: grouped, pushDelivered: 0 };
           } catch {
             await this.transitionClaimState(ownerUid, notifId, "failed", now, claimAttempt, {
@@ -7052,19 +7155,25 @@ var init_smartNotificationService = __esm({
               return { sent: false, skippedReason: "persistence_failed" };
             }
           }
-          await this.transitionClaimState(ownerUid, notifId, "claimed", now, claimAttempt, {
+          const persistedClaimOk = await this.transitionClaimState(ownerUid, notifId, "claimed", now, claimAttempt, {
             expectedAttemptId: claimAttemptId,
             inAppPersisted: true
           });
+          if (!persistedClaimOk) {
+            return { sent: false, duplicate: true, skippedReason: "stale_worker_fenced" };
+          }
         }
         let nextClaimState = "sent";
         let nextPushState = priorPushState || (decision.allowPush ? "skipped" : "not_applicable");
         if (canAttemptExternalPush) {
-          await this.transitionClaimState(ownerUid, notifId, "sending", now, claimAttempt, {
+          const sendingClaimOk = await this.transitionClaimState(ownerUid, notifId, "sending", now, claimAttempt, {
             expectedAttemptId: claimAttemptId,
             inAppPersisted: decision.allowInApp,
             pushState: "sending"
           });
+          if (!sendingClaimOk) {
+            return { sent: false, duplicate: true, skippedReason: "stale_worker_fenced" };
+          }
           const pushPreview = applyNotificationPrivacyPreview({
             category,
             title,
@@ -7366,7 +7475,11 @@ var init_smartNotificationService = __esm({
           }
           if (existing2) {
             if (existing2.state === "fired" || existing2.state === "unknown") {
-              return { canClaim: false, reason: `already_${existing2.state}` };
+              return {
+                canClaim: false,
+                reason: `already_${existing2.state}`,
+                shouldClearMatchingSnooze: notif2.snoozedUntil === snoozeStamp
+              };
             }
             if ((existing2.state === "claimed" || existing2.state === "sending") && existing2.leaseExpiresAt > nowIso) {
               return { canClaim: false, reason: "active_lease_held" };
@@ -7375,9 +7488,13 @@ var init_smartNotificationService = __esm({
               return {
                 canClaim: false,
                 reason: "ambiguous_expired_sending",
+                shouldClearMatchingSnooze: true,
                 nextRecord: {
                   ...existing2,
                   state: "unknown",
+                  deliveryOutcome: "unknown",
+                  failureReason: existing2.failureReason || "lease_expired_while_sending",
+                  terminalAt: nowIso,
                   updatedAt: nowIso
                 }
               };
@@ -7391,6 +7508,7 @@ var init_smartNotificationService = __esm({
                 attemptId,
                 leaseExpiresAt,
                 attemptCount: nextAttempt,
+                lastAttemptAt: nowIso,
                 updatedAt: nowIso
               }
             };
@@ -7406,6 +7524,10 @@ var init_smartNotificationService = __esm({
               attemptId,
               leaseExpiresAt,
               attemptCount: 1,
+              lastAttemptAt: nowIso,
+              terminalAt: null,
+              failureReason: null,
+              deliveryOutcome: null,
               updatedAt: nowIso
             }
           };
@@ -7421,6 +7543,9 @@ var init_smartNotificationService = __esm({
             if (!evaluated2.canClaim || !evaluated2.nextRecord) {
               if (evaluated2.nextRecord) {
                 tx.set(claimRef, evaluated2.nextRecord, { merge: true });
+              }
+              if (evaluated2.shouldClearMatchingSnooze && notif2 && notif2.snoozedUntil === snoozeStamp) {
+                tx.set(notifRef, { snoozedUntil: null }, { merge: true });
               }
               return { claimed: false, reason: evaluated2.reason };
             }
@@ -7440,6 +7565,9 @@ var init_smartNotificationService = __esm({
           if (evaluated.nextRecord) {
             memorySnoozeClaims.set(memKey, evaluated.nextRecord);
           }
+          if (evaluated.shouldClearMatchingSnooze && notif && notif.snoozedUntil === snoozeStamp) {
+            this.getMemoryUserMap(ownerUid).set(notificationId, { ...notif, snoozedUntil: null });
+          }
           return { claimed: false, reason: evaluated.reason };
         }
         memorySnoozeClaims.set(memKey, evaluated.nextRecord);
@@ -7449,10 +7577,28 @@ var init_smartNotificationService = __esm({
           attemptCount: evaluated.nextRecord.attemptCount
         };
       }
-      async transitionSnoozeClaim(ownerUid, notificationId, snoozeStamp, state, expectedAttemptId, now = /* @__PURE__ */ new Date(), clearSnooze = false) {
+      async transitionSnoozeClaim(ownerUid, notificationId, snoozeStamp, state, expectedAttemptId, now = /* @__PURE__ */ new Date(), clearSnooze = false, failureReason) {
         const nowIso = now.toISOString();
         const idempotencyKey = `snooze_fire:${notificationId}:${snoozeStamp}`;
         const claimId = this.buildDeterministicId(ownerUid, idempotencyKey);
+        const canMove = (existing2) => {
+          if (!existing2 || existing2.attemptId !== expectedAttemptId) return false;
+          if (existing2.state === "fired" && state !== "fired") return false;
+          if (existing2.state === "unknown" && state !== "unknown") return false;
+          if (state === "sending") {
+            if (existing2.state !== "claimed") return false;
+            if (!existing2.leaseExpiresAt || existing2.leaseExpiresAt <= nowIso) return false;
+          }
+          return true;
+        };
+        const buildPatch = (existing2) => ({
+          state,
+          updatedAt: nowIso,
+          lastAttemptAt: nowIso,
+          ...state === "fired" || state === "unknown" ? { terminalAt: nowIso } : {},
+          ...state === "fired" || state === "failed" || state === "unknown" ? { deliveryOutcome: state } : {},
+          ...typeof failureReason === "string" ? { failureReason } : existing2.failureReason ? {} : {}
+        });
         if (this.useFirestore && typeof this.firestore.runTransaction === "function") {
           const claimRef = this.firestore.collection("users").doc(ownerUid).collection("snooze_claims").doc(claimId);
           const notifRef = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notificationId);
@@ -7461,11 +7607,9 @@ var init_smartNotificationService = __esm({
               tx.get(claimRef),
               clearSnooze ? tx.get(notifRef) : Promise.resolve(null)
             ]);
-            if (!claimSnap.exists) return false;
-            const existing2 = claimSnap.data();
-            if (existing2.attemptId !== expectedAttemptId) return false;
-            if (existing2.state === "fired" && state !== "fired") return false;
-            tx.set(claimRef, { state, updatedAt: nowIso }, { merge: true });
+            const existing2 = claimSnap.exists ? claimSnap.data() : void 0;
+            if (!canMove(existing2)) return false;
+            tx.set(claimRef, buildPatch(existing2), { merge: true });
             if (clearSnooze && notifSnap?.exists) {
               const notif = notifSnap.data();
               if (notif.snoozedUntil === snoozeStamp) {
@@ -7477,9 +7621,8 @@ var init_smartNotificationService = __esm({
         }
         const memKey = `${ownerUid}:${claimId}`;
         const existing = memorySnoozeClaims.get(memKey);
-        if (!existing || existing.attemptId !== expectedAttemptId) return false;
-        if (existing.state === "fired" && state !== "fired") return false;
-        memorySnoozeClaims.set(memKey, { ...existing, state, updatedAt: nowIso });
+        if (!canMove(existing)) return false;
+        memorySnoozeClaims.set(memKey, { ...existing, ...buildPatch(existing) });
         if (clearSnooze) {
           const memNotif = this.getMemoryUserMap(ownerUid).get(notificationId);
           if (memNotif && memNotif.snoozedUntil === snoozeStamp) {
@@ -7803,19 +7946,31 @@ var init_smartNotificationService = __esm({
           ...extraPatch?.pushState ? { pushState: extraPatch.pushState } : {},
           ...typeof extraPatch?.pushDelivered === "number" ? { pushDelivered: extraPatch.pushDelivered } : {}
         };
+        const canTransition = (existing2) => {
+          if (typeof expectedAttemptCount === "number" && existing2.attemptCount !== expectedAttemptCount) {
+            return false;
+          }
+          if (extraPatch?.expectedAttemptId && existing2.attemptId !== extraPatch.expectedAttemptId) {
+            return false;
+          }
+          if (existing2.state === "sent" && existing2.inAppPersisted && state !== "sent") {
+            return false;
+          }
+          if (state === "sending") {
+            if (existing2.state !== "claimed") return false;
+            if (!existing2.leaseExpiresAt || existing2.leaseExpiresAt <= nowIso) return false;
+          } else if (extraPatch?.requireActiveLease) {
+            if (!existing2.leaseExpiresAt || existing2.leaseExpiresAt <= nowIso) return false;
+          }
+          return true;
+        };
         if (this.useFirestore && typeof this.firestore.runTransaction === "function") {
           const claimRef = this.firestore.collection("users").doc(ownerUid).collection("notification_claims").doc(notifId);
           return await this.firestore.runTransaction(async (tx) => {
             const snap = await tx.get(claimRef);
             if (!snap.exists) return false;
             const existing2 = snap.data();
-            if (typeof expectedAttemptCount === "number" && existing2.attemptCount !== expectedAttemptCount) {
-              return false;
-            }
-            if (extraPatch?.expectedAttemptId && existing2.attemptId !== extraPatch.expectedAttemptId) {
-              return false;
-            }
-            if (existing2.state === "sent" && existing2.inAppPersisted && state !== "sent") {
+            if (!canTransition(existing2)) {
               return false;
             }
             tx.set(claimRef, patch, { merge: true });
@@ -7824,16 +7979,7 @@ var init_smartNotificationService = __esm({
         }
         const memKey = `${ownerUid}:${notifId}`;
         const existing = memoryNotificationClaims.get(memKey);
-        if (!existing) return false;
-        if (typeof expectedAttemptCount === "number" && existing.attemptCount !== expectedAttemptCount) {
-          return false;
-        }
-        if (extraPatch?.expectedAttemptId && existing.attemptId !== extraPatch.expectedAttemptId) {
-          return false;
-        }
-        if (existing.state === "sent" && existing.inAppPersisted && state !== "sent") {
-          return false;
-        }
+        if (!existing || !canTransition(existing)) return false;
         memoryNotificationClaims.set(memKey, { ...existing, ...patch });
         return true;
       }

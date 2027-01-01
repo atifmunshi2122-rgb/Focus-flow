@@ -65,6 +65,20 @@ export interface SnoozeClaimRecord {
   attemptId: string;
   leaseExpiresAt: string;
   attemptCount: number;
+  lastAttemptAt?: string | null;
+  terminalAt?: string | null;
+  failureReason?: string | null;
+  deliveryOutcome?: 'fired' | 'failed' | 'unknown' | null;
+  updatedAt: string;
+}
+
+export interface SnoozeSchedulerState {
+  cursorUserId: string | null;
+  leaseOwner: string | null;
+  leaseExpiresAt: string | null;
+  lastRunStartedAt: string | null;
+  lastRunCompletedAt: string | null;
+  wrapAroundCount: number;
   updatedAt: string;
 }
 
