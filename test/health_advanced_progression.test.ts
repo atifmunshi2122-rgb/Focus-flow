@@ -4,6 +4,7 @@ import { evaluateHunterJourney } from '../src/lib/fitness/hunterJourneyEngine.ts
 import {
   evaluateWeeklyDungeon,
   getWeeklyBounds,
+  reconcilePastWeeklyDungeons,
   resolveWeeklyDungeonDifficulty,
 } from '../src/lib/fitness/weeklyDungeonEngine.ts';
 import {
@@ -155,6 +156,80 @@ test('Weekly Dungeon: computes weekly bounds, difficulty, real progress, and exp
     focusSessions: [],
   });
   assert.equal(expiredDungeon.record.status, 'AVAILABLE'); // current week 2027-01-04..2027-01-10
+
+  // Timezone boundary: 2027-01-04 01:30 IST is 2027-01-03T20:00:00.000Z (UTC prev week, IST current week)
+  const istMondayMorningSession: FocusSession = {
+    id: 'foc_ist_mon',
+    userId: 'wd_uid_tz',
+    taskId: null,
+    mode: 'work',
+    durationMinutes: 80,
+    durationSeconds: 4800,
+    completed: true,
+    startedAt: '2027-01-03T20:00:00.000Z',
+    endedAt: '2027-01-03T21:20:00.000Z',
+  };
+  const tzDungeon = evaluateWeeklyDungeon({
+    todayStr: '2027-01-04',
+    timezone: 'Asia/Kolkata',
+    onboardingCompleted: true,
+    fitnessStore: emptyFitness,
+    homeWorkoutStore: homeStore,
+    recoveryStore,
+    focusSessions: [istMondayMorningSession],
+  });
+  const focusObj = tzDungeon.objectives.find((o) => o.id === 'wd_focus');
+  assert.equal(focusObj?.progress, 60); // capped at target 60, proved 80m counted in 2027-01-04..2027-01-10
+
+  const nextWeekDiff = resolveWeeklyDungeonDifficulty({
+    fitnessStore: emptyFitness,
+    homeWorkoutStore: homeStore,
+    focusSessions: [istMondayMorningSession],
+    currentWeekStart: '2027-01-11',
+    timezone: 'Asia/Kolkata',
+  });
+  assert.equal(nextWeekDiff, 'HARD'); // >=75m in 2027-01-04..2027-01-10
+
+  // Reconcile past unfinished dungeons to EXPIRED while keeping COMPLETED and current-week ACTIVE
+  const { reconciled, changed } = reconcilePastWeeklyDungeons(
+    {
+      '2026-12-28': {
+        weekStart: '2026-12-28',
+        weekEnd: '2027-01-03',
+        title: 'Past Unfinished',
+        difficulty: 'NORMAL',
+        status: 'ACTIVE',
+        rewardClaimed: false,
+        rewardCoins: 25,
+        rewardTickets: 2,
+      },
+      '2026-12-21': {
+        weekStart: '2026-12-21',
+        weekEnd: '2026-12-27',
+        title: 'Past Completed',
+        difficulty: 'NORMAL',
+        status: 'COMPLETED',
+        rewardClaimed: true,
+        rewardCoins: 25,
+        rewardTickets: 2,
+      },
+      '2027-01-04': {
+        weekStart: '2027-01-04',
+        weekEnd: '2027-01-10',
+        title: 'Current Active',
+        difficulty: 'NORMAL',
+        status: 'ACTIVE',
+        rewardClaimed: false,
+        rewardCoins: 25,
+        rewardTickets: 2,
+      },
+    },
+    '2027-01-04'
+  );
+  assert.equal(changed, true);
+  assert.equal(reconciled['2026-12-28'].status, 'EXPIRED');
+  assert.equal(reconciled['2026-12-21'].status, 'COMPLETED');
+  assert.equal(reconciled['2027-01-04'].status, 'ACTIVE');
 });
 
 test('Dynamic Quest Generator: deterministic, rest-day safe, and verifies real completion', () => {
@@ -259,4 +334,59 @@ test('Dynamic Quest Generator: deterministic, rest-day safe, and verifies real c
     tasks,
   });
   assert.equal(evaluated.every((q) => q.completed && q.status === 'COMPLETED'), true);
+
+  // Manual log and deleted focus sessions must NOT advance Daily Dynamic Focus Quest or Weekly Dungeon
+  const unverifiedSessions: FocusSession[] = [
+    {
+      id: 'dq_manual_1',
+      userId: 'dq_uid',
+      taskId: null,
+      mode: 'work',
+      source: 'manual_log',
+      durationMinutes: 90,
+      durationSeconds: 5400,
+      completed: true,
+      startedAt: '2026-12-30T11:00:00.000Z',
+      endedAt: '2026-12-30T12:30:00.000Z',
+    },
+    {
+      id: 'dq_deleted_1',
+      userId: 'dq_uid',
+      taskId: null,
+      mode: 'work',
+      source: 'live_timer',
+      durationMinutes: 60,
+      durationSeconds: 3600,
+      completed: true,
+      deletedAt: '2026-12-30T13:00:00.000Z',
+      startedAt: '2026-12-30T12:00:00.000Z',
+      endedAt: '2026-12-30T13:00:00.000Z',
+    } as FocusSession & { deletedAt?: string },
+  ];
+  const unverifiedQuestEval = evaluateDynamicQuests({
+    quests: normalQuests,
+    todayStr: '2026-12-30',
+    fitnessStore,
+    homeWorkoutStore: homeStore,
+    mobilityStore,
+    recoveryStore,
+    focusSessions: unverifiedSessions,
+    tasks: [],
+  });
+  const focusQuest = unverifiedQuestEval.find((q) => q.category === 'focus');
+  assert.equal(focusQuest?.progress, 0);
+  assert.equal(focusQuest?.completed, false);
+
+  const unverifiedDungeonEval = evaluateWeeklyDungeon({
+    todayStr: '2026-12-30',
+    timezone: 'Asia/Kolkata',
+    onboardingCompleted: true,
+    fitnessStore: loadFitnessStore('dq_uid_empty'),
+    homeWorkoutStore: homeStore,
+    recoveryStore,
+    focusSessions: unverifiedSessions,
+  });
+  const dungeonFocusObj = unverifiedDungeonEval.objectives.find((o) => o.id === 'wd_focus');
+  assert.equal(dungeonFocusObj?.progress, 0);
+  assert.equal(dungeonFocusObj?.completed, false);
 });

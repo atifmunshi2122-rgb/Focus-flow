@@ -1216,6 +1216,10 @@ gamificationRouter.post('/gamification/habits/daily-pool', asyncHandler(async (r
       res.status(409).json(result);
       return;
     }
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
+      return;
+    }
     res.json(result);
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
@@ -1287,6 +1291,10 @@ gamificationRouter.post('/gamification/weekly-dungeon', asyncHandler(async (req:
     res.setHeader('Cache-Control', 'no-store');
     if (result.status === 'stale_epoch') {
       res.status(409).json(result);
+      return;
+    }
+    if (result.status === 'invalid') {
+      res.status(400).json(result);
       return;
     }
     res.json(result);

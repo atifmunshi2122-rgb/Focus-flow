@@ -266,11 +266,44 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     typeof activityType === 'string' && ['study', 'practice', 'theory', 'revision'].includes(activityType)
       ? (activityType as 'study' | 'practice' | 'theory' | 'revision')
       : null;
-  const resolvedSource =
-    typeof source === 'string' &&
-    ['live_timer', 'expired_recovery', 'stopwatch', 'manual_log', 'import'].includes(source)
-      ? source
-      : existing?.source ?? undefined;
+  const nowServerIso = new Date().toISOString();
+  const serverStartedAt = existing?.serverStartedAt || nowServerIso;
+  const clientSource = typeof source === 'string' ? source : undefined;
+
+  let resolvedSource: string;
+  let serverVerified = Boolean(existing?.serverVerified);
+  let resolvedActualSeconds = parsedActualDurationSeconds;
+
+  if (!existing) {
+    if (isCompleted) {
+      // Direct completed POST without prior in_progress server start cannot prove elapsed timer duration.
+      resolvedSource =
+        clientSource === 'manual_log' || clientSource === 'import'
+          ? clientSource
+          : 'unverified_direct';
+      serverVerified = false;
+    } else {
+      resolvedSource = clientSource === 'stopwatch' ? 'stopwatch' : 'live_timer';
+      serverVerified = false;
+    }
+  } else {
+    resolvedSource = existing.source || 'unverified_direct';
+    if (!wasCompleted && isCompleted) {
+      const startMs = Date.parse(serverStartedAt);
+      const elapsedSeconds = Number.isFinite(startMs)
+        ? Math.max(0, Math.floor((Date.now() - startMs) / 1000))
+        : 0;
+      resolvedActualSeconds = Math.min(parsedActualDurationSeconds, elapsedSeconds + 15);
+      const requiredSeconds = Math.max(300, Math.floor(Math.max(300, resolvedActualSeconds) * 0.8) - 15);
+      serverVerified =
+        parsedMode === 'work' &&
+        Boolean(existing.serverStartedAt) &&
+        resolvedSource !== 'manual_log' &&
+        resolvedSource !== 'import' &&
+        resolvedSource !== 'unverified_direct' &&
+        elapsedSeconds >= requiredSeconds;
+    }
+  }
 
   const sessionPayload: FocusSession = {
     id: resolvedSessionId,
@@ -283,10 +316,12 @@ focusRouter.post('/focus/sessions', asyncHandler(async (req: Request, res: Respo
     activityType: resolvedActivityType,
     mode: parsedMode,
     presetId: resolvedPresetId,
-    ...(resolvedSource ? { source: resolvedSource } : {}),
+    source: resolvedSource,
+    serverStartedAt,
+    serverVerified,
     durationMinutes: parsedMinutes,
     durationSeconds: parsedSeconds,
-    actualDurationSeconds: parsedActualDurationSeconds,
+    actualDurationSeconds: resolvedActualSeconds,
     completed: isCompleted,
     status: resolvedStatus,
     interrupted: typeof interrupted === 'boolean' ? interrupted : resolvedStatus === 'interrupted',
@@ -405,6 +440,29 @@ focusRouter.patch('/focus/sessions/:id', asyncHandler(async (req: Request, res: 
 
   if (typeof body.interruptionReason === 'string') {
     session.interruptionReason = body.interruptionReason.trim();
+  }
+
+  if (!wasCompleted && session.completed) {
+    const startMs = session.serverStartedAt ? Date.parse(session.serverStartedAt) : NaN;
+    const elapsedSeconds = Number.isFinite(startMs)
+      ? Math.max(0, Math.floor((Date.now() - startMs) / 1000))
+      : 0;
+    const requestedActual =
+      typeof session.actualDurationSeconds === 'number'
+        ? session.actualDurationSeconds
+        : session.durationSeconds;
+    if (session.serverStartedAt) {
+      session.actualDurationSeconds = Math.min(requestedActual, elapsedSeconds + 15);
+    }
+    const effectiveActual = session.actualDurationSeconds ?? session.durationSeconds ?? 0;
+    const requiredSeconds = Math.max(300, Math.floor(Math.max(300, effectiveActual) * 0.8) - 15);
+    session.serverVerified =
+      session.mode === 'work' &&
+      Boolean(session.serverStartedAt) &&
+      session.source !== 'manual_log' &&
+      session.source !== 'import' &&
+      session.source !== 'unverified_direct' &&
+      elapsedSeconds >= requiredSeconds;
   }
 
   if (!wasCompleted && session.completed && session.mode === 'work' && session.taskId) {

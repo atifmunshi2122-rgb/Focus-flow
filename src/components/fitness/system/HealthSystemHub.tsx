@@ -153,6 +153,7 @@ import {
 import {
   evaluateWeeklyDungeon,
   getWeeklyBounds,
+  reconcilePastWeeklyDungeons,
 } from '../../../lib/fitness/weeklyDungeonEngine.ts';
 import {
   evaluateDynamicQuests,
@@ -1403,13 +1404,27 @@ export const HealthSystemHub: React.FC<HealthSystemHubProps> = ({
       focusSessions,
     ]
   );
-  const weeklyDungeonHistory = useMemo(
-    () =>
-      Object.values(systemState.weeklyDungeonsByWeek || {})
-        .filter((d) => d.weekStart !== currentWeekBounds.weekStart)
-        .sort((a, b) => b.weekStart.localeCompare(a.weekStart)),
-    [systemState.weeklyDungeonsByWeek, currentWeekBounds.weekStart]
-  );
+  const weeklyDungeonHistory = useMemo(() => {
+    const { reconciled } = reconcilePastWeeklyDungeons(
+      systemState.weeklyDungeonsByWeek,
+      currentWeekBounds.weekStart
+    );
+    return Object.values(reconciled)
+      .filter((d) => d.weekStart !== currentWeekBounds.weekStart)
+      .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
+  }, [systemState.weeklyDungeonsByWeek, currentWeekBounds.weekStart]);
+
+  useEffect(() => {
+    const { reconciled, changed } = reconcilePastWeeklyDungeons(
+      systemState.weeklyDungeonsByWeek,
+      currentWeekBounds.weekStart
+    );
+    if (!changed) return;
+    persistSystem((prev) => ({
+      ...prev,
+      weeklyDungeonsByWeek: reconciled,
+    }));
+  }, [systemState.weeklyDungeonsByWeek, currentWeekBounds.weekStart]);
 
   // Persist Dynamic Quests once per day
   useEffect(() => {

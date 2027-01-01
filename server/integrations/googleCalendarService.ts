@@ -792,26 +792,116 @@ export class GoogleCalendarService {
    */
   public async syncTasks(
     userId: string,
-    options?: { calendarId?: string }
+    options?: {
+      calendarId?: string;
+      autoSyncTasks?: boolean;
+      autoSyncTimeBlocks?: boolean;
+      autoSyncStudySchedule?: boolean;
+    }
   ): Promise<{ synced: number; updated: number; removed: number }> {
     const accessToken = await this.getValidAccessToken(userId);
     if (!accessToken) {
       throw new Error('Google Calendar is not connected or authorization expired');
     }
 
-    const calendarId = options?.calendarId || 'primary';
-    let tasks = dbService.getRaw().tasks.filter((t: any) => t.userId === userId && !t.deletedAt);
-    let timeBlocks = dbService.getTimeBlocks ? dbService.getTimeBlocks(userId).filter((b: any) => !b.deletedAt) : [];
+    const savedStatus = await this.getConnectionStatus(userId).catch(() => null);
+    const syncTasksEnabled = options?.autoSyncTasks ?? savedStatus?.autoSyncTasks ?? true;
+    const syncTimeBlocksEnabled = options?.autoSyncTimeBlocks ?? savedStatus?.autoSyncTimeBlocks ?? true;
+    const syncStudyEnabled = options?.autoSyncStudySchedule ?? savedStatus?.autoSyncStudySchedule ?? false;
 
-    // On Vercel / Cloud Firestore, load authoritative tasks and time blocks from Firestore
+    const calendarId = options?.calendarId || savedStatus?.calendarId || 'primary';
+    let tasks = syncTasksEnabled
+      ? dbService.getRaw().tasks.filter((t: any) => t.userId === userId && !t.deletedAt)
+      : [];
+    let timeBlocks =
+      syncTimeBlocksEnabled && dbService.getTimeBlocks
+        ? dbService.getTimeBlocks(userId).filter((b: any) => !b.deletedAt)
+        : [];
+    let studyDeadlines: Array<{ sourceId: string; title: string; dateYmd: string; description: string }> = [];
+
+    if (syncStudyEnabled) {
+      const rawDb = dbService.getRaw() as any;
+      const localExams = (rawDb.studyExams || []).filter((e: any) => e.userId === userId && !e.deletedAt);
+      const localRevs = (rawDb.studyRevisions || []).filter(
+        (r: any) => r.userId === userId && !r.deletedAt && r.status !== 'completed'
+      );
+      for (const exam of localExams) {
+        const ymd = String(exam.examDate || exam.date || '').slice(0, 10);
+        if (parseDateString(ymd)) {
+          studyDeadlines.push({
+            sourceId: `exam_${exam.id}`,
+            title: `[Exam] ${exam.title || exam.subjectCode || 'Study Exam'}`,
+            dateYmd: ymd,
+            description: `FocusFlow Study Exam\nSubject: ${exam.subjectCode || 'General'}\nID: ${exam.id}`,
+          });
+        }
+      }
+      for (const rev of localRevs as any[]) {
+        const ymd = String(rev.nextReviewDate || rev.dueDate || rev.scheduledDate || '').slice(0, 10);
+        if (parseDateString(ymd)) {
+          studyDeadlines.push({
+            sourceId: `rev_${rev.id}`,
+            title: `[Revision] ${rev.topicTitle || rev.title || 'Spaced Repetition Due'}`,
+            dateYmd: ymd,
+            description: `FocusFlow Spaced Repetition Deadline\nID: ${rev.id}`,
+          });
+        }
+      }
+    }
+
+    // On Vercel / Cloud Firestore, load authoritative tasks, time blocks, and study deadlines from Firestore
     if (hasServiceAccountCredentials() || this.customFirestore) {
       try {
-        const [tasksSnap, blocksSnap] = await Promise.all([
-          this.firestore.collection('users').doc(userId).collection('tasks').get(),
-          this.firestore.collection('users').doc(userId).collection('time_blocks').get(),
+        const [tasksSnap, blocksSnap, examsSnap, revsSnap] = await Promise.all([
+          syncTasksEnabled
+            ? this.firestore.collection('users').doc(userId).collection('tasks').get()
+            : Promise.resolve(null),
+          syncTimeBlocksEnabled
+            ? this.firestore.collection('users').doc(userId).collection('time_blocks').get()
+            : Promise.resolve(null),
+          syncStudyEnabled
+            ? this.firestore.collection('users').doc(userId).collection('study_exams').get()
+            : Promise.resolve(null),
+          syncStudyEnabled
+            ? this.firestore.collection('users').doc(userId).collection('study_revisions').get()
+            : Promise.resolve(null),
         ]);
-        tasks = tasksSnap.docs.map((d: any) => d.data()).filter((t: any) => !t.deletedAt);
-        timeBlocks = blocksSnap.docs.map((d: any) => d.data()).filter((b: any) => !b.deletedAt);
+        if (tasksSnap) {
+          tasks = tasksSnap.docs.map((d: any) => d.data()).filter((t: any) => !t.deletedAt);
+        }
+        if (blocksSnap) {
+          timeBlocks = blocksSnap.docs.map((d: any) => d.data()).filter((b: any) => !b.deletedAt);
+        }
+        if (syncStudyEnabled && (examsSnap || revsSnap)) {
+          const nextDeadlines: Array<{ sourceId: string; title: string; dateYmd: string; description: string }> = [];
+          for (const d of examsSnap?.docs || []) {
+            const exam = d.data();
+            if (exam?.deletedAt) continue;
+            const ymd = String(exam.examDate || exam.date || '').slice(0, 10);
+            if (parseDateString(ymd)) {
+              nextDeadlines.push({
+                sourceId: `exam_${exam.id || d.id}`,
+                title: `[Exam] ${exam.title || exam.subjectCode || 'Study Exam'}`,
+                dateYmd: ymd,
+                description: `FocusFlow Study Exam\nSubject: ${exam.subjectCode || 'General'}\nID: ${exam.id || d.id}`,
+              });
+            }
+          }
+          for (const d of revsSnap?.docs || []) {
+            const rev = d.data();
+            if (rev?.deletedAt || rev?.status === 'completed') continue;
+            const ymd = String(rev.dueDate || rev.scheduledDate || '').slice(0, 10);
+            if (parseDateString(ymd)) {
+              nextDeadlines.push({
+                sourceId: `rev_${rev.id || d.id}`,
+                title: `[Revision] ${rev.topicTitle || rev.title || 'Spaced Repetition Due'}`,
+                dateYmd: ymd,
+                description: `FocusFlow Spaced Repetition Deadline\nID: ${rev.id || d.id}`,
+              });
+            }
+          }
+          studyDeadlines = nextDeadlines;
+        }
       } catch (err) {
         console.warn(`[GoogleCalendar] Falling back to local tasks for user ${userId}:`, err);
       }
@@ -1024,9 +1114,59 @@ export class GoogleCalendarService {
       }
     }
 
-    // 3. Remove mapped events for deleted tasks or time blocks
+    // 2.5 Sync Study Deadlines (Exams & Spaced Repetition Due Dates) when enabled
+    for (const item of studyDeadlines) {
+      const endDateYmd = addDays(item.dateYmd, 1);
+      const checksum = crypto
+        .createHash('sha256')
+        .update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`)
+        .digest('hex');
+      const existingLink = linkMap.get(item.sourceId);
+      if (!existingLink) {
+        try {
+          const created = await this.createEvent(userId, {
+            summary: item.title,
+            description: item.description,
+            start: { date: item.dateYmd },
+            end: { date: endDateYmd },
+            calendarId,
+          });
+          await linksRef.doc(item.sourceId).set({
+            sourceId: item.sourceId,
+            sourceType: 'study_plan',
+            googleEventId: created.id,
+            calendarId,
+            lastSyncedAt: new Date().toISOString(),
+            checksum,
+            managePolicy: 'focusflow_managed',
+          });
+          synced++;
+        } catch (err) {
+          console.warn(`[GoogleCalendarSync] Failed to create study deadline event ${item.sourceId}:`, err);
+        }
+      } else if (existingLink.checksum !== checksum) {
+        try {
+          await this.updateEvent(userId, existingLink.googleEventId, {
+            summary: item.title,
+            description: item.description,
+            start: { date: item.dateYmd },
+            end: { date: endDateYmd },
+            calendarId,
+          });
+          await linksRef.doc(existingLink.sourceId).update({
+            checksum,
+            lastSyncedAt: new Date().toISOString(),
+          });
+          updated++;
+        } catch (err) {
+          console.warn(`[GoogleCalendarSync] Failed to update study deadline event ${item.sourceId}:`, err);
+        }
+      }
+    }
+
+    // 3. Remove mapped events for deleted tasks, time blocks, or study deadlines (only for enabled sync types)
     for (const [sourceId, link] of linkMap.entries()) {
-      if (link.sourceType === 'task') {
+      if (link.sourceType === 'task' && syncTasksEnabled) {
         const stillActive = tasks.some((t: any) => t.id === sourceId);
         if (!stillActive) {
           try {
@@ -1036,9 +1176,19 @@ export class GoogleCalendarService {
             // Already deleted or gone
           }
         }
-      } else if (link.sourceType === 'timeblock') {
+      } else if (link.sourceType === 'timeblock' && syncTimeBlocksEnabled) {
         const rawBlockId = sourceId.startsWith('tb_') ? sourceId.slice(3) : sourceId;
         const stillActive = timeBlocks.some((b: any) => b.id === rawBlockId);
+        if (!stillActive) {
+          try {
+            await this.deleteEvent(userId, link.googleEventId, link.calendarId);
+            removed++;
+          } catch {
+            // Already deleted or gone
+          }
+        }
+      } else if (link.sourceType === 'study_plan' && syncStudyEnabled) {
+        const stillActive = studyDeadlines.some((s) => s.sourceId === sourceId);
         if (!stillActive) {
           try {
             await this.deleteEvent(userId, link.googleEventId, link.calendarId);

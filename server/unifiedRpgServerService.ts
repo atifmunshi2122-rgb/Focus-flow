@@ -34,7 +34,7 @@ import {
   readAndHydrateGamificationStateDoc,
 } from './gamificationFirestoreStore.js';
 import { STREAK_REWARDS } from '../src/features/gamification/reward-config.js';
-import { DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
+import { addDays, DEFAULT_TIMEZONE, formatDateInTimezone } from '../src/lib/dateTime.js';
 import {
   applyPolicyCXpAward,
   applyUnifiedActivityOnce,
@@ -387,13 +387,21 @@ function getVerifiedTopics(db: DatabaseSchema, userId: string) {
 
 function getVerifiedFocusSessions(db: DatabaseSchema, userId: string) {
   return (db.focusSessions || []).filter((s) => {
-    const sf = s as typeof s & { deletedAt?: unknown; completed?: boolean; source?: string };
+    const sf = s as typeof s & {
+      deletedAt?: unknown;
+      completed?: boolean;
+      source?: string;
+      serverVerified?: boolean;
+    };
     return (
       sf.userId === userId &&
       !sf.deletedAt &&
       sf.mode === 'work' &&
       (sf.status === 'completed' || sf.completed === true) &&
-      sf.source !== 'manual_log'
+      sf.source !== 'manual_log' &&
+      sf.source !== 'import' &&
+      sf.source !== 'unverified_direct' &&
+      sf.serverVerified !== false
     );
   });
 }
@@ -1332,6 +1340,7 @@ async function verifyUnifiedEventAgainstDatabase(
           deletedAt?: unknown;
           completed?: boolean;
           source?: string;
+          serverVerified?: boolean;
           actualDurationSeconds?: number;
           endedAt?: string;
           startedAt?: string;
@@ -1343,7 +1352,10 @@ async function verifyUnifiedEventAgainstDatabase(
       sf.deletedAt ||
       sf.mode !== 'work' ||
       !(sf.status === 'completed' || sf.completed === true) ||
-      sf.source === 'manual_log'
+      sf.source === 'manual_log' ||
+      sf.source === 'import' ||
+      sf.source === 'unverified_direct' ||
+      sf.serverVerified === false
     ) {
       return { ok: false, reason: 'unverified_source_record' };
     }
@@ -1911,13 +1923,22 @@ export async function syncLegacyAwardIntoUnifiedState(
   if (mappedType === 'VERIFIED_FOCUS_SESSION_COMPLETED') {
     const dbSession = (db.focusSessions || []).find(
       (s) => s.id === params.sourceId && s.userId === userId
-    ) as ((typeof db.focusSessions)[number] & { deletedAt?: unknown; source?: string | null }) | undefined;
+    ) as
+      | ((typeof db.focusSessions)[number] & {
+          deletedAt?: unknown;
+          source?: string | null;
+          serverVerified?: boolean;
+        })
+      | undefined;
     if (
       !dbSession ||
       dbSession.deletedAt ||
       !dbSession.completed ||
       dbSession.mode !== 'work' ||
-      dbSession.source === 'manual_log'
+      dbSession.source === 'manual_log' ||
+      dbSession.source === 'import' ||
+      dbSession.source === 'unverified_direct' ||
+      dbSession.serverVerified === false
     ) {
       return;
     }
@@ -3443,28 +3464,105 @@ export async function recordServerDynamicHabitDailyPool(
   db: DatabaseSchema,
   userId: string,
   localDate: string,
-  completedHabitCount: number,
+  _clientCompletedHabitCount?: number,
   progressionEpoch?: number
 ) {
-  const H = Math.max(0, Math.floor(Number.isFinite(completedHabitCount) ? completedHabitCount : 0));
-  const dailyXp = Math.min(5 * H, 100);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid' as const,
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+  const dbWithHabits = db as DatabaseSchema & {
+    habits?: Array<{ userId?: string; deletedAt?: string | null; completedDates?: string[] }>;
+  };
+  let userHabits = (dbWithHabits.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
+  if (userHabits.length === 0 && hasServiceAccountCredentials()) {
+    try {
+      const snap = await getAdminFirestore()
+        .collection('users')
+        .doc(userId)
+        .collection('habits')
+        .get();
+      userHabits = snap.docs
+        .map((d) => d.data() as { userId?: string; deletedAt?: string | null; completedDates?: string[] })
+        .filter((h) => !h.deletedAt);
+    } catch {
+      // ignore fallback errors
+    }
+  }
+  const verifiedHabitCount = userHabits.filter(
+    (h) => Array.isArray(h.completedDates) && h.completedDates.includes(localDate)
+  ).length;
+  if (verifiedHabitCount <= 0) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid' as const,
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+  const dailyXp = Math.min(5 * verifiedHabitCount, 100);
   return recordServerXpLedgerEvent(db, userId, {
     eventId: `habit_daily_pool:${localDate}`,
     source: 'habit_daily_pool',
     baseXp: dailyXp,
     progressionEpoch,
-    metadata: { localDate, completedHabits: H },
+    metadata: { localDate, completedHabits: verifiedHabitCount },
   });
+}
+
+async function hydrateUserFocusSessionsIfNeeded(db: DatabaseSchema, userId: string): Promise<void> {
+  const hasLocal = (db.focusSessions || []).some((s) => s.userId === userId);
+  if (hasLocal || !hasServiceAccountCredentials()) return;
+  try {
+    const snap = await getAdminFirestore()
+      .collection('users')
+      .doc(userId)
+      .collection('focus_sessions')
+      .get();
+    for (const d of snap.docs) {
+      const data = d.data() as DatabaseSchema['focusSessions'][number];
+      if (data && data.id && !(db.focusSessions || []).some((s) => s.id === data.id && s.userId === userId)) {
+        db.focusSessions.push({ ...data, userId });
+      }
+    }
+  } catch {
+    // ignore fallback errors
+  }
 }
 
 export async function recordServerPomodoroDailyBonus(
   db: DatabaseSchema,
   userId: string,
   localDate: string,
-  qualifyingSessionsCount: number,
+  _clientQualifyingSessionsCount?: number,
   progressionEpoch?: number
 ) {
-  if (qualifyingSessionsCount < 4) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid' as const,
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+  await hydrateUserFocusSessionsIfNeeded(db, userId);
+  const tz = getUserTimezone(db, userId);
+  const verifiedSessionsCount = getVerifiedFocusSessions(db, userId).filter((s) => {
+    const sf = s as typeof s & { startedAt?: string; endedAt?: string };
+    const ts = sf.startedAt || sf.endedAt;
+    if (!ts) return false;
+    const d = formatDateInTimezone(ts, tz);
+    return d === localDate && extractVerifiedFocusMinutes(sf) >= MIN_VERIFIED_FOCUS_MINUTES;
+  }).length;
+
+  if (verifiedSessionsCount < 4) {
     const current = await loadUnifiedServerState(db, userId);
     return {
       status: 'invalid' as const,
@@ -3478,7 +3576,7 @@ export async function recordServerPomodoroDailyBonus(
     source: 'pomodoro_daily_bonus',
     baseXp: 25,
     progressionEpoch,
-    metadata: { localDate, qualifyingSessionsCount },
+    metadata: { localDate, qualifyingSessionsCount: verifiedSessionsCount },
   });
 }
 
@@ -3489,13 +3587,45 @@ export async function recordServerWeeklyDungeonXp(
   difficulty: 'NORMAL' | 'HARD' | 'ELITE',
   progressionEpoch?: number
 ) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid' as const,
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
+  await hydrateUserFocusSessionsIfNeeded(db, userId);
+  const tz = getUserTimezone(db, userId);
+  const weekEnd = addDays(weekStart, 6);
+  const verifiedFocusMinutes = getVerifiedFocusSessions(db, userId)
+    .filter((s) => {
+      const sf = s as typeof s & { startedAt?: string; endedAt?: string };
+      const ts = sf.startedAt || sf.endedAt;
+      if (!ts) return false;
+      const d = formatDateInTimezone(ts, tz);
+      return d >= weekStart && d <= weekEnd;
+    })
+    .reduce((sum, s) => sum + extractVerifiedFocusMinutes(s as { durationMinutes?: number; actualDurationSeconds?: number }), 0);
+
+  const requiredFocusByDiff = { NORMAL: 60, HARD: 120, ELITE: 180 } as const;
+  if (verifiedFocusMinutes < requiredFocusByDiff[difficulty]) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: 'invalid' as const,
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel,
+    };
+  }
   const xpByDiff = { NORMAL: 25, HARD: 50, ELITE: 75 } as const;
   return recordServerXpLedgerEvent(db, userId, {
     eventId: `weekly_dungeon:${weekStart}`,
     source: 'weekly_dungeon',
     baseXp: xpByDiff[difficulty],
     progressionEpoch,
-    metadata: { weekStart, difficulty },
+    metadata: { weekStart, difficulty, verifiedFocusMinutes },
   });
 }
 
@@ -3667,7 +3797,27 @@ export async function recordServerWorkoutXp(
   }
   const workoutId = typeof input.workoutId === 'string' ? input.workoutId.trim() : '';
   const localDate = typeof input.localDate === 'string' ? input.localDate.trim() : '';
-  if (!workoutId || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(workoutId) || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+
+  if (input.mode === 'preset' && !input.allRequiredExercisesCompleted) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  if (input.mode === 'custom') {
+    const units = Array.isArray(input.customUnits) ? input.customUnits : [];
+    const validUnits = units.filter(
+      (u) => u && typeof u.units === 'number' && Number.isFinite(u.units) && u.units > 0 && u.units <= 500
+    );
+    if (validUnits.length === 0 || validUnits.length > 10) {
+      const cur = await loadUnifiedServerState(db, userId);
+      return { status: 'invalid', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+    }
+  }
+  const activeMinsCheck = input.eligibleActiveMinutes ?? 15;
+  if (typeof activeMinsCheck !== 'number' || !Number.isFinite(activeMinsCheck) || activeMinsCheck < 5 || activeMinsCheck > 240) {
     const cur = await loadUnifiedServerState(db, userId);
     return { status: 'invalid', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
   }
@@ -3676,6 +3826,10 @@ export async function recordServerWorkoutXp(
     input.mode === 'preset'
       ? computePresetWorkoutXp(input.presetCategory || 'home', Boolean(input.allRequiredExercisesCompleted))
       : computeCustomWorkoutXp(Array.isArray(input.customUnits) ? input.customUnits : []);
+  if (baseXp <= 0) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: 'invalid', xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
   const eventId = `workout:${workoutId}`;
 
   return runUnifiedStateMutation<{
@@ -3702,6 +3856,18 @@ export async function recordServerWorkoutXp(
           next: current,
           changed: false,
           result: { status: 'duplicate' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+        };
+      }
+      const workoutsTodayCount = (ledger.recentEntries || []).filter(
+        (e) =>
+          (e.source === 'workout_preset' || e.source === 'workout_custom') &&
+          e.metadata?.localDate === localDate
+      ).length;
+      if (workoutsTodayCount >= 3) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'invalid' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
         };
       }
       let boost = current.doubleXpBoost || { status: 'IDLE' as const, remainingActiveMinutes: 0 };
@@ -3814,6 +3980,30 @@ export async function recordServerDailyHealthQuestXp(
           changed: false,
           result: { status: 'duplicate' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
         };
+      }
+      const questsTodayCount = (ledger.recentEntries || []).filter(
+        (e) => e.source === 'health_quest' && e.metadata?.localDate === localDate
+      ).length;
+      if (questsTodayCount >= 4) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: 'invalid' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+        };
+      }
+      if (questKey === 'workout') {
+        const hasWorkoutToday = (ledger.recentEntries || []).some(
+          (e) =>
+            (e.source === 'workout_preset' || e.source === 'workout_custom') &&
+            e.metadata?.localDate === localDate
+        );
+        if (!hasWorkoutToday) {
+          return {
+            next: current,
+            changed: false,
+            result: { status: 'invalid' as const, xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel },
+          };
+        }
       }
       const healthMap = { ...(current.healthXpByDate || {}) };
       const usedToday = healthMap[localDate] || 0;

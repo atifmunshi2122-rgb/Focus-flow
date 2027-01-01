@@ -1,5 +1,5 @@
 import type { FocusSession } from '../../types/index.ts';
-import { addDays, getEndOfWeek, getStartOfWeek } from '../dateTime.ts';
+import { addDays, DEFAULT_TIMEZONE, formatDateInTimezone, getEndOfWeek, getStartOfWeek } from '../dateTime.ts';
 import type { FitnessStore } from '../fitnessEngine.ts';
 import type { HomeWorkoutStore } from '../homeWorkoutEngine.ts';
 import type { RecoveryStore } from './recoveryEngine.ts';
@@ -69,7 +69,9 @@ export function resolveWeeklyDungeonDifficulty(params: {
   homeWorkoutStore: HomeWorkoutStore;
   focusSessions: FocusSession[];
   currentWeekStart: string;
+  timezone?: string;
 }): WeeklyDungeonDifficulty {
+  const tz = params.timezone || DEFAULT_TIMEZONE;
   const prevWeekStart = addDays(params.currentWeekStart, -7);
   const prevWeekEnd = addDays(params.currentWeekStart, -1);
 
@@ -80,8 +82,20 @@ export function resolveWeeklyDungeonDifficulty(params: {
   const prevFocusMinutes = Math.round(
     params.focusSessions
       .filter((s) => {
-        if (!s.completed || s.mode !== 'work') return false;
-        const d = s.startedAt.slice(0, 10);
+        const sf = s as FocusSession & { deletedAt?: unknown };
+        if (
+          !sf.completed ||
+          sf.mode !== 'work' ||
+          sf.deletedAt ||
+          sf.source === 'manual_log' ||
+          sf.source === 'import' ||
+          sf.source === 'unverified_direct' ||
+          sf.serverVerified === false ||
+          !sf.startedAt
+        ) {
+          return false;
+        }
+        const d = formatDateInTimezone(sf.startedAt, tz);
         return d >= prevWeekStart && d <= prevWeekEnd;
       })
       .reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
@@ -117,6 +131,7 @@ export function evaluateWeeklyDungeon(params: {
       homeWorkoutStore: params.homeWorkoutStore,
       focusSessions: params.focusSessions,
       currentWeekStart: weekStart,
+      timezone: params.timezone,
     });
 
   const targets =
@@ -133,8 +148,20 @@ export function evaluateWeeklyDungeon(params: {
   const focusMinutesThisWeek = Math.round(
     params.focusSessions
       .filter((s) => {
-        if (!s.completed || s.mode !== 'work') return false;
-        const d = s.startedAt.slice(0, 10);
+        const sf = s as FocusSession & { deletedAt?: unknown };
+        if (
+          !sf.completed ||
+          sf.mode !== 'work' ||
+          sf.deletedAt ||
+          sf.source === 'manual_log' ||
+          sf.source === 'import' ||
+          sf.source === 'unverified_direct' ||
+          sf.serverVerified === false ||
+          !sf.startedAt
+        ) {
+          return false;
+        }
+        const d = formatDateInTimezone(sf.startedAt, params.timezone);
         return d >= weekStart && d <= weekEnd;
       })
       .reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
@@ -262,4 +289,32 @@ export function evaluateWeeklyDungeon(params: {
     overallProgressPct,
     statusBannerCopy,
   };
+}
+
+/**
+ * Reconciles past-week dungeon records so unfinished gates from prior weeks
+ * transition to EXPIRED instead of remaining ACTIVE indefinitely in history.
+ */
+export function reconcilePastWeeklyDungeons(
+  weeklyDungeonsByWeek: Record<string, WeeklyDungeonRecord> | undefined | null,
+  currentWeekStart: string
+): { reconciled: Record<string, WeeklyDungeonRecord>; changed: boolean } {
+  const source = weeklyDungeonsByWeek || {};
+  let changed = false;
+  const reconciled: Record<string, WeeklyDungeonRecord> = {};
+
+  for (const [weekKey, rec] of Object.entries(source)) {
+    if (!rec) continue;
+    const isPastRecord = rec.weekStart < currentWeekStart;
+    const isUnfinished =
+      rec.status === 'ACTIVE' || rec.status === 'AVAILABLE' || rec.status === 'LOCKED';
+    if (isPastRecord && isUnfinished) {
+      reconciled[weekKey] = { ...rec, status: 'EXPIRED' };
+      changed = true;
+    } else {
+      reconciled[weekKey] = rec;
+    }
+  }
+
+  return { reconciled, changed };
 }

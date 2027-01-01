@@ -1383,9 +1383,22 @@ export class StudentBudgetService {
         throw new StudentBudgetApiError(409, 'COMMITMENT_ALREADY_PAID', 'This fixed commitment has already been paid.');
       }
       const monthKey = input.paidDate.slice(0, 7);
-      const [existingPeriod, existingPeriods] = await Promise.all([
+      const nextMonthKey =
+        commitment.kind === 'recurring' ? addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1) : '';
+      const dayPart =
+        commitment.kind === 'recurring' ? Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1)) : 1;
+      const nextDueDate =
+        commitment.kind === 'recurring' ? `${nextMonthKey}-${String(dayPart).padStart(2, '0')}` : '';
+      const nextCommitmentId =
+        commitment.kind === 'recurring' ? `cmt_rec_${commitment.id}_${nextMonthKey}` : '';
+
+      // Firestore transactions require all reads before any write.
+      const [existingPeriod, existingPeriods, existingNext] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
         tx.listPeriods(ownerUid, studentId),
+        commitment.kind === 'recurring'
+          ? tx.getFixedCommitment(ownerUid, studentId, nextCommitmentId)
+          : Promise.resolve(null),
       ]);
       if (existingPeriod && existingPeriod.status === 'closed') {
         throw new StudentBudgetApiError(422, 'PERIOD_CLOSED', `Period ${monthKey} is closed.`);
@@ -1430,28 +1443,21 @@ export class StudentBudgetService {
       };
       await tx.saveFixedCommitment(paidCommitment);
 
-      if (commitment.kind === 'recurring') {
-        const nextMonthKey = addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1);
-        const dayPart = Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1));
-        const nextDueDate = `${nextMonthKey}-${String(dayPart).padStart(2, '0')}`;
-        const nextCommitmentId = `cmt_rec_${commitment.id}_${nextMonthKey}`;
-        const existingNext = await tx.getFixedCommitment(ownerUid, studentId, nextCommitmentId);
-        if (!existingNext) {
-          await tx.saveFixedCommitment({
-            id: nextCommitmentId,
-            studentId,
-            ownerUid,
-            title: commitment.title,
-            categoryName: commitment.categoryName,
-            amountMinor: commitment.amountMinor,
-            currencyCode: commitment.currencyCode,
-            kind: 'recurring',
-            dueDate: nextDueDate,
-            status: 'unpaid',
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
+      if (commitment.kind === 'recurring' && !existingNext) {
+        await tx.saveFixedCommitment({
+          id: nextCommitmentId,
+          studentId,
+          ownerUid,
+          title: commitment.title,
+          categoryName: commitment.categoryName,
+          amountMinor: commitment.amountMinor,
+          currencyCode: commitment.currencyCode,
+          kind: 'recurring',
+          dueDate: nextDueDate,
+          status: 'unpaid',
+          createdAt: now,
+          updatedAt: now,
+        });
       }
 
       await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);

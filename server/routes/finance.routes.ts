@@ -2204,10 +2204,16 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/savings-movemen
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body);
-    rejectUnknownFields(body, new Set(['periodId', 'goalId', 'type', 'amountMinorUnits', 'date', 'note', 'idempotencyKey']));
+    rejectUnknownFields(
+      body,
+      new Set(['periodId', 'goalId', 'type', 'amountMinorUnits', 'date', 'note', 'idempotencyKey', 'creditToMonthlyAllowance'])
+    );
     const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
     if (body.type !== 'deposit' && body.type !== 'withdrawal') {
       throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'type must be deposit or withdrawal.');
+    }
+    if (body.creditToMonthlyAllowance !== undefined && typeof body.creditToMonthlyAllowance !== 'boolean') {
+      throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'creditToMonthlyAllowance must be a boolean.');
     }
     const { result, statusCode } = await studentBudgetService.recordSavingsMovement(
       userId,
