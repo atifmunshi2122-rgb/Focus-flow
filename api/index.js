@@ -29239,7 +29239,8 @@ var StudentBudgetService = class {
     const totalOneTime = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + (r.oneTimeExpensesMinor ?? 0), 0);
     const totalRegular = expenses.filter((e) => !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
     const savingsBal = computeSavingsBalance(savingsMovements);
-    const availableBeforeDeductionMinor = totalReceived - totalOneTime - totalRegular - savingsBal;
+    const externalSavingsWithdrawals = savingsMovements.filter((m) => !m.reversedAt && m.type === "withdrawal" && !m.periodId).reduce((s, m) => s + m.amountMinorUnits, 0);
+    const availableBeforeDeductionMinor = totalReceived - totalOneTime - totalRegular - savingsBal - externalSavingsWithdrawals;
     const resultingBalanceMinor = availableBeforeDeductionMinor - proposedDeductionMinor;
     if (resultingBalanceMinor < reserveMinor && !useEmergencyReserve) {
       const shortfallMinor = reserveMinor - resultingBalanceMinor;
