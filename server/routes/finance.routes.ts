@@ -2231,7 +2231,7 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/savings-movemen
     const body = assertPlainObject(req.body);
     rejectUnknownFields(
       body,
-      new Set(['periodId', 'goalId', 'type', 'amountMinorUnits', 'date', 'note', 'idempotencyKey', 'creditToMonthlyAllowance'])
+      new Set(['periodId', 'goalId', 'type', 'amountMinorUnits', 'date', 'note', 'idempotencyKey', 'creditToMonthlyAllowance', 'useEmergencyReserve'])
     );
     const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
     if (body.type !== 'deposit' && body.type !== 'withdrawal') {
@@ -2252,6 +2252,7 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/savings-movemen
         amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, 'amountMinorUnits'),
         date: requireCalendarDate(body.date, 'date'),
         note: requireNonEmptyStr(body.note, 'note', 250),
+        ...(typeof body.useEmergencyReserve === 'boolean' ? { useEmergencyReserve: body.useEmergencyReserve } : {}),
       }
     );
     res.status(statusCode).json(result);

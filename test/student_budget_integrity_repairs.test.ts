@@ -395,3 +395,98 @@ test('SB Repair (5): Threshold boundaries (80%, 100%, >100%), overall forecast b
   assert.equal(forecast.confidence, 'medium');
   assert.equal(forecast.averageDailySpendingMinor, 4000); // 2000 variable + 2000 fixed amortized
 });
+
+test('SB Repair (6): Single active plan invariant on updatePlan, concurrent reserve race protection, savings reserve guard, and receipt/one-time no-double-count', async () => {
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const uid = 'u_sb_rep_6';
+  const stu = (await svc.createProfile(uid, 'rep_stu_6', {
+    displayName: 'Deep Audit Student',
+    currencyCode: 'INR',
+    timezone: 'Asia/Kolkata',
+  })).result;
+
+  // 1. Multiple active plan prevention across createFundingPlan & updatePlan
+  const p1 = (await svc.createPlan(uid, stu.id, 'pln_1', {
+    cadence: 'monthly',
+    coverageMonths: 3,
+    plannedMonthlyAmountMinor: 100_000,
+    currencyCode: 'INR',
+    effectiveFromMonth: '2027-01',
+    allocationMode: 'equal',
+  })).result;
+  const p2 = (await svc.createPlan(uid, stu.id, 'pln_2', {
+    cadence: 'quarterly',
+    coverageMonths: 3,
+    plannedMonthlyAmountMinor: 150_000,
+    currencyCode: 'INR',
+    effectiveFromMonth: '2027-01',
+    allocationMode: 'equal',
+  })).result;
+  assert.equal(p2.status, 'active');
+
+  // Re-activating p1 must atomically archive p2 (never 2 active plans)
+  await svc.updatePlan(uid, stu.id, p1.id, { status: 'active' });
+  const allPlans = await svc.listPlans(uid, stu.id);
+  const activePlans = allPlans.filter((p) => p.status === 'active');
+  assert.equal(activePlans.length, 1);
+  assert.equal(activePlans[0].id, p1.id);
+
+  // 2. Receipt + one-time expense accounting (₹10k receipt w/ ₹5k one-time -> ₹5k spendable, no double count)
+  const rcpt = (await svc.recordReceipt(uid, stu.id, 'rcpt_6', {
+    receivedAmountMinor: 1_000_000, // ₹10,000
+    oneTimeExpensesMinor: 500_000, // ₹5,000 one-time
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 1,
+    allocationMode: 'equal',
+    sourceLabel: 'Parents',
+  })).result;
+  const sumAfterRcpt = await svc.getProfileSummary(uid, stu.id);
+  assert.equal(sumAfterRcpt.totalReceivedMinor, 1_000_000);
+  assert.equal(sumAfterRcpt.totalOneTimeExpensesMinor, 500_000);
+  assert.equal(sumAfterRcpt.totalRemainingMoneyMinor, 500_000); // ₹5,000 available
+
+  // 3. Concurrent reserve protection: ₹5,000 available, ₹3,000 reserve; Op A = ₹1,500, Op B = ₹1,000 -> only ONE can pass
+  await svc.setEmergencyReserve(uid, stu.id, 300_000); // ₹3,000 reserve
+  const [resA, resB] = await Promise.allSettled([
+    svc.recordExpense(uid, stu.id, '2027-01', 'conc_a', {
+      amountMinorUnits: 150_000,
+      currencyCode: 'INR',
+      categoryName: 'Food',
+      description: 'Op A',
+      date: '2027-01-05',
+    }),
+    svc.recordExpense(uid, stu.id, '2027-01', 'conc_b', {
+      amountMinorUnits: 100_000,
+      currencyCode: 'INR',
+      categoryName: 'Books',
+      description: 'Op B',
+      date: '2027-01-05',
+    }),
+  ]);
+  const fulfilledCount = [resA, resB].filter((r) => r.status === 'fulfilled').length;
+  const rejectedCount = [resA, resB].filter((r) => r.status === 'rejected').length;
+  assert.equal(fulfilledCount, 1);
+  assert.equal(rejectedCount, 1);
+
+  // 4. Recurring expense confirmation reserve protection
+  const recRule = (await svc.createRecurringRule(uid, stu.id, 'rec_rule_blk', {
+    title: 'Hostel Wi-Fi',
+    categoryName: 'Utilities',
+    amountMinor: 200_000,
+    currencyCode: 'INR',
+    frequency: 'monthly',
+    startDate: '2027-01-06',
+  })).result;
+  await assert.rejects(
+    () => svc.confirmRecurringExpense(uid, stu.id, recRule.id, 'rec_conf_blk', { dueDate: '2027-01-06' }),
+    (e: any) => e.code === 'EMERGENCY_RESERVE_CONFIRMATION_REQUIRED'
+  );
+
+  // 5. Receipt reversal restores period & totals cleanly
+  await svc.reverseReceipt(uid, stu.id, rcpt.id, 'Entered in error');
+  const sumAfterRev = await svc.getProfileSummary(uid, stu.id);
+  assert.equal(sumAfterRev.totalReceivedMinor, 0);
+  assert.equal(sumAfterRev.totalOneTimeExpensesMinor, 0);
+});

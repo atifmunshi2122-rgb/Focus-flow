@@ -28823,6 +28823,7 @@ function extractIdempotencyKey(headerVal, bodyVal) {
 
 // server/repositories/studentBudgetRepository.ts
 var memoryBuckets = /* @__PURE__ */ new Map();
+var memoryTxQueues = /* @__PURE__ */ new Map();
 function getMemoryBucket(ownerUid) {
   let b = memoryBuckets.get(ownerUid);
   if (!b) {
@@ -28984,28 +28985,34 @@ var StudentBudgetRepository = class {
   async runTransaction(ownerUid, fn) {
     const db = this.getFirestoreOrThrowIfProd();
     if (!db) {
-      const bucket = getMemoryBucket(ownerUid);
-      const snapshot = {
-        profiles: new Map(Array.from(bucket.profiles.entries()).map(([k, v]) => [k, clone(v)])),
-        plans: new Map(Array.from(bucket.plans.entries()).map(([k, v]) => [k, clone(v)])),
-        receipts: new Map(Array.from(bucket.receipts.entries()).map(([k, v]) => [k, clone(v)])),
-        periods: new Map(Array.from(bucket.periods.entries()).map(([k, v]) => [k, clone(v)])),
-        expenses: new Map(Array.from(bucket.expenses.entries()).map(([k, v]) => [k, clone(v)])),
-        transfers: new Map(Array.from(bucket.transfers.entries()).map(([k, v]) => [k, clone(v)])),
-        savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
-        recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
-        savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
-        fixedCommitments: new Map(Array.from(bucket.fixedCommitments.entries()).map(([k, v]) => [k, clone(v)])),
-        allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
-        audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
-        idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)]))
-      };
-      try {
-        return await fn(createMemoryTxContext(bucket));
-      } catch (err) {
-        memoryBuckets.set(ownerUid, snapshot);
-        throw err;
-      }
+      const prev = memoryTxQueues.get(ownerUid) ?? Promise.resolve();
+      const next = prev.catch(() => {
+      }).then(async () => {
+        const bucket = getMemoryBucket(ownerUid);
+        const snapshot = {
+          profiles: new Map(Array.from(bucket.profiles.entries()).map(([k, v]) => [k, clone(v)])),
+          plans: new Map(Array.from(bucket.plans.entries()).map(([k, v]) => [k, clone(v)])),
+          receipts: new Map(Array.from(bucket.receipts.entries()).map(([k, v]) => [k, clone(v)])),
+          periods: new Map(Array.from(bucket.periods.entries()).map(([k, v]) => [k, clone(v)])),
+          expenses: new Map(Array.from(bucket.expenses.entries()).map(([k, v]) => [k, clone(v)])),
+          transfers: new Map(Array.from(bucket.transfers.entries()).map(([k, v]) => [k, clone(v)])),
+          savings: new Map(Array.from(bucket.savings.entries()).map(([k, v]) => [k, clone(v)])),
+          recurringRules: new Map(Array.from(bucket.recurringRules.entries()).map(([k, v]) => [k, clone(v)])),
+          savingsGoals: new Map(Array.from(bucket.savingsGoals.entries()).map(([k, v]) => [k, clone(v)])),
+          fixedCommitments: new Map(Array.from(bucket.fixedCommitments.entries()).map(([k, v]) => [k, clone(v)])),
+          allowanceLink: bucket.allowanceLink ? clone(bucket.allowanceLink) : null,
+          audits: new Map(Array.from(bucket.audits.entries()).map(([k, v]) => [k, clone(v)])),
+          idempotency: new Map(Array.from(bucket.idempotency.entries()).map(([k, v]) => [k, clone(v)]))
+        };
+        try {
+          return await fn(createMemoryTxContext(bucket));
+        } catch (err) {
+          memoryBuckets.set(ownerUid, snapshot);
+          throw err;
+        }
+      });
+      memoryTxQueues.set(ownerUid, next);
+      return await next;
     }
     return await db.runTransaction(async (tx) => {
       const userRef = db.collection("users").doc(ownerUid);
@@ -29427,6 +29434,15 @@ var StudentBudgetService = class {
       if (!existing) {
         throw new StudentBudgetApiError(404, "NOT_FOUND", "Funding plan not found.");
       }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      if (input.status === "active") {
+        const allPlans = await tx.listPlans(ownerUid, studentId);
+        for (const p of allPlans) {
+          if (p.id !== planId && p.status === "active") {
+            await tx.savePlan({ ...p, status: "archived", updatedAt: now, version: p.version + 1 });
+          }
+        }
+      }
       const updated = {
         ...existing,
         ...input.plannedMonthlyAmountMinor !== void 0 ? { plannedMonthlyAmountMinor: input.plannedMonthlyAmountMinor } : {},
@@ -29434,7 +29450,7 @@ var StudentBudgetService = class {
         ...input.allocationMode !== void 0 ? { allocationMode: input.allocationMode } : {},
         ...input.status !== void 0 ? { status: input.status } : {},
         version: existing.version + 1,
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        updatedAt: now
       };
       await tx.savePlan(updated);
       await this.appendAudit(tx, ownerUid, studentId, "plan_updated", planId, "Updated funding plan");
@@ -32735,7 +32751,7 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-movemen
     const body = assertPlainObject(req.body);
     rejectUnknownFields(
       body,
-      /* @__PURE__ */ new Set(["periodId", "goalId", "type", "amountMinorUnits", "date", "note", "idempotencyKey", "creditToMonthlyAllowance"])
+      /* @__PURE__ */ new Set(["periodId", "goalId", "type", "amountMinorUnits", "date", "note", "idempotencyKey", "creditToMonthlyAllowance", "useEmergencyReserve"])
     );
     const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
     if (body.type !== "deposit" && body.type !== "withdrawal") {
@@ -32755,7 +32771,8 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-movemen
         creditToMonthlyAllowance: Boolean(body.creditToMonthlyAllowance),
         amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits"),
         date: requireCalendarDate(body.date, "date"),
-        note: requireNonEmptyStr(body.note, "note", 250)
+        note: requireNonEmptyStr(body.note, "note", 250),
+        ...typeof body.useEmergencyReserve === "boolean" ? { useEmergencyReserve: body.useEmergencyReserve } : {}
       }
     );
     res.status(statusCode).json(result);
