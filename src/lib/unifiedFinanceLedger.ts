@@ -52,6 +52,8 @@ export interface UnifiedFinanceLedgerResult {
     studentBudgetExpensesIncluded: number;
     studentBudgetReceiptsIncluded: number;
     deduplicatedMaCount: number;
+    deduplicatedReceiptCount: number;
+    potentialDuplicateReceiptsCount: number;
     excludedMultiCurrencyProfiles: string[];
   };
 }
@@ -83,9 +85,19 @@ export function buildUnifiedFinanceLedger(
     });
   }
 
+  const financeIncomeById = new Map<string, IncomeTransaction>();
+  const financeIncomeSourceIds = new Set<string>();
+  const deletedFinanceIncomeIds = new Set<string>();
   const unifiedIncomes: IncomeTransaction[] = [];
   for (const inc of input.financeIncomes) {
-    if (inc.deletedAt) continue;
+    if (inc.deletedAt) {
+      deletedFinanceIncomeIds.add(inc.id);
+      continue;
+    }
+    financeIncomeById.set(inc.id, inc);
+    if (inc.sourceModule === 'student_budget' && inc.sourceRecordId) {
+      financeIncomeSourceIds.add(inc.sourceRecordId);
+    }
     unifiedIncomes.push({
       ...inc,
       sourceModule: inc.sourceModule || 'finance_os',
@@ -98,6 +110,8 @@ export function buildUnifiedFinanceLedger(
   let studentBudgetExpensesIncluded = 0;
   let studentBudgetReceiptsIncluded = 0;
   let deduplicatedMaCount = 0;
+  let deduplicatedReceiptCount = 0;
+  let potentialDuplicateReceiptsCount = 0;
   const excludedMultiCurrencyProfiles: string[] = [];
 
   const seenStudentExpenseIds = new Set<string>();
@@ -154,6 +168,35 @@ export function buildUnifiedFinanceLedger(
     for (const rcpt of slice.receipts) {
       if (rcpt.reversedAt) continue;
       if (seenStudentReceiptIds.has(rcpt.id)) continue;
+
+      const extIncId = (rcpt as { externalSourceId?: string }).externalSourceId?.startsWith('fo_inc:')
+        ? (rcpt as { externalSourceId?: string }).externalSourceId!.slice('fo_inc:'.length)
+        : null;
+      if (
+        financeIncomeById.has(`sb_rcpt_${rcpt.id}`) ||
+        financeIncomeSourceIds.has(rcpt.id) ||
+        (extIncId && (financeIncomeById.has(extIncId) || deletedFinanceIncomeIds.has(extIncId)))
+      ) {
+        deduplicatedReceiptCount += 1;
+        seenStudentReceiptIds.add(rcpt.id);
+        continue;
+      }
+
+      // Informational check: flag if a manual Finance OS income matches exact date + amount + source label
+      const rcptLabel = (rcpt.sourceLabel || '').trim().toLowerCase();
+      if (
+        rcptLabel &&
+        unifiedIncomes.some(
+          (inc) =>
+            inc.sourceModule === 'finance_os' &&
+            inc.date === rcpt.receivedDate &&
+            inc.amountPaise === rcpt.receivedAmountMinor &&
+            inc.source.trim().toLowerCase() === rcptLabel
+        )
+      ) {
+        potentialDuplicateReceiptsCount += 1;
+      }
+
       seenStudentReceiptIds.add(rcpt.id);
       studentBudgetReceiptsIncluded += 1;
 
@@ -264,6 +307,8 @@ export function buildUnifiedFinanceLedger(
       studentBudgetExpensesIncluded,
       studentBudgetReceiptsIncluded,
       deduplicatedMaCount,
+      deduplicatedReceiptCount,
+      potentialDuplicateReceiptsCount,
       excludedMultiCurrencyProfiles,
     },
   };

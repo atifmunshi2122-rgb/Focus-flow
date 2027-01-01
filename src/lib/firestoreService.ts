@@ -22,9 +22,10 @@ import {
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 import {
-  computePeriodFinancialBreakdown,
-  getOrdinarySpendingPaise,
-} from './loanClassificationEngine.ts';
+  buildUnifiedFinanceLedger,
+  computeUnifiedFinanceSummary,
+  type StudentBudgetReportSlice,
+} from './unifiedFinanceLedger.ts';
 import {
   DEFAULT_TIMEZONE,
   addDays,
@@ -1952,113 +1953,54 @@ export const firestoreService = {
     if (!cachedCats) clientDataCache.setCategories(cats);
 
     const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
-    const todayStr = getTodayDateString(tz);
-    const [currentY, currentM] = todayStr.split('-').map(Number);
-
-    let startDateStr = '';
-    let endDateStr = '';
-
-    if (filter === 'today') {
-      startDateStr = todayStr;
-      endDateStr = todayStr;
-    } else if (filter === 'this_week') {
-      startDateStr = getStartOfWeek(todayStr, tz);
-      endDateStr = getEndOfWeek(todayStr, tz);
-    } else if (filter === 'last_month') {
-      let lmYear = currentY;
-      let lmMonth = currentM - 1;
-      if (lmMonth === 0) {
-        lmMonth = 12;
-        lmYear -= 1;
+    const studentReports: StudentBudgetReportSlice[] = [];
+    if (auth.currentUser?.uid === userId) {
+      try {
+        const { studentBudgetApi } = await import('./studentBudgetApi.ts');
+        const profilesRes = await studentBudgetApi.listProfiles().catch(() => ({ profiles: [] }));
+        const profileIds = Array.isArray(profilesRes?.profiles)
+          ? profilesRes.profiles.map((p) => p.student.id)
+          : [];
+        if (profileIds.length > 0) {
+          const reports = await Promise.all(
+            profileIds.map((id) => studentBudgetApi.getReport(id).catch(() => null))
+          );
+          for (const rep of reports) {
+            if (!rep) continue;
+            studentReports.push({
+              student: rep.summary.student,
+              receipts: rep.receipts,
+              expenses: rep.expenses,
+              commitments: rep.commitments,
+              recurringRules: rep.recurringRules,
+              savingsMovements: rep.savingsMovements,
+            });
+          }
+        }
+      } catch {
+        // non-fatal: preserve Finance OS summary if Student Budget API is unavailable
       }
-      const lastDay = new Date(lmYear, lmMonth, 0).getDate();
-      startDateStr = `${lmYear}-${String(lmMonth).padStart(2, '0')}-01`;
-      endDateStr = `${lmYear}-${String(lmMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-    } else if (filter === 'custom' && customStart && customEnd) {
-      startDateStr = customStart;
-      endDateStr = customEnd;
-    } else {
-      const lastDay = new Date(currentY, currentM, 0).getDate();
-      startDateStr = `${currentY}-${String(currentM).padStart(2, '0')}-01`;
-      endDateStr = `${currentY}-${String(currentM).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
     }
 
-    const incomes = allIncomes.filter((i) => i.date >= startDateStr && i.date <= endDateStr);
-    const totalIncomePaise = incomes.reduce((acc, i) => acc + i.amountPaise, 0);
+    const ledger = buildUnifiedFinanceLedger({
+      financeExpenses: allExpenses,
+      financeIncomes: allIncomes,
+      financeBills: allBills,
+      studentReports,
+      targetCurrency: userSettings?.currency || 'INR',
+    });
 
-    const expenses = allExpenses.filter((e) => e.date >= startDateStr && e.date <= endDateStr);
-    const breakdown = computePeriodFinancialBreakdown(expenses, incomes);
-    const totalExpensePaise = breakdown.ordinarySpendingPaise;
-    const fixedExpensesPaise = breakdown.fixedOrdinarySpendingPaise;
-    const variableExpensesPaise = breakdown.variableOrdinarySpendingPaise;
-    const remainingBalancePaise = breakdown.netCashBalancePaise;
-
-    const bills = allBills.filter((b) => b.dueDate >= startDateStr && b.dueDate <= endDateStr);
-    const paidBills = bills.filter((b) => b.status === 'PAID');
-    const unpaidBills = bills.filter((b) => b.status === 'UNPAID' || b.status === 'OVERDUE');
-
-    const categoryMap: Record<
-      string,
-      { categoryId: string; name: string; color: string; amountPaise: number }
-    > = {};
-    for (const exp of expenses) {
-      const ordinaryPaise = getOrdinarySpendingPaise(exp);
-      if (ordinaryPaise <= 0) continue;
-      const cat = cats.find((c) => c.id === exp.categoryId);
-      const key = exp.categoryId || 'other';
-      if (!categoryMap[key]) {
-        categoryMap[key] = {
-          categoryId: key,
-          name: cat?.name || (exp.type === 'fixed' ? 'Fixed Expense' : 'Variable Expense'),
-          color: cat?.color || '#94a3b8',
-          amountPaise: 0,
-        };
-      }
-      categoryMap[key].amountPaise += ordinaryPaise;
-    }
-
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const monthlyTrend: FinanceSummaryData['monthlyTrend'] = [];
-    for (let m = 5; m >= 0; m--) {
-      let y = currentY;
-      let mo = currentM - m;
-      while (mo <= 0) {
-        mo += 12;
-        y -= 1;
-      }
-      const key = `${y}-${String(mo).padStart(2, '0')}`;
-      const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
-      monthlyTrend.push({
-        month: label,
-        incomePaise: allIncomes
-          .filter((i) => i.date.startsWith(key))
-          .reduce((acc, i) => acc + i.amountPaise, 0),
-        expensePaise: allExpenses
-          .filter((e) => e.date.startsWith(key))
-          .reduce((acc, e) => acc + getOrdinarySpendingPaise(e), 0),
-      });
-    }
-
-    return {
+    return computeUnifiedFinanceSummary({
+      expenses: ledger.expenses,
+      incomes: ledger.incomes,
+      bills: ledger.bills,
+      categories: cats,
       filter,
-      startDate: startDateStr,
-      endDate: endDateStr,
-      totalIncomePaise,
-      totalExpensePaise,
-      fixedExpensesPaise,
-      variableExpensesPaise,
-      remainingBalancePaise,
-      cashInPaise: breakdown.totalCashInPaise,
-      cashOutPaise: breakdown.totalCashOutPaise,
-      ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
-      loanSummary: breakdown.loanSummary,
-      totalPaidAmountPaise: paidBills.reduce((acc, b) => acc + b.amountPaise, 0),
-      totalUnpaidAmountPaise: unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0),
-      paidBillsCount: paidBills.length,
-      unpaidBillsCount: unpaidBills.length,
-      categoryBreakdown: Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise),
-      monthlyTrend,
-    };
+      customStart,
+      customEnd,
+      timezone: tz,
+      integrationMeta: ledger.integrationMeta,
+    });
   },
 
   // Savings Goals (stored under users/{uid}/settings/savings_goals, covered by firestore.rules)
