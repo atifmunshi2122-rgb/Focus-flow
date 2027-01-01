@@ -2429,7 +2429,7 @@ financeRouter.post('/finance/student-budgets/allowance-sync/expense', asyncHandl
     const body = assertPlainObject(req.body);
     rejectUnknownFields(
       body,
-      new Set(['externalExpenseId', 'action', 'date', 'amountMinorUnits', 'currencyCode', 'categoryName', 'description', 'notes', 'idempotencyKey'])
+      new Set(['externalExpenseId', 'action', 'date', 'amountMinorUnits', 'currencyCode', 'categoryName', 'description', 'expectedUpdatedAt', 'notes', 'idempotencyKey'])
     );
     if (body.action !== 'upsert' && body.action !== 'delete') {
       throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'action must be upsert or delete.');
@@ -2443,6 +2443,7 @@ financeRouter.post('/finance/student-budgets/allowance-sync/expense', asyncHandl
       currencyCode: requireCurrency(body.currencyCode),
       categoryName: requireNonEmptyStr(body.categoryName, 'categoryName', 80),
       description: requireNonEmptyStr(body.description, 'description', 200),
+      ...(body.expectedUpdatedAt ? { expectedUpdatedAt: optionalStr(body.expectedUpdatedAt, 'expectedUpdatedAt', 64) ?? null } : {}),
       notes: optionalStr(body.notes, 'notes', 500),
     });
     res.status(statusCode).json(result);

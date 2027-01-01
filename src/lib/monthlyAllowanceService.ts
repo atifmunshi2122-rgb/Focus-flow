@@ -227,6 +227,7 @@ export const monthlyAllowanceService = {
     amountPaise: number;
     date?: string;
     note?: string;
+    creditToMonthlyAllowance?: boolean;
     idempotencyKey?: string;
     expenses: ExpenseTransaction[];
   }): Promise<{
@@ -237,7 +238,17 @@ export const monthlyAllowanceService = {
     transaction?: SavingsTransaction;
     ledger: MonthlyAllowanceLedger;
   }> {
-    const { userId, isFirebaseSignedIn, type, amountPaise, date, note, idempotencyKey, expenses } = params;
+    const {
+      userId,
+      isFirebaseSignedIn,
+      type,
+      amountPaise,
+      date,
+      note,
+      creditToMonthlyAllowance,
+      idempotencyKey,
+      expenses,
+    } = params;
 
     if (isFirebaseSignedIn) {
       const ref = doc(db, `users/${userId}/settings/monthly_allowance`);
@@ -252,6 +263,7 @@ export const monthlyAllowanceService = {
             amountPaise,
             date,
             note,
+            creditToMonthlyAllowance,
             idempotencyKey,
           });
           if (!recorded.ok) return recorded;
@@ -264,7 +276,14 @@ export const monthlyAllowanceService = {
       } catch (err) {
         console.warn('[MonthlyAllowance] Firestore savings transaction failed, saved locally:', err);
         const base = loadLocalAllowanceLedger(userId);
-        const recorded = recordSavingsVaultTransaction(base, { type, amountPaise, date, note, idempotencyKey });
+        const recorded = recordSavingsVaultTransaction(base, {
+          type,
+          amountPaise,
+          date,
+          note,
+          creditToMonthlyAllowance,
+          idempotencyKey,
+        });
         if (!recorded.ok) return recorded;
         const reconciled = reconcileMonthlyRenewal({ ledger: recorded.ledger, expenses });
         saveLocalAllowanceLedger(userId, reconciled.ledger);
@@ -273,7 +292,14 @@ export const monthlyAllowanceService = {
     }
 
     const base = loadLocalAllowanceLedger(userId);
-    const recorded = recordSavingsVaultTransaction(base, { type, amountPaise, date, note, idempotencyKey });
+    const recorded = recordSavingsVaultTransaction(base, {
+      type,
+      amountPaise,
+      date,
+      note,
+      creditToMonthlyAllowance,
+      idempotencyKey,
+    });
     if (!recorded.ok) return recorded;
     const reconciled = reconcileMonthlyRenewal({ ledger: recorded.ledger, expenses });
     saveLocalAllowanceLedger(userId, reconciled.ledger);

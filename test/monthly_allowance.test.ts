@@ -246,11 +246,12 @@ test('TEST 7–10: Single daily allocation, month rollover preserves Savings Vau
   assert.equal(janDash.spendableMonthlyPaise, 0);
   assert.equal(janDash.savingsVaultBalancePaise, 20000);
 
-  // TEST 10: Withdraw ₹100 from Savings Vault -> Savings = ₹100, Jan spendable = ₹100, equation reconciles
+  // TEST 10: Withdraw ₹100 from Savings Vault with explicit YES -> Savings = ₹100, Jan spendable = ₹100, equation reconciles
   const wd = recordSavingsVaultTransaction(ledger, {
     type: 'withdrawal',
     amountPaise: 10000,
     date: '2027-01-01',
+    creditToMonthlyAllowance: true,
     idempotencyKey: 'wd_1',
     now: jan1,
   });
@@ -261,6 +262,85 @@ test('TEST 7–10: Single daily allocation, month rollover preserves Savings Vau
   assert.equal(janDashAfterWd.savingsVaultBalancePaise, 10000);
   assert.equal(janDashAfterWd.spendableMonthlyPaise, 10000);
   assert.equal(janDashAfterWd.reconciliationDiffPaise, 0);
+
+  // Idempotent retry on the same withdrawal -> rejected as duplicate, Monthly Allowance credited only once
+  const wdDup = recordSavingsVaultTransaction(ledger, {
+    type: 'withdrawal',
+    amountPaise: 10000,
+    date: '2027-01-01',
+    creditToMonthlyAllowance: true,
+    idempotencyKey: 'wd_1',
+    now: jan1,
+  });
+  assert.equal(wdDup.ok, false);
+  assert.equal(wdDup.duplicate, true);
+});
+
+test('Permission-Based Vault Withdrawal: NO (and default omitted) deducts Vault without crediting Monthly Allowance; insufficient balance rejected', () => {
+  const jan1 = new Date('2027-01-01T06:00:00.000Z');
+  let ledger = createEmptyLedger('usr_perm', jan1);
+
+  // Deposit ₹1,000 to Monthly Allowance and ₹500 to Savings Vault
+  const depMa = appendDepositToLedger(ledger, { amountPaise: 100_000, date: '2027-01-01', idempotencyKey: 'dep_ma', now: jan1 });
+  assert.equal(depMa.ok, true);
+  ledger = depMa.ledger;
+
+  const depVault = recordSavingsVaultTransaction(ledger, {
+    type: 'manual_deposit',
+    amountPaise: 50_000,
+    date: '2027-01-01',
+    idempotencyKey: 'dep_v',
+    now: jan1,
+  });
+  assert.equal(depVault.ok, true);
+  ledger = depVault.ledger;
+
+  // Withdraw ₹100 choosing NO (creditToMonthlyAllowance: false) -> Vault ₹400, Monthly Allowance stays ₹1,000
+  const wdNo = recordSavingsVaultTransaction(ledger, {
+    type: 'withdrawal',
+    amountPaise: 10_000,
+    date: '2027-01-01',
+    creditToMonthlyAllowance: false,
+    idempotencyKey: 'wd_no_1',
+    now: jan1,
+  });
+  assert.equal(wdNo.ok, true);
+  assert.equal(wdNo.transaction?.creditToMonthlyAllowance, false);
+  ledger = wdNo.ledger;
+
+  const dashAfterNo = buildSmartAllowanceDashboard({ ledger, expenses: [], now: jan1 });
+  assert.equal(dashAfterNo.savingsVaultBalancePaise, 40_000);
+  assert.equal(dashAfterNo.spendableMonthlyPaise, 100_000);
+  assert.equal(dashAfterNo.reconciliationDiffPaise, 0);
+
+  // Omitting creditToMonthlyAllowance MUST also default to false (never auto-credit)
+  const wdDefault = recordSavingsVaultTransaction(ledger, {
+    type: 'withdrawal',
+    amountPaise: 10_000,
+    date: '2027-01-01',
+    idempotencyKey: 'wd_def_1',
+    now: jan1,
+  });
+  assert.equal(wdDefault.ok, true);
+  assert.equal(wdDefault.transaction?.creditToMonthlyAllowance, false);
+  ledger = wdDefault.ledger;
+
+  const dashAfterDef = buildSmartAllowanceDashboard({ ledger, expenses: [], now: jan1 });
+  assert.equal(dashAfterDef.savingsVaultBalancePaise, 30_000);
+  assert.equal(dashAfterDef.spendableMonthlyPaise, 100_000);
+  assert.equal(dashAfterDef.reconciliationDiffPaise, 0);
+
+  // Insufficient Vault balance (₹500 > ₹300) -> rejected safely
+  const wdOver = recordSavingsVaultTransaction(ledger, {
+    type: 'withdrawal',
+    amountPaise: 50_000,
+    date: '2027-01-01',
+    creditToMonthlyAllowance: true,
+    idempotencyKey: 'wd_over',
+    now: jan1,
+  });
+  assert.equal(wdOver.ok, false);
+  assert.equal(wdOver.ledger.savingsVault?.balancePaise, 30_000);
 });
 
 test('Audit regressions: rejects invalid calendar date 2026-02-31 and blocks empty-note 15s duplicate deposit', () => {

@@ -6,7 +6,10 @@ import {
   clearMemoryStudentBudgetStore,
 } from '../server/repositories/studentBudgetRepository.ts';
 import { createEmptyLedger } from '../src/lib/monthlyAllowanceEngine.ts';
-import { buildSyncedAllowanceOverlay } from '../src/lib/studentBudgetAllowanceAdapter.ts';
+import {
+  buildSyncedAllowanceOverlay,
+  runIntegrationConsistencyCheck,
+} from '../src/lib/studentBudgetAllowanceAdapter.ts';
 import { StudentBudgetApiError } from '../server/validators/studentBudgetValidators.ts';
 
 test('Student Budget <-> Monthly Allowance Integration: auto sync, no duplicates, edit/delete, carry-forward, isolation & disconnect', async () => {
@@ -168,5 +171,146 @@ test('Student Budget <-> Monthly Allowance Integration: auto sync, no duplicates
   await assert.rejects(
     () => svc.connectAllowanceLink(otherOwner, stuA.id),
     (err: unknown) => err instanceof StudentBudgetApiError && err.status === 404
+  );
+});
+
+test('Integration Hardening: conflict detection, currency isolation, closed period guard, reconnect preservation & consistency check', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const owner = 'owner_hard_1';
+
+  const stu = (
+    await svc.createProfile(owner, 'k_h_stu', {
+      displayName: 'Hardened Student',
+      currencyCode: 'INR',
+      timezone: 'Asia/Kolkata',
+    })
+  ).result;
+
+  await svc.recordReceipt(owner, stu.id, 'k_h_rcpt', {
+    receivedAmountMinor: 1_000_000,
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 1,
+    allocationMode: 'equal',
+  });
+
+  const link = await svc.connectAllowanceLink(owner, stu.id);
+
+  // Currency mismatch is rejected safely without mutating balances
+  const curMismatch = await svc.syncAllowanceExpense(owner, 'k_h_usd', {
+    externalExpenseId: 'ma_usd_1',
+    action: 'upsert',
+    date: '2027-01-05',
+    amountMinorUnits: 10_000,
+    currencyCode: 'USD',
+    categoryName: 'Food',
+    description: 'USD meal',
+  });
+  assert.equal(curMismatch.result.synced, false);
+  assert.equal(curMismatch.result.reason, 'CURRENCY_MISMATCH');
+
+  // Sync valid INR expense
+  await svc.syncAllowanceExpense(owner, 'k_h_inr_1', {
+    externalExpenseId: 'ma_inr_1',
+    action: 'upsert',
+    date: '2027-01-05',
+    amountMinorUnits: 200_000,
+    currencyCode: 'INR',
+    categoryName: 'Food',
+    description: 'Groceries',
+  });
+
+  // Stale expectedUpdatedAt triggers 409 SYNC_CONFLICT instead of silently overwriting
+  await assert.rejects(
+    () =>
+      svc.syncAllowanceExpense(owner, 'k_h_conflict', {
+        externalExpenseId: 'ma_inr_1',
+        action: 'upsert',
+        date: '2027-01-05',
+        amountMinorUnits: 250_000,
+        currencyCode: 'INR',
+        categoryName: 'Food',
+        description: 'Groceries stale edit',
+        expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      }),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'SYNC_CONFLICT'
+  );
+
+  // Disconnect & Reconnect preserves historical transactions
+  await svc.disconnectAllowanceLink(owner);
+  const reconnected = await svc.connectAllowanceLink(owner, stu.id);
+  assert.equal(reconnected.connected, true);
+  const repAfterReconnect = await svc.getStudentReport(owner, stu.id);
+  assert.equal(repAfterReconnect.expenses.length, 1);
+  assert.equal(repAfterReconnect.summary.reconciliationDiffMinor, 0);
+
+  // Consistency check: healthy when matched, flags missing MA expenses
+  const healthyCheck = runIntegrationConsistencyCheck({
+    link,
+    summary: repAfterReconnect.summary,
+    studentExpenses: repAfterReconnect.expenses,
+    maExpenses: [
+      {
+        id: 'ma_inr_1',
+        userId: owner,
+        billId: null,
+        type: 'variable',
+        categoryId: 'cat_food',
+        categoryName: 'Food',
+        amountPaise: 200_000,
+        date: '2027-01-05',
+        description: 'Groceries',
+        paymentMethod: 'upi_bank',
+        notes: '',
+        createdAt: '2027-01-05T00:00:00Z',
+      },
+    ],
+  });
+  assert.equal(healthyCheck.healthy, true);
+  assert.equal(healthyCheck.syncedCount, 1);
+  assert.equal(healthyCheck.duplicateCount, 0);
+
+  const missingCheck = runIntegrationConsistencyCheck({
+    link,
+    summary: repAfterReconnect.summary,
+    studentExpenses: repAfterReconnect.expenses,
+    maExpenses: [
+      {
+        id: 'ma_missing_1',
+        userId: owner,
+        billId: null,
+        type: 'variable',
+        categoryId: 'cat_food',
+        categoryName: 'Food',
+        amountPaise: 50_000,
+        date: '2027-01-06',
+        description: 'Missing meal',
+        paymentMethod: 'upi_bank',
+        notes: '',
+        createdAt: '2027-01-06T00:00:00Z',
+      },
+    ],
+    pendingQueueCount: 1,
+  });
+  assert.equal(missingCheck.healthy, false);
+  assert.equal(missingCheck.missingInStudentBudgetCount, 1);
+  assert.equal(missingCheck.pendingQueueCount, 1);
+
+  // Closed period blocks synced edits
+  await svc.closePeriod(owner, stu.id, '2027-01', false);
+  await assert.rejects(
+    () =>
+      svc.syncAllowanceExpense(owner, 'k_h_closed', {
+        externalExpenseId: 'ma_inr_2',
+        action: 'upsert',
+        date: '2027-01-20',
+        amountMinorUnits: 10_000,
+        currencyCode: 'INR',
+        categoryName: 'Food',
+        description: 'Late meal',
+      }),
+    (err: unknown) => err instanceof StudentBudgetApiError && err.code === 'PERIOD_CLOSED'
   );
 });

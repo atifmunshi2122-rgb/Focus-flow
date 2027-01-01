@@ -55,8 +55,15 @@ export interface SavingsTransaction {
   date: string; // 'YYYY-MM-DD'
   monthKey: string; // 'YYYY-MM'
   note: string;
+  creditToMonthlyAllowance?: boolean;
   idempotencyKey: string;
   createdAt: string;
+}
+
+export function isWithdrawalCreditedToAllowance(
+  tx: Pick<SavingsTransaction, 'type' | 'creditToMonthlyAllowance'>
+): boolean {
+  return tx.type === 'withdrawal' && tx.creditToMonthlyAllowance !== false;
 }
 
 export interface SavingsVaultState {
@@ -470,7 +477,7 @@ export function computeMonthSummary(params: {
     .filter((t) => t.type === 'manual_deposit')
     .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
   const totalWithdrawalsPaise = savingsTxs
-    .filter((t) => t.type === 'withdrawal')
+    .filter((t) => isWithdrawalCreditedToAllowance(t))
     .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
 
   const totalReceivedPaise = monthDeposits.reduce((sum, d) => sum + Math.max(0, Math.round(d.amountPaise)), 0);
@@ -637,7 +644,7 @@ export function reconcileDailyAllocationsAndSavings(params: {
       .filter((d) => d.monthKey === currentMonthKey)
       .reduce((sum, d) => sum + Math.max(0, Math.round(d.amountPaise)), 0);
     const monthWithdrawals = vault.transactions
-      .filter((t) => t.monthKey === currentMonthKey && t.type === 'withdrawal')
+      .filter((t) => t.monthKey === currentMonthKey && isWithdrawalCreditedToAllowance(t))
       .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
     const monthExpenses = activeExpenses
       .filter((e) => extractMonthKeyInKolkata(e.date) === currentMonthKey)
@@ -919,7 +926,7 @@ export function updateBudgetConfigInLedger(
       .filter((d) => d.monthKey === currentMonthKey)
       .reduce((sum, d) => sum + Math.max(0, Math.round(d.amountPaise)), 0);
     const monthWithdrawals = vault.transactions
-      .filter((t) => t.monthKey === currentMonthKey && t.type === 'withdrawal')
+      .filter((t) => t.monthKey === currentMonthKey && isWithdrawalCreditedToAllowance(t))
       .reduce((sum, t) => sum + Math.max(0, Math.round(t.amountPaise)), 0);
     const monthExpenses = activeExpenses
       .filter((e) => extractMonthKeyInKolkata(e.date) === currentMonthKey)
@@ -1016,7 +1023,7 @@ export function allocateDailyBudgetExplicitly(params: {
 
 /**
  * Records a manual Savings Vault deposit or explicit withdrawal (idempotent).
- * Withdrawals move money from Savings Vault back into the active month's spendable allowance.
+ * Withdrawals NEVER automatically credit Monthly Allowance unless `creditToMonthlyAllowance === true`.
  */
 export function recordSavingsVaultTransaction(
   ledger: MonthlyAllowanceLedger,
@@ -1025,6 +1032,7 @@ export function recordSavingsVaultTransaction(
     amountPaise: number;
     date?: string;
     note?: string;
+    creditToMonthlyAllowance?: boolean;
     idempotencyKey?: string;
     now?: Date;
   }
@@ -1066,6 +1074,9 @@ export function recordSavingsVaultTransaction(
     return { ok: false, duplicate: true, error: 'This savings transaction was already recorded.', transaction: exactDup, ledger };
   }
 
+  const creditToMonthlyAllowance =
+    input.type === 'withdrawal' ? input.creditToMonthlyAllowance === true : undefined;
+
   const tx: SavingsTransaction = {
     id: `sav_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
     type: input.type,
@@ -1074,7 +1085,12 @@ export function recordSavingsVaultTransaction(
     monthKey,
     note:
       (input.note || '').trim().slice(0, 200) ||
-      (input.type === 'manual_deposit' ? 'Manual savings deposit' : 'Withdrawn to spendable allowance'),
+      (input.type === 'manual_deposit'
+        ? 'Manual savings deposit'
+        : creditToMonthlyAllowance
+          ? 'Withdrawn to Monthly Allowance'
+          : 'Standalone vault withdrawal'),
+    ...(creditToMonthlyAllowance !== undefined ? { creditToMonthlyAllowance } : {}),
     idempotencyKey,
     createdAt: nowIso,
   };

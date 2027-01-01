@@ -1,10 +1,120 @@
 import { expect, test } from '@playwright/test';
+import { StudentBudgetService } from '../server/services/studentBudgetService.ts';
+import {
+  StudentBudgetRepository,
+  clearMemoryStudentBudgetStore,
+} from '../server/repositories/studentBudgetRepository.ts';
+import { StudentBudgetApiError } from '../server/validators/studentBudgetValidators.ts';
 
 test.describe('Student Budget Manager — Real Browser E2E', () => {
   test('full Student A (quarterly) & Student B (monthly) workflow, protection, savings, validation, and existing tabs', async ({
     page,
   }) => {
     test.setTimeout(90_000);
+    clearMemoryStudentBudgetStore();
+    const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+    const ownerUid = 'e2e_guest_owner';
+
+    await page.route('**/api/finance/student-budgets/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const path = url.pathname.replace(/^\/api\/finance\/student-budgets/, '');
+      const method = req.method();
+      const idemp = req.headers()['idempotency-key'] || `e2e_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const body = req.postData() ? (JSON.parse(req.postData()!) as Record<string, any>) : {};
+
+      const respond = (status: number, data: unknown) =>
+        route.fulfill({
+          status,
+          contentType: 'application/json',
+          body: JSON.stringify(data),
+        });
+
+      try {
+        if (method === 'GET' && path === '/profiles') {
+          return respond(200, { profiles: await svc.listProfilesWithSummaries(ownerUid) });
+        }
+        if (method === 'POST' && path === '/profiles') {
+          const r = await svc.createProfile(ownerUid, idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
+        if (method === 'GET' && path === '/allowance-link') {
+          return respond(200, { link: await svc.getAllowanceLink(ownerUid) });
+        }
+        if (method === 'POST' && path === '/allowance-link/connect') {
+          return respond(200, { link: await svc.connectAllowanceLink(ownerUid, body.studentId) });
+        }
+        if (method === 'POST' && path === '/allowance-link/disconnect') {
+          return respond(200, { link: await svc.disconnectAllowanceLink(ownerUid) });
+        }
+
+        const reportMatch = path.match(/^\/profiles\/([^/]+)\/report$/);
+        if (method === 'GET' && reportMatch) {
+          return respond(200, await svc.getStudentReport(ownerUid, decodeURIComponent(reportMatch[1])));
+        }
+        const rcptMatch = path.match(/^\/profiles\/([^/]+)\/receipts$/);
+        if (method === 'POST' && rcptMatch) {
+          const r = await svc.recordReceipt(ownerUid, decodeURIComponent(rcptMatch[1]), idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
+        const expMatch = path.match(/^\/profiles\/([^/]+)\/periods\/([^/]+)\/expenses$/);
+        if (method === 'POST' && expMatch) {
+          const r = await svc.recordExpense(
+            ownerUid,
+            decodeURIComponent(expMatch[1]),
+            decodeURIComponent(expMatch[2]),
+            idemp,
+            body as any
+          );
+          return respond(r.statusCode, r.result);
+        }
+        const patchExpMatch = path.match(/^\/profiles\/([^/]+)\/expenses\/([^/]+)$/);
+        if (method === 'PATCH' && patchExpMatch) {
+          return respond(
+            200,
+            await svc.updateExpense(
+              ownerUid,
+              decodeURIComponent(patchExpMatch[1]),
+              decodeURIComponent(patchExpMatch[2]),
+              body as any
+            )
+          );
+        }
+        const savMatch = path.match(/^\/profiles\/([^/]+)\/savings-movements$/);
+        if (method === 'POST' && savMatch) {
+          const r = await svc.recordSavingsMovement(ownerUid, decodeURIComponent(savMatch[1]), idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
+        const recMatch = path.match(/^\/profiles\/([^/]+)\/recurring$/);
+        if (method === 'POST' && recMatch) {
+          const r = await svc.createRecurringRule(ownerUid, decodeURIComponent(recMatch[1]), idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
+        const recConfMatch = path.match(/^\/profiles\/([^/]+)\/recurring\/([^/]+)\/confirm$/);
+        if (method === 'POST' && recConfMatch) {
+          const r = await svc.confirmRecurringExpense(
+            ownerUid,
+            decodeURIComponent(recConfMatch[1]),
+            decodeURIComponent(recConfMatch[2]),
+            idemp,
+            body as any
+          );
+          return respond(r.statusCode, r.result);
+        }
+        const golMatch = path.match(/^\/profiles\/([^/]+)\/savings-goals$/);
+        if (method === 'POST' && golMatch) {
+          const r = await svc.createSavingsGoal(ownerUid, decodeURIComponent(golMatch[1]), idemp, body as any);
+          return respond(r.statusCode, r.result);
+        }
+        return respond(404, { error: `Unhandled route: ${method} ${path}` });
+      } catch (err) {
+        if (err instanceof StudentBudgetApiError) {
+          return respond(err.status, { error: err.message, code: err.code });
+        }
+        return respond(400, { error: err instanceof Error ? err.message : 'Request failed' });
+      }
+    });
+
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => {
       if (!err.message.includes('WebSocket closed without opened')) {
