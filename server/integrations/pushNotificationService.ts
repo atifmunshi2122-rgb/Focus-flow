@@ -708,17 +708,38 @@ export class PushNotificationService {
   /**
    * Lightweight sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
    */
-  public async processDueSnoozedSweep(): Promise<{ processedUsers: number; dispatchedCount: number }> {
+  public async processDueSnoozedSweep(): Promise<{
+    processedUsers: number;
+    dispatchedCount: number;
+    failedCount: number;
+    skippedCount: number;
+    remainingCount: number;
+    errorsCount: number;
+  }> {
     if (!hasServiceAccountCredentials() && !this.customFirestore) {
-      return { processedUsers: 0, dispatchedCount: 0 };
+      return {
+        processedUsers: 0,
+        dispatchedCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        remainingCount: 0,
+        errorsCount: 0,
+      };
     }
     const now = new Date();
     let processedUsers = 0;
     let dispatchedCount = 0;
+    let failedCount = 0;
+    let skippedCount = 0;
+    let remainingCount = 0;
+    let errorsCount = 0;
     const PAGE_SIZE = 250;
+    const MAX_USER_PAGES = 40;
     let lastDoc: any = null;
+    let userPage = 0;
 
     while (true) {
+      userPage += 1;
       const baseCol = this.firestore.collection('users');
       const query =
         lastDoc && typeof baseCol.startAfter === 'function'
@@ -733,17 +754,37 @@ export class PushNotificationService {
         const userId = userDoc.id;
         if (!userId || userId.startsWith('gst_')) continue;
         processedUsers += 1;
-        const count = await smartNotificationService.dispatchDueSnoozedNotifications(userId, now).catch(() => 0);
-        dispatchedCount += count;
+        try {
+          const stats = await smartNotificationService.dispatchDueSnoozedNotificationsDetailed(userId, now);
+          dispatchedCount += stats.dispatched;
+          failedCount += stats.failed;
+          skippedCount += stats.skipped;
+          remainingCount += stats.remaining;
+        } catch (err) {
+          errorsCount += 1;
+          const msg = err instanceof Error ? err.message : 'unknown_error';
+          console.error(`[CronSnooze] User sweep failed (uid=${userId.slice(0, 8)}...): ${msg}`);
+        }
       }
 
       if (usersSnap.docs.length < PAGE_SIZE || typeof baseCol.startAfter !== 'function') {
         break;
       }
+      if (userPage >= MAX_USER_PAGES) {
+        remainingCount += 1;
+        break;
+      }
       lastDoc = usersSnap.docs[usersSnap.docs.length - 1];
     }
 
-    return { processedUsers, dispatchedCount };
+    return {
+      processedUsers,
+      dispatchedCount,
+      failedCount,
+      skippedCount,
+      remainingCount,
+      errorsCount,
+    };
   }
 }
 

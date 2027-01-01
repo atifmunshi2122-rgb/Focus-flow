@@ -70,14 +70,24 @@ const handleSnoozeCron = async (req: Request, res: Response) => {
 
   try {
     const result = await pushNotificationService.processDueSnoozedSweep();
-    res.status(200).json({
-      success: true,
+    const hasFailures = result.errorsCount > 0 || result.failedCount > 0;
+    if (hasFailures) {
+      console.warn('[CronSnooze] Partial sweep failure:', {
+        processedUsers: result.processedUsers,
+        dispatchedCount: result.dispatchedCount,
+        failedCount: result.failedCount,
+        errorsCount: result.errorsCount,
+        remainingCount: result.remainingCount,
+      });
+    }
+    res.status(hasFailures ? 500 : 200).json({
+      success: !hasFailures,
       timestamp: new Date().toISOString(),
       ...result,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Snooze cron dispatch failed';
-    console.error('[CronSnooze] Execution failed:', err);
+    console.error('[CronSnooze] Execution failed:', msg);
     res.status(500).json({ error: msg });
   }
 };
