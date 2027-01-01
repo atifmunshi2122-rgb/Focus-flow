@@ -281,93 +281,99 @@ test('P2 Fix: POST /finance/student-budgets/profiles/:studentId/savings-movement
   const { studentBudgetService } = await import('../server/services/studentBudgetService.ts');
 
   const uid = `u_sb_route_${Date.now()}`;
-  const prof = (
-    await studentBudgetService.createProfile(uid, `id_prof_${Date.now()}`, {
-      displayName: 'Route Test Student',
-      currencyCode: 'INR',
-      timezone: 'Asia/Kolkata',
-    })
-  ).result;
-  await studentBudgetService.recordReceipt(uid, prof.id, `id_rcpt_${Date.now()}`, {
-    receivedAmountMinor: 1000_00,
-    oneTimeExpensesMinor: 0,
-    currencyCode: 'INR',
-    coverageMonths: 1,
-    coverageStartMonth: '2027-01',
-    allocationMode: 'equal',
-    receivedDate: '2027-01-01',
-    sourceLabel: 'Parents',
-    note: 'Init',
-  });
-  await studentBudgetService.recordSavingsMovement(uid, prof.id, `id_dep_${Date.now()}`, {
-    periodId: '2027-01',
-    type: 'deposit',
-    amountMinorUnits: 500_00,
-    date: '2027-01-02',
-    note: 'Save',
-  });
-
-  const app = express();
-  app.use(express.json());
-  app.use((req: any, _res, next) => {
-    req.auth = { userId: uid };
-    next();
-  });
-  app.use('/api', financeRouter);
-  const server = createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-  const port = (server.address() as any).port;
-  const endpoint = `http://127.0.0.1:${port}/api/finance/student-budgets/profiles/${prof.id}/savings-movements`;
-
+  const prevRepo = (studentBudgetService as any).repo;
+  (studentBudgetService as any).repo = new StudentBudgetRepository({ forceMemory: true });
   try {
-    // 1. creditToMonthlyAllowance: true succeeds
-    const resTrue = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        periodId: '2027-01',
-        type: 'withdrawal',
-        creditToMonthlyAllowance: true,
-        amountMinorUnits: 100_00,
-        date: '2027-01-03',
-        note: 'Withdraw YES',
-        idempotencyKey: `w_true_${Date.now()}`,
-      }),
+    const prof = (
+      await studentBudgetService.createProfile(uid, `id_prof_${Date.now()}`, {
+        displayName: 'Route Test Student',
+        currencyCode: 'INR',
+        timezone: 'Asia/Kolkata',
+      })
+    ).result;
+    await studentBudgetService.recordReceipt(uid, prof.id, `id_rcpt_${Date.now()}`, {
+      receivedAmountMinor: 1000_00,
+      oneTimeExpensesMinor: 0,
+      currencyCode: 'INR',
+      coverageMonths: 1,
+      coverageStartMonth: '2027-01',
+      allocationMode: 'equal',
+      receivedDate: '2027-01-01',
+      sourceLabel: 'Parents',
+      note: 'Init',
     });
-    assert.equal(resTrue.status, 201);
+    await studentBudgetService.recordSavingsMovement(uid, prof.id, `id_dep_${Date.now()}`, {
+      periodId: '2027-01',
+      type: 'deposit',
+      amountMinorUnits: 500_00,
+      date: '2027-01-02',
+      note: 'Save',
+    });
 
-    // 2. creditToMonthlyAllowance: false succeeds
-    const resFalse = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        periodId: '2027-01',
-        type: 'withdrawal',
-        creditToMonthlyAllowance: false,
-        amountMinorUnits: 100_00,
-        date: '2027-01-03',
-        note: 'Withdraw NO',
-        idempotencyKey: `w_false_${Date.now()}`,
-      }),
+    const app = express();
+    app.use(express.json());
+    app.use((req: any, _res, next) => {
+      req.auth = { userId: uid };
+      next();
     });
-    assert.equal(resFalse.status, 201);
+    app.use('/api', financeRouter);
+    const server = createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as any).port;
+    const endpoint = `http://127.0.0.1:${port}/api/finance/student-budgets/profiles/${prof.id}/savings-movements`;
 
-    // 3. Non-boolean creditToMonthlyAllowance returns 400
-    const resBad = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        periodId: '2027-01',
-        type: 'withdrawal',
-        creditToMonthlyAllowance: 'yes',
-        amountMinorUnits: 100_00,
-        date: '2027-01-03',
-        note: 'Withdraw Bad',
-        idempotencyKey: `w_bad_${Date.now()}`,
-      }),
-    });
-    assert.equal(resBad.status, 400);
+    try {
+      // 1. creditToMonthlyAllowance: true succeeds
+      const resTrue = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          periodId: '2027-01',
+          type: 'withdrawal',
+          creditToMonthlyAllowance: true,
+          amountMinorUnits: 100_00,
+          date: '2027-01-03',
+          note: 'Withdraw YES',
+          idempotencyKey: `w_true_${Date.now()}`,
+        }),
+      });
+      assert.equal(resTrue.status, 201);
+
+      // 2. creditToMonthlyAllowance: false succeeds
+      const resFalse = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          periodId: '2027-01',
+          type: 'withdrawal',
+          creditToMonthlyAllowance: false,
+          amountMinorUnits: 100_00,
+          date: '2027-01-03',
+          note: 'Withdraw NO',
+          idempotencyKey: `w_false_${Date.now()}`,
+        }),
+      });
+      assert.equal(resFalse.status, 201);
+
+      // 3. Non-boolean creditToMonthlyAllowance returns 400
+      const resBad = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          periodId: '2027-01',
+          type: 'withdrawal',
+          creditToMonthlyAllowance: 'yes',
+          amountMinorUnits: 100_00,
+          date: '2027-01-03',
+          note: 'Withdraw Bad',
+          idempotencyKey: `w_bad_${Date.now()}`,
+        }),
+      });
+      assert.equal(resBad.status, 400);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    (studentBudgetService as any).repo = prevRepo;
   }
 });
