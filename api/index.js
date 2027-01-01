@@ -13565,6 +13565,346 @@ var init_loanClassificationEngine = __esm({
   }
 });
 
+// src/lib/unifiedFinanceLedger.ts
+function buildUnifiedFinanceLedger(input) {
+  const targetCurrency = input.targetCurrency || "INR";
+  const financeExpensesById = /* @__PURE__ */ new Map();
+  const deletedFinanceExpenseIds = /* @__PURE__ */ new Set();
+  const unifiedExpenses = [];
+  for (const exp of input.financeExpenses) {
+    if (exp.deletedAt) {
+      deletedFinanceExpenseIds.add(exp.id);
+      continue;
+    }
+    financeExpensesById.set(exp.id, exp);
+    unifiedExpenses.push({
+      ...exp,
+      sourceModule: exp.sourceModule || "finance_os",
+      sourceRecordId: exp.sourceRecordId || exp.id
+    });
+  }
+  const financeIncomeById = /* @__PURE__ */ new Map();
+  const financeIncomeSourceIds = /* @__PURE__ */ new Set();
+  const deletedFinanceIncomeIds = /* @__PURE__ */ new Set();
+  const unifiedIncomes = [];
+  for (const inc of input.financeIncomes) {
+    if (inc.deletedAt) {
+      deletedFinanceIncomeIds.add(inc.id);
+      continue;
+    }
+    financeIncomeById.set(inc.id, inc);
+    if (inc.sourceModule === "student_budget" && inc.sourceRecordId) {
+      financeIncomeSourceIds.add(inc.sourceRecordId);
+    }
+    unifiedIncomes.push({
+      ...inc,
+      sourceModule: inc.sourceModule || "finance_os",
+      sourceRecordId: inc.sourceRecordId || inc.id
+    });
+  }
+  const unifiedBills = (input.financeBills || []).filter((b) => !b.deletedAt);
+  let studentBudgetExpensesIncluded = 0;
+  let studentBudgetReceiptsIncluded = 0;
+  let deduplicatedMaCount = 0;
+  let deduplicatedReceiptCount = 0;
+  let potentialDuplicateReceiptsCount = 0;
+  const excludedMultiCurrencyProfiles = [];
+  const seenStudentExpenseIds = /* @__PURE__ */ new Set();
+  const seenStudentReceiptIds = /* @__PURE__ */ new Set();
+  for (const slice of input.studentReports) {
+    if (slice.student.currencyCode !== targetCurrency) {
+      excludedMultiCurrencyProfiles.push(
+        `${slice.student.displayName} (${slice.student.currencyCode})`
+      );
+      continue;
+    }
+    for (const se of slice.expenses) {
+      if (se.reversedAt) continue;
+      if (seenStudentExpenseIds.has(se.id)) continue;
+      if (se.sourceModule === "monthly_allowance" && se.externalSourceId?.startsWith("ma_exp:")) {
+        const origId = se.externalSourceId.slice("ma_exp:".length);
+        if (financeExpensesById.has(origId) || deletedFinanceExpenseIds.has(origId)) {
+          deduplicatedMaCount += 1;
+          continue;
+        }
+      }
+      seenStudentExpenseIds.add(se.id);
+      studentBudgetExpensesIncluded += 1;
+      unifiedExpenses.push({
+        id: `sb_exp_${se.id}`,
+        userId: se.ownerUid,
+        billId: null,
+        type: se.expenseKind === "fixed_commitment" || se.expenseKind === "recurring" ? "fixed" : "variable",
+        transactionKind: "expense",
+        categoryId: se.categoryId || se.categoryName || "cat_other",
+        categoryName: se.categoryName || "General",
+        amountPaise: se.amountMinorUnits,
+        date: se.date,
+        description: se.description,
+        paymentMethod: se.paymentMethod || "upi_bank",
+        notes: se.notes || `Student Budget (${slice.student.displayName})`,
+        createdAt: se.createdAt,
+        sourceModule: "student_budget",
+        sourceRecordId: se.id,
+        sourceStudentId: se.studentId,
+        sourceRevision: se.syncRevision ?? 1
+      });
+    }
+    for (const rcpt of slice.receipts) {
+      if (rcpt.reversedAt) continue;
+      if (seenStudentReceiptIds.has(rcpt.id)) continue;
+      const extIncId = rcpt.externalSourceId?.startsWith("fo_inc:") ? rcpt.externalSourceId.slice("fo_inc:".length) : null;
+      if (financeIncomeById.has(`sb_rcpt_${rcpt.id}`) || financeIncomeSourceIds.has(rcpt.id) || extIncId && (financeIncomeById.has(extIncId) || deletedFinanceIncomeIds.has(extIncId))) {
+        deduplicatedReceiptCount += 1;
+        seenStudentReceiptIds.add(rcpt.id);
+        continue;
+      }
+      const rcptLabel = (rcpt.sourceLabel || "").trim().toLowerCase();
+      if (rcptLabel && unifiedIncomes.some(
+        (inc) => inc.sourceModule === "finance_os" && inc.date === rcpt.receivedDate && inc.amountPaise === rcpt.receivedAmountMinor && inc.source.trim().toLowerCase() === rcptLabel
+      )) {
+        potentialDuplicateReceiptsCount += 1;
+      }
+      seenStudentReceiptIds.add(rcpt.id);
+      studentBudgetReceiptsIncluded += 1;
+      unifiedIncomes.push({
+        id: `sb_rcpt_${rcpt.id}`,
+        userId: rcpt.ownerUid,
+        source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
+        amountPaise: rcpt.receivedAmountMinor,
+        date: rcpt.receivedDate,
+        category: "Student Funding",
+        notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
+        createdAt: rcpt.createdAt,
+        sourceModule: "student_budget",
+        sourceRecordId: rcpt.id,
+        sourceStudentId: rcpt.studentId
+      });
+      const items = rcpt.oneTimeItems && rcpt.oneTimeItems.length > 0 ? rcpt.oneTimeItems.map((it, idx) => ({
+        key: String(idx),
+        categoryName: it.categoryName,
+        amountMinor: it.amountMinor,
+        notes: it.description
+      })) : (rcpt.oneTimeExpensesMinor ?? 0) > 0 ? [
+        {
+          key: "summary",
+          categoryName: "One-Time Fee",
+          amountMinor: rcpt.oneTimeExpensesMinor ?? 0,
+          notes: "One-time fee deducted from funding receipt"
+        }
+      ] : [];
+      for (const item of items) {
+        if (item.amountMinor <= 0) continue;
+        studentBudgetExpensesIncluded += 1;
+        unifiedExpenses.push({
+          id: `sb_onetime_${rcpt.id}_${item.key}`,
+          userId: rcpt.ownerUid,
+          billId: null,
+          type: "fixed",
+          transactionKind: "expense",
+          categoryId: item.categoryName || "One-Time Fee",
+          categoryName: item.categoryName || "One-Time Fee",
+          amountPaise: item.amountMinor,
+          date: rcpt.receivedDate,
+          description: item.notes || item.categoryName || "One-Time Student Fee",
+          paymentMethod: "upi_bank",
+          notes: `One-time deduction from ${rcpt.sourceLabel} (${slice.student.displayName})`,
+          createdAt: rcpt.createdAt,
+          sourceModule: "student_budget",
+          sourceRecordId: rcpt.id,
+          sourceStudentId: rcpt.studentId
+        });
+      }
+    }
+    for (const cmt of slice.commitments || []) {
+      if (cmt.status !== "unpaid" || cmt.paidExpenseId) continue;
+      unifiedBills.push({
+        id: `sb_cmt_${cmt.id}`,
+        userId: cmt.ownerUid,
+        recurringExpenseId: null,
+        name: `${cmt.title} (${slice.student.displayName})`,
+        categoryId: cmt.categoryName || "Fixed Commitment",
+        categoryName: cmt.categoryName || "Fixed Commitment",
+        amountPaise: cmt.amountMinor,
+        dueDate: cmt.dueDate,
+        status: "UNPAID",
+        paymentDate: null,
+        notes: "",
+        periodKey: cmt.dueDate.slice(0, 7),
+        createdAt: cmt.createdAt,
+        updatedAt: cmt.updatedAt
+      });
+    }
+    for (const rule of slice.recurringRules || []) {
+      if (rule.status !== "active") continue;
+      unifiedBills.push({
+        id: `sb_rec_${rule.id}`,
+        userId: rule.ownerUid,
+        recurringExpenseId: rule.id,
+        name: `${rule.title} (${slice.student.displayName})`,
+        categoryId: rule.categoryName || "Recurring",
+        categoryName: rule.categoryName || "Recurring",
+        amountPaise: rule.amountMinor,
+        dueDate: rule.nextDueDate,
+        status: "UNPAID",
+        paymentDate: null,
+        notes: "",
+        periodKey: rule.nextDueDate.slice(0, 7),
+        createdAt: rule.createdAt,
+        updatedAt: rule.updatedAt
+      });
+    }
+  }
+  return {
+    expenses: unifiedExpenses,
+    incomes: unifiedIncomes,
+    bills: unifiedBills,
+    integrationMeta: {
+      studentBudgetExpensesIncluded,
+      studentBudgetReceiptsIncluded,
+      deduplicatedMaCount,
+      deduplicatedReceiptCount,
+      potentialDuplicateReceiptsCount,
+      excludedMultiCurrencyProfiles
+    }
+  };
+}
+function resolveFinanceFilterDateRange(filter, timezone = DEFAULT_TIMEZONE, customStart, customEnd) {
+  const todayStr = getTodayDateString(timezone);
+  const [currentY, currentM] = todayStr.split("-").map(Number);
+  if (filter === "today") {
+    return { startDateStr: todayStr, endDateStr: todayStr, todayStr };
+  }
+  if (filter === "this_week") {
+    return {
+      startDateStr: getStartOfWeek(todayStr, timezone),
+      endDateStr: getEndOfWeek(todayStr, timezone),
+      todayStr
+    };
+  }
+  if (filter === "last_month") {
+    let lmYear = currentY;
+    let lmMonth = currentM - 1;
+    if (lmMonth === 0) {
+      lmMonth = 12;
+      lmYear -= 1;
+    }
+    const lastDay2 = new Date(lmYear, lmMonth, 0).getDate();
+    return {
+      startDateStr: `${lmYear}-${String(lmMonth).padStart(2, "0")}-01`,
+      endDateStr: `${lmYear}-${String(lmMonth).padStart(2, "0")}-${String(lastDay2).padStart(2, "0")}`,
+      todayStr
+    };
+  }
+  if (filter === "custom" && customStart && customEnd) {
+    return { startDateStr: customStart, endDateStr: customEnd, todayStr };
+  }
+  const lastDay = new Date(currentY, currentM, 0).getDate();
+  return {
+    startDateStr: `${currentY}-${String(currentM).padStart(2, "0")}-01`,
+    endDateStr: `${currentY}-${String(currentM).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+    todayStr
+  };
+}
+function computeUnifiedFinanceSummary(params) {
+  const filter = params.filter || "this_month";
+  const tz = params.timezone || DEFAULT_TIMEZONE;
+  const { startDateStr, endDateStr, todayStr } = resolveFinanceFilterDateRange(
+    filter,
+    tz,
+    params.customStart,
+    params.customEnd
+  );
+  const [currentY, currentM] = todayStr.split("-").map(Number);
+  const periodIncomes = params.incomes.filter(
+    (i) => !i.deletedAt && i.date >= startDateStr && i.date <= endDateStr
+  );
+  const periodExpenses = params.expenses.filter(
+    (e) => !e.deletedAt && e.date >= startDateStr && e.date <= endDateStr
+  );
+  const breakdown = computePeriodFinancialBreakdown(periodExpenses, periodIncomes);
+  const periodBills = params.bills.filter(
+    (b) => !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
+  );
+  const paidBills = periodBills.filter((b) => b.status === "PAID");
+  const unpaidBills = periodBills.filter((b) => b.status === "UNPAID" || b.status === "OVERDUE");
+  const categoryMap = {};
+  for (const exp of periodExpenses) {
+    const ordinaryPaise = getOrdinarySpendingPaise(exp);
+    if (ordinaryPaise <= 0) continue;
+    const cat = params.categories.find(
+      (c) => c.id === exp.categoryId || c.name === exp.categoryName
+    );
+    const key = cat?.id || exp.categoryId || exp.categoryName || "other";
+    if (!categoryMap[key]) {
+      categoryMap[key] = {
+        categoryId: key,
+        name: cat?.name || exp.categoryName || (exp.type === "fixed" ? "Fixed Expense" : "Variable Expense"),
+        color: cat?.color || "#94a3b8",
+        amountPaise: 0
+      };
+    }
+    categoryMap[key].amountPaise += ordinaryPaise;
+  }
+  const monthNames = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec"
+  ];
+  const monthlyTrend = [];
+  for (let m = 5; m >= 0; m--) {
+    let y = currentY;
+    let mo = currentM - m;
+    while (mo <= 0) {
+      mo += 12;
+      y -= 1;
+    }
+    const key = `${y}-${String(mo).padStart(2, "0")}`;
+    const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
+    monthlyTrend.push({
+      month: label,
+      incomePaise: params.incomes.filter((i) => !i.deletedAt && i.date.startsWith(key)).reduce((acc, i) => acc + i.amountPaise, 0),
+      expensePaise: params.expenses.filter((e) => !e.deletedAt && e.date.startsWith(key)).reduce((acc, e) => acc + getOrdinarySpendingPaise(e), 0)
+    });
+  }
+  return {
+    filter,
+    startDate: startDateStr,
+    endDate: endDateStr,
+    totalIncomePaise: breakdown.earnedIncomePaise,
+    totalExpensePaise: breakdown.ordinarySpendingPaise,
+    fixedExpensesPaise: breakdown.fixedOrdinarySpendingPaise,
+    variableExpensesPaise: breakdown.variableOrdinarySpendingPaise,
+    remainingBalancePaise: breakdown.netCashBalancePaise,
+    cashInPaise: breakdown.totalCashInPaise,
+    cashOutPaise: breakdown.totalCashOutPaise,
+    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
+    loanSummary: breakdown.loanSummary,
+    totalPaidAmountPaise: paidBills.reduce((acc, b) => acc + b.amountPaise, 0),
+    totalUnpaidAmountPaise: unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0),
+    paidBillsCount: paidBills.length,
+    unpaidBillsCount: unpaidBills.length,
+    categoryBreakdown: Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise),
+    monthlyTrend,
+    ...params.integrationMeta ? { integrationMeta: params.integrationMeta } : {}
+  };
+}
+var init_unifiedFinanceLedger = __esm({
+  "src/lib/unifiedFinanceLedger.ts"() {
+    init_dateTime();
+    init_loanClassificationEngine();
+  }
+});
+
 // src/lib/studentBudgetEngine.ts
 function assertSafeMinorInt(value, fieldName = "amount") {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_SAFE_MINOR_UNITS) {
@@ -28674,315 +29014,8 @@ focusRouter.delete("/habits/:id", asyncHandler(async (req, res) => {
   }
 }));
 
-// src/lib/unifiedFinanceLedger.ts
-init_dateTime();
-init_loanClassificationEngine();
-function buildUnifiedFinanceLedger(input) {
-  const targetCurrency = input.targetCurrency || "INR";
-  const financeExpensesById = /* @__PURE__ */ new Map();
-  const deletedFinanceExpenseIds = /* @__PURE__ */ new Set();
-  const unifiedExpenses = [];
-  for (const exp of input.financeExpenses) {
-    if (exp.deletedAt) {
-      deletedFinanceExpenseIds.add(exp.id);
-      continue;
-    }
-    financeExpensesById.set(exp.id, exp);
-    unifiedExpenses.push({
-      ...exp,
-      sourceModule: exp.sourceModule || "finance_os",
-      sourceRecordId: exp.sourceRecordId || exp.id
-    });
-  }
-  const unifiedIncomes = [];
-  for (const inc of input.financeIncomes) {
-    if (inc.deletedAt) continue;
-    unifiedIncomes.push({
-      ...inc,
-      sourceModule: inc.sourceModule || "finance_os",
-      sourceRecordId: inc.sourceRecordId || inc.id
-    });
-  }
-  const unifiedBills = (input.financeBills || []).filter((b) => !b.deletedAt);
-  let studentBudgetExpensesIncluded = 0;
-  let studentBudgetReceiptsIncluded = 0;
-  let deduplicatedMaCount = 0;
-  const excludedMultiCurrencyProfiles = [];
-  const seenStudentExpenseIds = /* @__PURE__ */ new Set();
-  const seenStudentReceiptIds = /* @__PURE__ */ new Set();
-  for (const slice of input.studentReports) {
-    if (slice.student.currencyCode !== targetCurrency) {
-      excludedMultiCurrencyProfiles.push(
-        `${slice.student.displayName} (${slice.student.currencyCode})`
-      );
-      continue;
-    }
-    for (const se of slice.expenses) {
-      if (se.reversedAt) continue;
-      if (seenStudentExpenseIds.has(se.id)) continue;
-      if (se.sourceModule === "monthly_allowance" && se.externalSourceId?.startsWith("ma_exp:")) {
-        const origId = se.externalSourceId.slice("ma_exp:".length);
-        if (financeExpensesById.has(origId) || deletedFinanceExpenseIds.has(origId)) {
-          deduplicatedMaCount += 1;
-          continue;
-        }
-      }
-      seenStudentExpenseIds.add(se.id);
-      studentBudgetExpensesIncluded += 1;
-      unifiedExpenses.push({
-        id: `sb_exp_${se.id}`,
-        userId: se.ownerUid,
-        billId: null,
-        type: se.expenseKind === "fixed_commitment" || se.expenseKind === "recurring" ? "fixed" : "variable",
-        transactionKind: "expense",
-        categoryId: se.categoryId || se.categoryName || "cat_other",
-        categoryName: se.categoryName || "General",
-        amountPaise: se.amountMinorUnits,
-        date: se.date,
-        description: se.description,
-        paymentMethod: se.paymentMethod || "upi_bank",
-        notes: se.notes || `Student Budget (${slice.student.displayName})`,
-        createdAt: se.createdAt,
-        sourceModule: "student_budget",
-        sourceRecordId: se.id,
-        sourceStudentId: se.studentId,
-        sourceRevision: se.syncRevision ?? 1
-      });
-    }
-    for (const rcpt of slice.receipts) {
-      if (rcpt.reversedAt) continue;
-      if (seenStudentReceiptIds.has(rcpt.id)) continue;
-      seenStudentReceiptIds.add(rcpt.id);
-      studentBudgetReceiptsIncluded += 1;
-      unifiedIncomes.push({
-        id: `sb_rcpt_${rcpt.id}`,
-        userId: rcpt.ownerUid,
-        source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
-        amountPaise: rcpt.receivedAmountMinor,
-        date: rcpt.receivedDate,
-        category: "Student Funding",
-        notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
-        createdAt: rcpt.createdAt,
-        sourceModule: "student_budget",
-        sourceRecordId: rcpt.id,
-        sourceStudentId: rcpt.studentId
-      });
-      const items = rcpt.oneTimeItems && rcpt.oneTimeItems.length > 0 ? rcpt.oneTimeItems.map((it, idx) => ({
-        key: String(idx),
-        categoryName: it.categoryName,
-        amountMinor: it.amountMinor,
-        notes: it.description
-      })) : (rcpt.oneTimeExpensesMinor ?? 0) > 0 ? [
-        {
-          key: "summary",
-          categoryName: "One-Time Fee",
-          amountMinor: rcpt.oneTimeExpensesMinor ?? 0,
-          notes: "One-time fee deducted from funding receipt"
-        }
-      ] : [];
-      for (const item of items) {
-        if (item.amountMinor <= 0) continue;
-        studentBudgetExpensesIncluded += 1;
-        unifiedExpenses.push({
-          id: `sb_onetime_${rcpt.id}_${item.key}`,
-          userId: rcpt.ownerUid,
-          billId: null,
-          type: "fixed",
-          transactionKind: "expense",
-          categoryId: item.categoryName || "One-Time Fee",
-          categoryName: item.categoryName || "One-Time Fee",
-          amountPaise: item.amountMinor,
-          date: rcpt.receivedDate,
-          description: item.notes || item.categoryName || "One-Time Student Fee",
-          paymentMethod: "upi_bank",
-          notes: `One-time deduction from ${rcpt.sourceLabel} (${slice.student.displayName})`,
-          createdAt: rcpt.createdAt,
-          sourceModule: "student_budget",
-          sourceRecordId: rcpt.id,
-          sourceStudentId: rcpt.studentId
-        });
-      }
-    }
-    for (const cmt of slice.commitments || []) {
-      if (cmt.status !== "unpaid" || cmt.paidExpenseId) continue;
-      unifiedBills.push({
-        id: `sb_cmt_${cmt.id}`,
-        userId: cmt.ownerUid,
-        recurringExpenseId: null,
-        name: `${cmt.title} (${slice.student.displayName})`,
-        categoryId: cmt.categoryName || "Fixed Commitment",
-        categoryName: cmt.categoryName || "Fixed Commitment",
-        amountPaise: cmt.amountMinor,
-        dueDate: cmt.dueDate,
-        status: "UNPAID",
-        paymentDate: null,
-        notes: "",
-        periodKey: cmt.dueDate.slice(0, 7),
-        createdAt: cmt.createdAt,
-        updatedAt: cmt.updatedAt
-      });
-    }
-    for (const rule of slice.recurringRules || []) {
-      if (rule.status !== "active") continue;
-      unifiedBills.push({
-        id: `sb_rec_${rule.id}`,
-        userId: rule.ownerUid,
-        recurringExpenseId: rule.id,
-        name: `${rule.title} (${slice.student.displayName})`,
-        categoryId: rule.categoryName || "Recurring",
-        categoryName: rule.categoryName || "Recurring",
-        amountPaise: rule.amountMinor,
-        dueDate: rule.nextDueDate,
-        status: "UNPAID",
-        paymentDate: null,
-        notes: "",
-        periodKey: rule.nextDueDate.slice(0, 7),
-        createdAt: rule.createdAt,
-        updatedAt: rule.updatedAt
-      });
-    }
-  }
-  return {
-    expenses: unifiedExpenses,
-    incomes: unifiedIncomes,
-    bills: unifiedBills,
-    integrationMeta: {
-      studentBudgetExpensesIncluded,
-      studentBudgetReceiptsIncluded,
-      deduplicatedMaCount,
-      excludedMultiCurrencyProfiles
-    }
-  };
-}
-function resolveFinanceFilterDateRange(filter, timezone = DEFAULT_TIMEZONE, customStart, customEnd) {
-  const todayStr = getTodayDateString(timezone);
-  const [currentY, currentM] = todayStr.split("-").map(Number);
-  if (filter === "today") {
-    return { startDateStr: todayStr, endDateStr: todayStr, todayStr };
-  }
-  if (filter === "this_week") {
-    return {
-      startDateStr: getStartOfWeek(todayStr, timezone),
-      endDateStr: getEndOfWeek(todayStr, timezone),
-      todayStr
-    };
-  }
-  if (filter === "last_month") {
-    let lmYear = currentY;
-    let lmMonth = currentM - 1;
-    if (lmMonth === 0) {
-      lmMonth = 12;
-      lmYear -= 1;
-    }
-    const lastDay2 = new Date(lmYear, lmMonth, 0).getDate();
-    return {
-      startDateStr: `${lmYear}-${String(lmMonth).padStart(2, "0")}-01`,
-      endDateStr: `${lmYear}-${String(lmMonth).padStart(2, "0")}-${String(lastDay2).padStart(2, "0")}`,
-      todayStr
-    };
-  }
-  if (filter === "custom" && customStart && customEnd) {
-    return { startDateStr: customStart, endDateStr: customEnd, todayStr };
-  }
-  const lastDay = new Date(currentY, currentM, 0).getDate();
-  return {
-    startDateStr: `${currentY}-${String(currentM).padStart(2, "0")}-01`,
-    endDateStr: `${currentY}-${String(currentM).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
-    todayStr
-  };
-}
-function computeUnifiedFinanceSummary(params) {
-  const filter = params.filter || "this_month";
-  const tz = params.timezone || DEFAULT_TIMEZONE;
-  const { startDateStr, endDateStr, todayStr } = resolveFinanceFilterDateRange(
-    filter,
-    tz,
-    params.customStart,
-    params.customEnd
-  );
-  const [currentY, currentM] = todayStr.split("-").map(Number);
-  const periodIncomes = params.incomes.filter(
-    (i) => !i.deletedAt && i.date >= startDateStr && i.date <= endDateStr
-  );
-  const periodExpenses = params.expenses.filter(
-    (e) => !e.deletedAt && e.date >= startDateStr && e.date <= endDateStr
-  );
-  const breakdown = computePeriodFinancialBreakdown(periodExpenses, periodIncomes);
-  const periodBills = params.bills.filter(
-    (b) => !b.deletedAt && b.dueDate >= startDateStr && b.dueDate <= endDateStr
-  );
-  const paidBills = periodBills.filter((b) => b.status === "PAID");
-  const unpaidBills = periodBills.filter((b) => b.status === "UNPAID" || b.status === "OVERDUE");
-  const categoryMap = {};
-  for (const exp of periodExpenses) {
-    const ordinaryPaise = getOrdinarySpendingPaise(exp);
-    if (ordinaryPaise <= 0) continue;
-    const cat = params.categories.find(
-      (c) => c.id === exp.categoryId || c.name === exp.categoryName
-    );
-    const key = cat?.id || exp.categoryId || exp.categoryName || "other";
-    if (!categoryMap[key]) {
-      categoryMap[key] = {
-        categoryId: key,
-        name: cat?.name || exp.categoryName || (exp.type === "fixed" ? "Fixed Expense" : "Variable Expense"),
-        color: cat?.color || "#94a3b8",
-        amountPaise: 0
-      };
-    }
-    categoryMap[key].amountPaise += ordinaryPaise;
-  }
-  const monthNames = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec"
-  ];
-  const monthlyTrend = [];
-  for (let m = 5; m >= 0; m--) {
-    let y = currentY;
-    let mo = currentM - m;
-    while (mo <= 0) {
-      mo += 12;
-      y -= 1;
-    }
-    const key = `${y}-${String(mo).padStart(2, "0")}`;
-    const label = `${monthNames[mo - 1]} ${String(y).slice(-2)}`;
-    monthlyTrend.push({
-      month: label,
-      incomePaise: params.incomes.filter((i) => !i.deletedAt && i.date.startsWith(key)).reduce((acc, i) => acc + i.amountPaise, 0),
-      expensePaise: params.expenses.filter((e) => !e.deletedAt && e.date.startsWith(key)).reduce((acc, e) => acc + getOrdinarySpendingPaise(e), 0)
-    });
-  }
-  return {
-    filter,
-    startDate: startDateStr,
-    endDate: endDateStr,
-    totalIncomePaise: breakdown.earnedIncomePaise,
-    totalExpensePaise: breakdown.ordinarySpendingPaise,
-    fixedExpensesPaise: breakdown.fixedOrdinarySpendingPaise,
-    variableExpensesPaise: breakdown.variableOrdinarySpendingPaise,
-    remainingBalancePaise: breakdown.netCashBalancePaise,
-    cashInPaise: breakdown.totalCashInPaise,
-    cashOutPaise: breakdown.totalCashOutPaise,
-    ordinarySpendingPaise: breakdown.ordinarySpendingPaise,
-    loanSummary: breakdown.loanSummary,
-    totalPaidAmountPaise: paidBills.reduce((acc, b) => acc + b.amountPaise, 0),
-    totalUnpaidAmountPaise: unpaidBills.reduce((acc, b) => acc + b.amountPaise, 0),
-    paidBillsCount: paidBills.length,
-    unpaidBillsCount: unpaidBills.length,
-    categoryBreakdown: Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise),
-    monthlyTrend,
-    ...params.integrationMeta ? { integrationMeta: params.integrationMeta } : {}
-  };
-}
+// server/routes/finance.routes.ts
+init_unifiedFinanceLedger();
 
 // server/services/studentBudgetService.ts
 init_smartNotificationService();
