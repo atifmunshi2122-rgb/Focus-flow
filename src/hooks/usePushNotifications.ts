@@ -38,7 +38,26 @@ export function usePushNotifications() {
   useEffect(() => {
     let unsubscribe: (() => void) | null = null;
     setupForegroundNotificationListener((payload) => {
-      console.log('[PushNotifications] Foreground push received:', payload);
+      const title = payload?.notification?.title || payload?.data?.title || 'FocusFlow';
+      const body = payload?.notification?.body || payload?.data?.body || '';
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('ff:foreground-push', {
+            detail: { title, body, data: payload?.data || {} },
+          })
+        );
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          new Notification(title, {
+            body,
+            icon: '/icon-192.png',
+            tag: payload?.data?.tag || 'focusflow-foreground',
+          });
+        } catch {
+          // Fallback silently to in-app NotificationCenter refresh
+        }
+      }
     }).then((unsub) => {
       unsubscribe = unsub;
     });

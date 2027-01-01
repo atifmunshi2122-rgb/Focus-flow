@@ -7,6 +7,7 @@
 
 import type { DatabaseSchema } from './db.ts';
 import { calculateLevel } from '../src/features/gamification/xp-calculator.ts';
+import { smartNotificationService } from './services/smartNotificationService.js';
 import {
   defaultUserPrivacySettings,
   type Friendship,
@@ -151,8 +152,9 @@ function pushNotification(
   input: Omit<SocialNotification, 'id' | 'read' | 'createdAt'>
 ) {
   ensureSocialCollections(db);
+  const id = `snot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   db.socialNotifications!.unshift({
-    id: `snot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    id,
     read: false,
     createdAt: Date.now(),
     ...input,
@@ -160,6 +162,17 @@ function pushNotification(
   if (db.socialNotifications!.length > 500) {
     db.socialNotifications = db.socialNotifications!.slice(0, 500);
   }
+  void smartNotificationService
+    .dispatchNotification({
+      ownerUid: input.userId,
+      category: 'social',
+      eventType: input.type || 'social_activity',
+      title: input.title,
+      body: input.body,
+      targetTab: input.targetTab || 'social',
+      idempotencyKey: `social:${id}`,
+    })
+    .catch(() => {});
 }
 
 function pushActivity(

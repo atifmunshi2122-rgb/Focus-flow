@@ -1,0 +1,150 @@
+import type {
+  NotificationPrivacyMode,
+  SmartNotificationCategory,
+  SmartNotificationPreferences,
+  SmartNotificationPriority,
+  SmartNotificationRecord,
+} from '../types/notifications.ts';
+
+export function resolveNotificationPriority(
+  category: SmartNotificationCategory,
+  eventType: string,
+  explicitPriority?: SmartNotificationPriority
+): SmartNotificationPriority {
+  if (explicitPriority) return explicitPriority;
+  if (eventType.includes('security') || eventType.includes('account_alert')) {
+    return 'critical';
+  }
+  if (
+    category === 'finance' &&
+    (eventType.includes('withdrawal') ||
+      eventType.includes('budget_100') ||
+      eventType.includes('overspent') ||
+      eventType.includes('deadline'))
+  ) {
+    return 'high';
+  }
+  if (
+    eventType.includes('milestone') ||
+    eventType.includes('achievement') ||
+    eventType.includes('badge') ||
+    eventType.includes('digest')
+  ) {
+    return 'low';
+  }
+  return 'normal';
+}
+
+export function getAndroidChannelId(
+  category: SmartNotificationCategory,
+  priority: SmartNotificationPriority
+): string {
+  if (priority === 'critical') return 'ff_security_critical';
+  return `ff_${category}`;
+}
+
+export function applyNotificationPrivacyPreview(params: {
+  category: SmartNotificationCategory;
+  title: string;
+  body: string;
+  privacyMode: NotificationPrivacyMode;
+}): { title: string; body: string } {
+  if (params.privacyMode !== 'generic') {
+    return { title: params.title, body: params.body };
+  }
+  const labels: Record<SmartNotificationCategory, string> = {
+    study: 'Study update',
+    focus: 'Focus update',
+    rpg: 'RPG progress update',
+    fitness: 'Fitness update',
+    finance: 'Finance activity update',
+    social: 'Social message or invite',
+  };
+  return {
+    title: 'FocusFlow',
+    body: `New ${labels[params.category]}. Open FocusFlow to view details.`,
+  };
+}
+
+export function isNotificationExpired(
+  record: Pick<SmartNotificationRecord, 'expiresAt' | 'lifecycleState'>,
+  now: Date = new Date()
+): boolean {
+  if (record.lifecycleState === 'expired') return true;
+  if (!record.expiresAt) return false;
+  const expMs = Date.parse(record.expiresAt);
+  return Number.isFinite(expMs) && expMs <= now.getTime();
+}
+
+export function computeSnoozeUntilIso(
+  option: '10m' | '30m' | 'tomorrow',
+  now: Date = new Date()
+): string {
+  if (option === '10m') {
+    return new Date(now.getTime() + 10 * 60_000).toISOString();
+  }
+  if (option === '30m') {
+    return new Date(now.getTime() + 30 * 60_000).toISOString();
+  }
+  // Tomorrow at +24h
+  return new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
+}
+
+export function generateDigestSummary(params: {
+  kind: 'daily' | 'weekly';
+  notifications: readonly SmartNotificationRecord[];
+  prefs: SmartNotificationPreferences;
+  now?: Date;
+}): {
+  eligible: boolean;
+  reason?: string;
+  title: string;
+  body: string;
+  countsByCategory: Record<SmartNotificationCategory, number>;
+} {
+  const { kind, notifications, prefs } = params;
+  const now = params.now ?? new Date();
+  const countsByCategory: Record<SmartNotificationCategory, number> = {
+    study: 0,
+    focus: 0,
+    rpg: 0,
+    fitness: 0,
+    finance: 0,
+    social: 0,
+  };
+
+  if (kind === 'daily' && !prefs.digest.dailySummary) {
+    return { eligible: false, reason: 'daily_digest_disabled', title: '', body: '', countsByCategory };
+  }
+  if (kind === 'weekly' && !prefs.digest.weeklySummary) {
+    return { eligible: false, reason: 'weekly_digest_disabled', title: '', body: '', countsByCategory };
+  }
+
+  const lookbackMs = (kind === 'daily' ? 24 : 7 * 24) * 60 * 60_000;
+  const cutoff = now.getTime() - lookbackMs;
+
+  let total = 0;
+  for (const n of notifications) {
+    if (!n || isNotificationExpired(n, now)) continue;
+    if (!prefs.categories[n.category]?.inApp) continue;
+    const createdMs = Date.parse(n.createdAt);
+    if (Number.isFinite(createdMs) && createdMs < cutoff) continue;
+    countsByCategory[n.category] += 1;
+    total += 1;
+  }
+
+  if (total === 0) {
+    return { eligible: false, reason: 'no_items_in_window', title: '', body: '', countsByCategory };
+  }
+
+  const summaryParts = (Object.entries(countsByCategory) as Array<[SmartNotificationCategory, number]>)
+    .filter(([, count]) => count > 0)
+    .map(([cat, count]) => `${cat}: ${count}`);
+
+  return {
+    eligible: true,
+    title: kind === 'daily' ? 'Daily FocusFlow Digest' : 'Weekly Productivity Digest',
+    body: `${total} update${total === 1 ? '' : 's'} (${summaryParts.join(', ')}).`,
+    countsByCategory,
+  };
+}

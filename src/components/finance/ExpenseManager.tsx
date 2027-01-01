@@ -2,7 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
-import { ExpenseTransaction, RecurringExpense, ExpenseCategory } from '../../types/index.ts';
+import {
+  ExpenseTransaction,
+  FinancialTransactionKind,
+  RecurringExpense,
+  ExpenseCategory,
+} from '../../types/index.ts';
+import {
+  computeLoanSummary,
+  getOrdinarySpendingPaise,
+  reclassifyTransactionWithConfirmation,
+  resolveTransactionKind,
+} from '../../lib/loanClassificationEngine.ts';
 import { formatCurrency, toPaise } from '../../lib/currency.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { resolveDefaultCategoryForReason } from '../../lib/expenseReasons.ts';
@@ -60,6 +71,10 @@ export const ExpenseManager: React.FC = () => {
   const [varCategory, setVarCategory] = useState('');
   const [varMethod, setVarMethod] = useState<'credit_card' | 'debit_card' | 'upi_bank' | 'cash'>('credit_card');
   const [varNotes, setVarNotes] = useState('');
+  const [varKind, setVarKind] = useState<FinancialTransactionKind>('expense');
+  const [varInterest, setVarInterest] = useState('');
+  const [varCounterparty, setVarCounterparty] = useState('');
+  const [reclassifyConfirmed, setReclassifyConfirmed] = useState(false);
 
   const [recModalOpen, setRecModalOpen] = useState(false);
   const [editingRec, setEditingRec] = useState<RecurringExpense | null>(null);
@@ -104,6 +119,10 @@ export const ExpenseManager: React.FC = () => {
     setVarCategory(categories[0]?.id || '');
     setVarMethod('upi_bank');
     setVarNotes('');
+    setVarKind('expense');
+    setVarInterest('');
+    setVarCounterparty('');
+    setReclassifyConfirmed(false);
     setFormError(null);
     setSubmitSuccess(false);
     setVarModalOpen(true);
@@ -121,16 +140,30 @@ export const ExpenseManager: React.FC = () => {
     try {
       const resolvedCategoryName =
         categories.find((c) => c.id === varCategory)?.name || 'General';
+      const totalPaise = toPaise(varAmount);
+      const interestPaise = varKind === 'loan_repayment' ? Math.min(totalPaise, Math.max(0, toPaise(varInterest || '0'))) : 0;
+      const principalPaise = varKind === 'expense' ? undefined : totalPaise - interestPaise;
 
       if (editingVar) {
+        const reclassified = reclassifyTransactionWithConfirmation({
+          tx: editingVar,
+          nextKind: varKind,
+          confirmed: reclassifyConfirmed,
+          interestPaise,
+          counterparty: varCounterparty,
+        });
         const updated = await api.updateExpense(editingVar.id, {
           description: varDesc.trim(),
-          amountPaise: toPaise(varAmount),
+          amountPaise: totalPaise,
           date: varDate,
           categoryId: varCategory,
           paymentMethod: varMethod,
           notes: varNotes,
           type: 'variable',
+          transactionKind: reclassified.transactionKind,
+          principalPaise,
+          interestPaise: varKind === 'loan_repayment' ? interestPaise : undefined,
+          counterparty: varCounterparty.trim() || undefined,
         });
         await syncCoordinator.syncMutation(
           'Variable_Expenses',
@@ -150,12 +183,16 @@ export const ExpenseManager: React.FC = () => {
       } else {
         const created = await api.createExpense({
           description: varDesc.trim(),
-          amountPaise: toPaise(varAmount),
+          amountPaise: totalPaise,
           date: varDate,
           categoryId: varCategory,
           paymentMethod: varMethod,
           notes: varNotes,
           type: 'variable',
+          transactionKind: varKind,
+          ...(principalPaise !== undefined ? { principalPaise } : {}),
+          ...(varKind === 'loan_repayment' ? { interestPaise } : {}),
+          ...(varCounterparty.trim() ? { counterparty: varCounterparty.trim() } : {}),
         });
         await syncCoordinator.syncMutation(
           'Variable_Expenses',
@@ -371,7 +408,8 @@ export const ExpenseManager: React.FC = () => {
   };
 
   const variableExpenses = expenses.filter((e) => e.type === 'variable');
-  const totalVariable = variableExpenses.reduce((s, e) => s + e.amountPaise, 0);
+  const loanSummary = computeLoanSummary(expenses);
+  const totalVariable = variableExpenses.reduce((s, e) => s + getOrdinarySpendingPaise(e), 0);
   const totalRecurring = recurring.filter((r) => r.isActive).reduce((s, r) => s + r.amountPaise, 0);
 
   return (
@@ -524,6 +562,14 @@ export const ExpenseManager: React.FC = () => {
                               <span className="uppercase text-[10px] font-medium">
                                 {exp.paymentMethod.replace('_', ' ')}
                               </span>
+                              {resolveTransactionKind(exp) !== 'expense' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <ThemeBadge tone={resolveTransactionKind(exp) === 'money_borrowed' ? 'warning' : 'info'}>
+                                    {resolveTransactionKind(exp).replace('_', ' ')}
+                                  </ThemeBadge>
+                                </>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -831,6 +877,80 @@ export const ExpenseManager: React.FC = () => {
               </ThemeSelect>
             </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="var-exp-kind"
+                className="block text-xs font-medium text-[var(--ff-text-secondary)] mb-1"
+              >
+                Transaction Classification
+              </label>
+              <ThemeSelect
+                id="var-exp-kind"
+                value={varKind}
+                onChange={(e) => setVarKind(e.target.value as FinancialTransactionKind)}
+              >
+                <option value="expense">Actual Expense (Spending)</option>
+                <option value="money_borrowed">Money Borrowed (Loan Inflow)</option>
+                <option value="loan_repayment">Loan Repayment (Principal + Interest)</option>
+                <option value="money_lent">Money Lent (Receivable)</option>
+                <option value="loan_recovery">Loan Recovery (Borrower Repaid)</option>
+              </ThemeSelect>
+            </div>
+            {varKind !== 'expense' && (
+              <div>
+                <label
+                  htmlFor="var-exp-counterparty"
+                  className="block text-xs font-medium text-[var(--ff-text-secondary)] mb-1"
+                >
+                  Lender / Borrower (Optional)
+                </label>
+                <ThemeInput
+                  id="var-exp-counterparty"
+                  value={varCounterparty}
+                  onChange={(e) => setVarCounterparty(e.target.value)}
+                  placeholder="e.g. Friend / Bank"
+                />
+              </div>
+            )}
+          </div>
+
+          {varKind === 'loan_repayment' && (
+            <div>
+              <label
+                htmlFor="var-exp-interest"
+                className="block text-xs font-medium text-[var(--ff-text-secondary)] mb-1"
+              >
+                Interest Portion ({currency}) — only interest counts as spending
+              </label>
+              <ThemeInput
+                id="var-exp-interest"
+                type="number"
+                step="0.01"
+                min="0"
+                value={varInterest}
+                onChange={(e) => setVarInterest(e.target.value)}
+                placeholder="0.00"
+                className="font-mono tabular-nums"
+              />
+            </div>
+          )}
+
+          {editingVar && varKind !== resolveTransactionKind(editingVar) && (
+            <label className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-[var(--ff-text-primary)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reclassifyConfirmed}
+                onChange={(e) => setReclassifyConfirmed(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I explicitly confirm changing this existing transaction&apos;s classification from{' '}
+                <strong>{resolveTransactionKind(editingVar)}</strong> to <strong>{varKind}</strong>.
+              </span>
+            </label>
+          )}
 
           <div>
             <label

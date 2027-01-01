@@ -5370,6 +5370,1844 @@ var init_firebaseAdmin = __esm({
   }
 });
 
+// src/lib/pomodoroAnalytics.ts
+function getSessionFocusSeconds(s) {
+  if (typeof s.actualDurationSeconds === "number" && !Number.isNaN(s.actualDurationSeconds)) {
+    return Math.max(0, s.actualDurationSeconds);
+  }
+  if (typeof s.durationSeconds === "number" && !Number.isNaN(s.durationSeconds)) {
+    return Math.max(0, s.durationSeconds);
+  }
+  if (typeof s.durationMinutes === "number" && !Number.isNaN(s.durationMinutes)) {
+    return Math.max(0, s.durationMinutes * 60);
+  }
+  return 0;
+}
+function computeFocusStreaks(sessions, todayStr, timezone = DEFAULT_TIMEZONE) {
+  const today = todayStr || getTodayDateString(timezone);
+  const workSessions = sessions.filter((s) => s.mode === "work" && s.completed);
+  if (workSessions.length === 0) {
+    return {
+      currentStreakDays: 0,
+      bestStreakDays: 0,
+      totalFocusSessions: 0,
+      totalFocusMinutes: 0,
+      longestSessionMinutes: 0,
+      interruptedSessionsCount: 0,
+      interruptionRatePct: 0,
+      lastActiveDate: null
+    };
+  }
+  let interruptedCount = 0;
+  let totalMinutes = 0;
+  let longestMinutes = 0;
+  workSessions.forEach((s) => {
+    const mins = Math.round(getSessionFocusSeconds(s) / 60);
+    totalMinutes += mins;
+    if (mins > longestMinutes) longestMinutes = mins;
+    if (s.interrupted || typeof s.pauseCount === "number" && s.pauseCount > 0) {
+      interruptedCount += 1;
+    }
+  });
+  const uniqueDates = Array.from(
+    new Set(
+      workSessions.map((s) => {
+        try {
+          return formatDateInTimezone(s.startedAt, timezone);
+        } catch {
+          return s.startedAt.slice(0, 10);
+        }
+      }).filter((d) => Boolean(d) && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    )
+  ).sort();
+  if (uniqueDates.length === 0) {
+    return {
+      currentStreakDays: 0,
+      bestStreakDays: 0,
+      totalFocusSessions: workSessions.length,
+      totalFocusMinutes: totalMinutes,
+      longestSessionMinutes: longestMinutes,
+      interruptedSessionsCount: interruptedCount,
+      interruptionRatePct: Math.round(interruptedCount / workSessions.length * 100),
+      lastActiveDate: null
+    };
+  }
+  const lastActiveDate = uniqueDates[uniqueDates.length - 1];
+  const getDiffDays = (d1, d2) => {
+    const t1 = new Date(d1).getTime();
+    const t2 = new Date(d2).getTime();
+    return Math.round(Math.abs(t1 - t2) / (1e3 * 60 * 60 * 24));
+  };
+  let bestStreak = 1;
+  let runningStreak = 1;
+  for (let i = 1; i < uniqueDates.length; i++) {
+    const diff = getDiffDays(uniqueDates[i], uniqueDates[i - 1]);
+    if (diff === 1) {
+      runningStreak += 1;
+      if (runningStreak > bestStreak) {
+        bestStreak = runningStreak;
+      }
+    } else {
+      runningStreak = 1;
+    }
+  }
+  let currentStreak = 0;
+  const daysSinceLast = getDiffDays(today, lastActiveDate);
+  if (daysSinceLast <= 1) {
+    currentStreak = 1;
+    for (let i = uniqueDates.length - 1; i > 0; i--) {
+      const diff = getDiffDays(uniqueDates[i], uniqueDates[i - 1]);
+      if (diff === 1) {
+        currentStreak += 1;
+      } else {
+        break;
+      }
+    }
+  }
+  return {
+    currentStreakDays: currentStreak,
+    bestStreakDays: Math.max(bestStreak, currentStreak),
+    totalFocusSessions: workSessions.length,
+    totalFocusMinutes: totalMinutes,
+    longestSessionMinutes: longestMinutes,
+    interruptedSessionsCount: interruptedCount,
+    interruptionRatePct: Math.round(interruptedCount / workSessions.length * 100),
+    lastActiveDate
+  };
+}
+var init_pomodoroAnalytics = __esm({
+  "src/lib/pomodoroAnalytics.ts"() {
+    init_dateTime();
+  }
+});
+
+// src/lib/productivityIntelligence.ts
+function getCalendarWeekday(dateStr) {
+  const parsed = parseDateString(dateStr);
+  if (!parsed) return null;
+  return new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day)).getUTCDay();
+}
+function isHabitScheduledOnDate(habit, dateStr) {
+  if (habit.archived || habit.deletedAt) return false;
+  if (habit.frequency === "daily") return true;
+  const dayOfWeek = getCalendarWeekday(dateStr);
+  if (dayOfWeek === null) return true;
+  if (habit.frequency === "custom") {
+    const allowed = habit.customDays && habit.customDays.length > 0 ? habit.customDays : [0, 1, 2, 3, 4, 5, 6];
+    return allowed.includes(dayOfWeek);
+  }
+  return true;
+}
+function computeHabitStreak(habit, referenceDateStr) {
+  const todayStr = referenceDateStr || getTodayDateString(DEFAULT_TIMEZONE);
+  const completedSet = new Set(habit.completedDates || []);
+  const isCompletedToday = completedSet.has(todayStr);
+  const isScheduledToday = isHabitScheduledOnDate(habit, todayStr);
+  let currentStreak = 0;
+  let checkDate = isCompletedToday ? todayStr : addDays(todayStr, -1);
+  if (!habit.archived && !habit.deletedAt) {
+    for (let daysChecked = 0; daysChecked < 730 && currentStreak <= 730; daysChecked++) {
+      if (isHabitScheduledOnDate(habit, checkDate)) {
+        if (completedSet.has(checkDate)) {
+          currentStreak++;
+        } else {
+          break;
+        }
+      }
+      checkDate = addDays(checkDate, -1);
+    }
+  }
+  const sortedDates = Array.from(completedSet).sort();
+  let longestStreak = habit.bestStreakDays || 0;
+  let runningStreak = 0;
+  let prevDate = null;
+  for (const d of sortedDates) {
+    if (!prevDate) {
+      runningStreak = 1;
+    } else {
+      const nextDay = addDays(prevDate, 1);
+      if (d === nextDay) {
+        runningStreak++;
+      } else {
+        runningStreak = 1;
+      }
+    }
+    if (runningStreak > longestStreak) {
+      longestStreak = runningStreak;
+    }
+    prevDate = d;
+  }
+  longestStreak = Math.max(longestStreak, currentStreak);
+  let scheduledLast7 = 0;
+  let completedLast7 = 0;
+  for (let i = 0; i < 7; i++) {
+    const dStr = addDays(todayStr, -i);
+    if (isHabitScheduledOnDate(habit, dStr)) {
+      scheduledLast7++;
+      if (completedSet.has(dStr)) completedLast7++;
+    }
+  }
+  const weeklyCompletionRate = scheduledLast7 > 0 ? Math.round(completedLast7 / scheduledLast7 * 100) : 100;
+  let scheduledLast30 = 0;
+  let completedLast30 = 0;
+  for (let i = 0; i < 30; i++) {
+    const dStr = addDays(todayStr, -i);
+    if (isHabitScheduledOnDate(habit, dStr)) {
+      scheduledLast30++;
+      if (completedSet.has(dStr)) completedLast30++;
+    }
+  }
+  const monthlyCompletionRate = scheduledLast30 > 0 ? Math.round(completedLast30 / scheduledLast30 * 100) : 100;
+  return {
+    currentStreak,
+    longestStreak,
+    weeklyCompletionRate,
+    monthlyCompletionRate,
+    isCompletedToday,
+    isScheduledToday,
+    totalCompletions: completedSet.size
+  };
+}
+var init_productivityIntelligence = __esm({
+  "src/lib/productivityIntelligence.ts"() {
+    init_dateTime();
+    init_pomodoroAnalytics();
+  }
+});
+
+// src/lib/notificationsEngine.ts
+function getMinuteInTimezone(now, timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit"
+    }).formatToParts(now);
+    const h = Number(parts.find((p) => p.type === "hour")?.value ?? "0") % 24;
+    const m = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
+    return h * 60 + m;
+  } catch {
+    return now.getHours() * 60 + now.getMinutes();
+  }
+}
+function isWithinQuietHours(minuteOfDay, quietHours) {
+  if (!quietHours) return false;
+  const { startMinute, endMinute } = quietHours;
+  if (startMinute === endMinute) return false;
+  if (startMinute < endMinute) {
+    return minuteOfDay >= startMinute && minuteOfDay < endMinute;
+  }
+  return minuteOfDay >= startMinute || minuteOfDay < endMinute;
+}
+function evaluateDeterministicNotifications(input) {
+  const prefs = {
+    ...DEFAULT_PREFS,
+    ...input.settings?.notificationPrefs || {}
+  };
+  if (!prefs.enabled) return [];
+  const items = [];
+  const tz = input.settings?.timezone || DEFAULT_TIMEZONE;
+  const currency = input.settings?.currency;
+  const now = input.now || /* @__PURE__ */ new Date();
+  const todayStr = formatDateInTimezone(now, tz);
+  const weekKey = getStartOfWeek(now, tz);
+  if (prefs.overdueBills) {
+    const overdue = input.bills.filter((b) => !b.deletedAt && b.status === "OVERDUE");
+    if (overdue.length > 0) {
+      const total = overdue.reduce((acc, b) => acc + b.amountPaise, 0);
+      items.push({
+        id: `bills_overdue_${overdue.length}`,
+        severity: "danger",
+        category: "bill",
+        title: `${overdue.length} Overdue Bill${overdue.length > 1 ? "s" : ""}`,
+        message: `${formatCurrency(total, currency)} past due (${overdue[0].name}${overdue.length > 1 ? ` +${overdue.length - 1} more` : ""}).`,
+        targetTab: "bills",
+        actionLabel: "Pay Bills"
+      });
+    }
+  }
+  if (prefs.upcomingBills) {
+    const horizonStr = addDays(todayStr, Math.max(1, prefs.billLeadDays || 3));
+    const upcoming = input.bills.filter(
+      (b) => !b.deletedAt && b.status === "UNPAID" && b.dueDate >= todayStr && b.dueDate <= horizonStr
+    );
+    if (upcoming.length > 0) {
+      const total = upcoming.reduce((acc, b) => acc + b.amountPaise, 0);
+      items.push({
+        id: `bills_upcoming_${upcoming.length}`,
+        severity: "warning",
+        category: "bill",
+        title: `${upcoming.length} Bill${upcoming.length > 1 ? "s" : ""} Due Soon`,
+        message: `${formatCurrency(total, currency)} due within ${prefs.billLeadDays} days.`,
+        targetTab: "bills",
+        actionLabel: "Review Schedule"
+      });
+    }
+  }
+  if (prefs.taskDeadlines) {
+    const dueOrOverdue = input.tasks.filter(
+      (t) => !t.deletedAt && t.status !== "completed" && Boolean(t.dueDate) && t.dueDate <= todayStr
+    );
+    if (dueOrOverdue.length > 0) {
+      const overdueCount = dueOrOverdue.filter((t) => t.dueDate < todayStr).length;
+      items.push({
+        id: `tasks_due_${dueOrOverdue.length}`,
+        severity: overdueCount > 0 ? "warning" : "info",
+        category: "task",
+        title: overdueCount > 0 ? `${dueOrOverdue.length} Task${dueOrOverdue.length > 1 ? "s" : ""} Due / Overdue` : `${dueOrOverdue.length} Task${dueOrOverdue.length > 1 ? "s" : ""} Due Today`,
+        message: `${dueOrOverdue[0].title}${dueOrOverdue.length > 1 ? ` and ${dueOrOverdue.length - 1} more` : ""}.`,
+        targetTab: "tasks",
+        actionLabel: "Open Tasks"
+      });
+    }
+  }
+  if (prefs.budgetWarnings && input.settings?.monthlyBudgetPaise && input.settings.monthlyBudgetPaise > 0 && input.dashboard) {
+    const cap = input.settings.monthlyBudgetPaise;
+    const spent = input.dashboard.monthlyExpensesPaise;
+    const pct = Math.round(spent / cap * 100);
+    const threshold = Math.max(50, Math.min(100, prefs.budgetWarningPercent || 80));
+    if (pct >= 100) {
+      items.push({
+        id: `budget_exceeded_${pct}`,
+        severity: "danger",
+        category: "budget",
+        title: "Monthly Budget Exceeded",
+        message: `Spent ${formatCurrency(spent, currency)} of ${formatCurrency(cap, currency)} (${pct}%).`,
+        targetTab: "finance",
+        actionLabel: "Inspect Budgets"
+      });
+    } else if (pct >= threshold) {
+      items.push({
+        id: `budget_warn_${pct}`,
+        severity: "warning",
+        category: "budget",
+        title: `Budget at ${pct}% Capacity`,
+        message: `${formatCurrency(cap - spent, currency)} remaining in your monthly spending limit.`,
+        targetTab: "finance",
+        actionLabel: "View Budgets"
+      });
+    }
+  }
+  if (prefs.budgetWarnings && input.settings?.categoryBudgets && input.financeSummary) {
+    for (const cat of input.financeSummary.categoryBreakdown) {
+      const cap = cat.categoryId ? input.settings.categoryBudgets[cat.categoryId] : void 0;
+      if (cap && cap > 0 && cat.amountPaise >= cap * (prefs.budgetWarningPercent || 80) / 100) {
+        const pct = Math.round(cat.amountPaise / cap * 100);
+        items.push({
+          id: `cat_budget_${cat.categoryId || cat.name}`,
+          severity: pct >= 100 ? "danger" : "warning",
+          category: "budget",
+          title: `${cat.name}: ${pct}% of Budget`,
+          message: `${formatCurrency(cat.amountPaise, currency)} spent vs ${formatCurrency(cap, currency)} target.`,
+          targetTab: "finance",
+          actionLabel: "Manage Budgets"
+        });
+      }
+    }
+  }
+  if (prefs.budgetWarnings && input.settings?.dailySpendingLimitPaise && input.settings.dailySpendingLimitPaise > 0 && input.dashboard?.todayExpensesPaise !== void 0) {
+    const dailyLimit = input.settings.dailySpendingLimitPaise;
+    const spentToday = input.dashboard.todayExpensesPaise;
+    if (spentToday >= dailyLimit) {
+      items.push({
+        id: `daily_limit_reached_${todayStr}`,
+        severity: "danger",
+        category: "budget",
+        title: "Daily Spending Limit Reached",
+        message: `Spent ${formatCurrency(spentToday, currency)} today against your ${formatCurrency(dailyLimit, currency)} daily ceiling.`,
+        targetTab: "finance",
+        actionLabel: "Inspect Spending"
+      });
+    }
+  }
+  if (prefs.budgetWarnings && input.settings?.weeklySpendingLimitPaise && input.settings.weeklySpendingLimitPaise > 0 && input.expenses) {
+    const weeklyLimit = input.settings.weeklySpendingLimitPaise;
+    const spentWeek = input.expenses.filter((e) => !e.deletedAt && e.date >= weekKey && e.date <= todayStr).reduce((sum, e) => sum + e.amountPaise, 0);
+    const pct = Math.round(spentWeek / weeklyLimit * 100);
+    const threshold = Math.max(50, Math.min(100, prefs.budgetWarningPercent || 80));
+    if (pct >= 100) {
+      items.push({
+        id: `weekly_limit_exceeded_${weekKey}`,
+        severity: "danger",
+        category: "budget",
+        title: "Weekly Budget Exceeded",
+        message: `Spent ${formatCurrency(spentWeek, currency)} this week against your ${formatCurrency(weeklyLimit, currency)} budget (${pct}%).`,
+        targetTab: "finance",
+        actionLabel: "View Budgets"
+      });
+    } else if (pct >= threshold) {
+      items.push({
+        id: `weekly_limit_warning_${weekKey}`,
+        severity: "warning",
+        category: "budget",
+        title: `Weekly Budget at ${pct}%`,
+        message: `${formatCurrency(weeklyLimit - spentWeek, currency)} remaining in this week's spending allowance.`,
+        targetTab: "finance",
+        actionLabel: "View Budgets"
+      });
+    }
+  }
+  if (input.savingsGoals) {
+    for (const goal of input.savingsGoals) {
+      if (goal.deletedAt) continue;
+      if (goal.targetPaise > 0) {
+        const pct = Math.round(goal.savedPaise / goal.targetPaise * 100);
+        if (pct >= 100) {
+          items.push({
+            id: `goal_achieved_${goal.id}`,
+            severity: "success",
+            category: "budget",
+            title: `Goal Achieved: ${goal.title}!`,
+            message: `Congratulations! You've reached 100% of your ${formatCurrency(goal.targetPaise, currency)} target.`,
+            targetTab: "finance",
+            actionLabel: "View Goals"
+          });
+        }
+      }
+    }
+  }
+  if (prefs.budgetWarnings && input.expenses && input.expenses.length > 0) {
+    const todayExpenses = input.expenses.filter((e) => !e.deletedAt && e.date === todayStr);
+    const largeExpenseThresholdPaise = currency === "INR" ? 1e6 : 25e3;
+    for (const exp of todayExpenses) {
+      if (exp.amountPaise >= largeExpenseThresholdPaise) {
+        items.push({
+          id: `unusual_expense_${exp.id}`,
+          severity: "info",
+          category: "budget",
+          title: "Large Expense Recorded",
+          message: `${exp.description}: ${formatCurrency(exp.amountPaise, currency)} logged today.`,
+          targetTab: "finance",
+          actionLabel: "Inspect Ledger"
+        });
+      }
+    }
+  }
+  if (prefs.dailyFocusGoal && input.dashboard && input.settings) {
+    const goal = Math.max(15, input.settings.dailyFocusGoalMinutes || 100);
+    if (input.dashboard.todayFocusMinutes >= goal) {
+      items.push({
+        id: `focus_goal_hit_${todayStr}`,
+        severity: "success",
+        category: "focus",
+        title: "Daily Focus Goal Reached",
+        message: `Completed ${input.dashboard.todayFocusMinutes} min against your ${goal} min target.`,
+        targetTab: "focus",
+        actionLabel: "View Stats"
+      });
+    }
+  }
+  if (input.habits && input.habits.length > 0) {
+    const pendingHabits = input.habits.filter(
+      (h) => !h.deletedAt && !h.archived && isHabitScheduledOnDate(h, todayStr) && !(h.completedDates || []).includes(todayStr)
+    );
+    if (pendingHabits.length > 0) {
+      items.push({
+        id: `habits_pending_${todayStr}`,
+        severity: "info",
+        category: "habit",
+        title: `${pendingHabits.length} Habit${pendingHabits.length > 1 ? "s" : ""} Remaining Today`,
+        message: `${pendingHabits[0].title}${pendingHabits.length > 1 ? ` and ${pendingHabits.length - 1} more` : ""} scheduled for today.`,
+        targetTab: "habits",
+        actionLabel: "Complete Habits"
+      });
+    }
+  }
+  if (prefs.taskDeadlines) {
+    const activeUncompletedTasks = input.tasks.filter((t) => !t.deletedAt && t.status !== "completed");
+    const todayTasks = input.tasks.filter(
+      (t) => !t.deletedAt && (t.dueDate === todayStr || t.completedAt && formatDateInTimezone(new Date(t.completedAt), tz) === todayStr)
+    );
+    if (todayTasks.length === 0 && activeUncompletedTasks.length > 0) {
+      items.push({
+        id: `daily_plan_needed_${todayStr}`,
+        severity: "info",
+        category: "task",
+        title: "Plan Your Day",
+        message: "No tasks scheduled for today yet. Review and set your daily priority list.",
+        targetTab: "tasks",
+        actionLabel: "Plan Today"
+      });
+    }
+  }
+  if (prefs.syncFailures && input.syncLastError) {
+    items.push({
+      id: "sheets_sync_error",
+      severity: "warning",
+      category: "sync",
+      title: "Google Sheets Sync Deferred",
+      message: input.syncLastError,
+      targetTab: "settings",
+      actionLabel: "Sync Settings"
+    });
+  }
+  const dueRevisions = (input.studyRevisions || []).filter(
+    (r) => !r.deletedAt && r.status !== "mastered" && r.nextRevisionAt && r.nextRevisionAt <= todayStr
+  );
+  if (dueRevisions.length > 0) {
+    items.push({
+      id: `study_revisions_due_${todayStr}_${dueRevisions.length}`,
+      severity: dueRevisions.some((r) => r.nextRevisionAt < todayStr) ? "warning" : "info",
+      category: "study",
+      title: `${dueRevisions.length} Study Revision${dueRevisions.length > 1 ? "s" : ""} Due`,
+      message: `${dueRevisions[0].topicTitle || dueRevisions[0].subjectCode || "Topic"} is ready for spaced review.`,
+      targetTab: "study",
+      actionLabel: "Review Now"
+    });
+  }
+  const examHorizon = addDays(todayStr, 7);
+  const upcomingExams = (input.studyExams || []).filter(
+    (ex) => !ex.deletedAt && ex.examDate && ex.examDate >= todayStr && ex.examDate <= examHorizon
+  );
+  if (upcomingExams.length > 0) {
+    const nextExam = upcomingExams.slice().sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
+    items.push({
+      id: `study_exam_upcoming_${nextExam.id}_${nextExam.examDate}`,
+      severity: nextExam.examDate === todayStr ? "danger" : "warning",
+      category: "study",
+      title: nextExam.examDate === todayStr ? `Exam Today: ${nextExam.title}` : `Upcoming Exam: ${nextExam.title}`,
+      message: `Scheduled for ${nextExam.examDate}.`,
+      targetTab: "study",
+      actionLabel: "Open Study OS"
+    });
+  }
+  const oppHorizon = addDays(todayStr, 3);
+  const urgentOpps = (input.opportunities || []).filter(
+    (o) => !o.deletedAt && o.applicationDeadline && o.applicationDeadline >= todayStr && o.applicationDeadline <= oppHorizon && o.status !== "applied" && o.status !== "accepted" && o.status !== "rejected" && o.status !== "expired"
+  );
+  if (urgentOpps.length > 0) {
+    const nextOpp = urgentOpps.slice().sort((a, b) => (a.applicationDeadline || "").localeCompare(b.applicationDeadline || ""))[0];
+    items.push({
+      id: `opp_deadline_${nextOpp.id}_${nextOpp.applicationDeadline}`,
+      severity: nextOpp.applicationDeadline === todayStr ? "danger" : "warning",
+      category: "opportunity",
+      title: `Deadline: ${nextOpp.title}`,
+      message: `Application closes on ${nextOpp.applicationDeadline}.`,
+      targetTab: "opportunity_os",
+      actionLabel: "View Opportunity"
+    });
+  }
+  if (input.backupWarning) {
+    items.push({
+      id: `recovery_warning_${todayStr}`,
+      severity: "warning",
+      category: "recovery",
+      title: "Backup Attention Needed",
+      message: input.backupWarning,
+      targetTab: "recovery",
+      actionLabel: "Open Recovery"
+    });
+  }
+  const inQuietHours = isWithinQuietHours(getMinuteInTimezone(now, tz), input.quietHours);
+  const seen = /* @__PURE__ */ new Set();
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    if (inQuietHours && item.severity !== "danger") return false;
+    return true;
+  });
+}
+var DEFAULT_PREFS;
+var init_notificationsEngine = __esm({
+  "src/lib/notificationsEngine.ts"() {
+    init_currency();
+    init_dateTime();
+    init_productivityIntelligence();
+    DEFAULT_PREFS = {
+      enabled: true,
+      taskDeadlines: true,
+      upcomingBills: true,
+      billLeadDays: 3,
+      overdueBills: true,
+      focusCompletion: true,
+      dailyFocusGoal: true,
+      budgetWarnings: true,
+      budgetWarningPercent: 80,
+      syncFailures: true
+    };
+  }
+});
+
+// server/integrations/pushNotificationService.ts
+import crypto5 from "crypto";
+var PushNotificationService, pushNotificationService;
+var init_pushNotificationService = __esm({
+  "server/integrations/pushNotificationService.ts"() {
+    init_firebaseAdmin();
+    init_db();
+    init_dateTime2();
+    init_notificationsEngine();
+    init_smartNotificationService();
+    PushNotificationService = class {
+      constructor(customFirestore) {
+        this.customFirestore = null;
+        this.customMessaging = null;
+        if (customFirestore) {
+          this.customFirestore = customFirestore;
+        }
+      }
+      setFirestoreForTesting(db) {
+        this.customFirestore = db;
+      }
+      setMessagingForTesting(messaging) {
+        this.customMessaging = messaging;
+      }
+      get firestore() {
+        return this.customFirestore || getAdminFirestore();
+      }
+      get messaging() {
+        return this.customMessaging || getAdminMessaging();
+      }
+      /**
+       * Registers a web push device token and installation identifier.
+       */
+      async registerDevice(userId, params) {
+        if (!userId || userId.startsWith("gst_")) {
+          throw new Error("Authenticated user required for device registration");
+        }
+        if (!params.token || typeof params.token !== "string") {
+          throw new Error("Valid FCM registration token is required");
+        }
+        const installationId = params.installationId || crypto5.createHash("sha256").update(`${userId}:${params.token}`).digest("hex").slice(0, 32);
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const instRef = this.firestore.collection("users").doc(userId).collection("fcm_installations").doc(installationId);
+        const existing = await instRef.get();
+        const registeredAt = existing.exists ? existing.data()?.registeredAt || nowIso : nowIso;
+        const installation = {
+          installationId,
+          token: params.token.trim(),
+          userAgent: params.userAgent || "Web Browser",
+          platform: params.platform || "web",
+          enabled: true,
+          registeredAt,
+          lastSeenAt: nowIso
+        };
+        await instRef.set(installation, { merge: true });
+        return installation;
+      }
+      /**
+       * Unregisters a device installation.
+       */
+      async unregisterDevice(userId, installationIdOrToken) {
+        if (!userId || userId.startsWith("gst_")) return false;
+        if (!hasServiceAccountCredentials() && !this.customFirestore) {
+          return false;
+        }
+        const colRef = this.firestore.collection("users").doc(userId).collection("fcm_installations");
+        const docRef = colRef.doc(installationIdOrToken);
+        const doc = await docRef.get();
+        if (doc.exists) {
+          await docRef.delete();
+          return true;
+        }
+        const tokenQuery = await colRef.where("token", "==", installationIdOrToken).limit(1).get();
+        if (!tokenQuery.empty) {
+          await tokenQuery.docs[0].ref.delete();
+          return true;
+        }
+        return false;
+      }
+      /**
+       * Returns device registration status and connected devices count.
+       */
+      async getDeviceStatus(userId) {
+        if (!userId || userId.startsWith("gst_") || !hasServiceAccountCredentials() && !this.customFirestore) {
+          return { enabled: false, deviceCount: 0, devices: [] };
+        }
+        const colRef = this.firestore.collection("users").doc(userId).collection("fcm_installations");
+        const hasWhere = typeof colRef.where === "function";
+        let rawDocs = [];
+        if (hasWhere) {
+          const snap = await colRef.where("enabled", "==", true).get();
+          rawDocs = snap?.docs || [];
+          if (rawDocs.length === 0 && this.customFirestore && typeof colRef.get === "function") {
+            const fallbackSnap = await colRef.get();
+            rawDocs = (fallbackSnap?.docs || []).filter((d) => d.data?.()?.enabled === true);
+          }
+        } else {
+          const snap = await colRef.get();
+          rawDocs = snap?.docs || [];
+        }
+        const devices = rawDocs.filter((d) => {
+          const data = d.data?.();
+          if (!data) return false;
+          return hasWhere ? data.enabled === true : data.enabled !== false;
+        }).map((d) => {
+          const data = d.data();
+          return {
+            installationId: data.installationId || d.id,
+            platform: data.platform,
+            userAgent: data.userAgent,
+            lastSeenAt: data.lastSeenAt
+          };
+        });
+        return {
+          enabled: devices.length > 0,
+          deviceCount: devices.length,
+          devices
+        };
+      }
+      /**
+       * Sends multicast push notifications to all active user devices.
+       * Cleans up stale or revoked device tokens automatically.
+       */
+      async sendNotification(userId, notification) {
+        if (!userId || userId.startsWith("gst_")) {
+          return { delivered: 0, failed: 0, skipped: true };
+        }
+        const bypassPrefs = notification.bypassPreferences === true || notification.category === "test";
+        if (!bypassPrefs) {
+          let settings = dbService.getUserSettings(userId);
+          if (hasServiceAccountCredentials() || this.customFirestore) {
+            try {
+              const settingsCol = this.firestore.collection("users").doc(userId).collection("settings");
+              const defaultDoc = await settingsCol.doc("default").get();
+              if (defaultDoc.exists) {
+                settings = defaultDoc.data();
+              } else if (!settings) {
+                const legacyDoc = await settingsCol.doc("preferences").get().catch(() => null);
+                if (legacyDoc?.exists) {
+                  settings = legacyDoc.data();
+                }
+              }
+            } catch {
+            }
+          }
+          const prefs = settings?.notificationPrefs || {};
+          if (prefs.enabled === false) {
+            return { delivered: 0, failed: 0, skipped: true };
+          }
+          if (notification.category) {
+            if (notification.category === "task" && prefs.taskDeadlines === false) return { delivered: 0, failed: 0, skipped: true };
+            if (notification.category === "bill" && prefs.upcomingBills === false && prefs.overdueBills === false) return { delivered: 0, failed: 0, skipped: true };
+            if (notification.category === "focus" && prefs.focusCompletion === false) return { delivered: 0, failed: 0, skipped: true };
+            if (notification.category === "budget" && prefs.budgetWarnings === false) return { delivered: 0, failed: 0, skipped: true };
+            if (notification.category === "sync" && prefs.syncFailures === false) return { delivered: 0, failed: 0, skipped: true };
+            if (notification.category === "study" && prefs.studyReminders === false) return { delivered: 0, failed: 0, skipped: true };
+          }
+        }
+        const instCol = this.firestore.collection("users").doc(userId).collection("fcm_installations");
+        const installationsSnap = typeof instCol.where === "function" ? await instCol.where("enabled", "==", true).get() : await instCol.get();
+        if (!installationsSnap || installationsSnap.empty || !(installationsSnap.docs || []).length) {
+          return { delivered: 0, failed: 0 };
+        }
+        const tokens = [];
+        const docMap = /* @__PURE__ */ new Map();
+        installationsSnap.docs.forEach((d) => {
+          const data = d.data();
+          if (data && data.enabled !== false && data.token) {
+            tokens.push(data.token);
+            docMap.set(data.token, d.ref);
+          }
+        });
+        if (tokens.length === 0) {
+          return { delivered: 0, failed: 0 };
+        }
+        const FCM_MULTICAST_LIMIT = 500;
+        const messaging = this.messaging;
+        const targetTab = notification.targetTab || "dashboard";
+        const tagValue = notification.tag || `focusflow_${Date.now()}`;
+        let delivered = 0;
+        let failed = 0;
+        const staleRefs = [];
+        for (let i = 0; i < tokens.length; i += FCM_MULTICAST_LIMIT) {
+          const tokenChunk = tokens.slice(i, i + FCM_MULTICAST_LIMIT);
+          const response = await messaging.sendEachForMulticast({
+            tokens: tokenChunk,
+            notification: {
+              title: notification.title,
+              body: notification.body
+            },
+            data: {
+              targetTab,
+              category: notification.category || "general",
+              tag: tagValue,
+              ...notification.data || {}
+            },
+            webpush: {
+              notification: {
+                icon: "/icon-192.png",
+                badge: "/icon-192.png",
+                tag: notification.tag
+              },
+              fcmOptions: {
+                link: `/?tab=${targetTab}`
+              }
+            }
+          });
+          delivered += response.successCount || 0;
+          failed += response.failureCount || 0;
+          (response.responses || []).forEach((resp, idx) => {
+            if (!resp.success && resp.error) {
+              const code = resp.error.code;
+              if (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token") {
+                const badToken = tokenChunk[idx];
+                const ref = docMap.get(badToken);
+                if (ref) {
+                  staleRefs.push(ref);
+                }
+              }
+            }
+          });
+        }
+        const FIRESTORE_BATCH_LIMIT = 450;
+        for (let i = 0; i < staleRefs.length; i += FIRESTORE_BATCH_LIMIT) {
+          const cleanupBatch = this.firestore.batch();
+          staleRefs.slice(i, i + FIRESTORE_BATCH_LIMIT).forEach((ref) => cleanupBatch.delete(ref));
+          await cleanupBatch.commit().catch((err) => {
+            console.warn("[FCM] Stale device token cleanup batch error:", err);
+          });
+        }
+        return {
+          delivered,
+          failed
+        };
+      }
+      /**
+       * Sends an immediate test notification bypassing category preference toggles.
+       */
+      async sendTestNotification(userId) {
+        return this.sendNotification(userId, {
+          title: "FocusFlow Notification Test",
+          body: "Push notifications are connected and working properly on your device!",
+          category: "test",
+          bypassPreferences: true,
+          targetTab: "settings",
+          tag: "test_notification"
+        });
+      }
+      /**
+       * Processes and dispatches scheduled notifications across users.
+       * Employs atomic notification_delivery_ledger claims for at-most-once idempotency.
+       */
+      async processScheduledNotifications() {
+        let dispatchedCount = 0;
+        let processedUsers = 0;
+        const rawDb = dbService.getRaw();
+        const userIdsSet = /* @__PURE__ */ new Set();
+        for (const u of rawDb.users || []) {
+          if (u.id && !u.id.startsWith("gst_")) {
+            userIdsSet.add(u.id);
+          }
+        }
+        if (hasServiceAccountCredentials() || this.customFirestore) {
+          try {
+            const usersSnap = await this.firestore.collection("users").get();
+            usersSnap.docs.forEach((d) => {
+              if (d.id && !d.id.startsWith("gst_")) {
+                userIdsSet.add(d.id);
+              }
+            });
+          } catch (err) {
+            console.warn("[FCM] Error discovering users in Firestore:", err);
+          }
+        }
+        const userIds = Array.from(userIdsSet);
+        const isAlreadyExistsError = (err) => {
+          if (!err || typeof err !== "object") return false;
+          const code = err.code;
+          const msg = String(err.message || "");
+          return code === 6 || code === "already-exists" || code === "ALREADY_EXISTS" || /already[-_ ]exists/i.test(msg);
+        };
+        for (const userId of userIds) {
+          const deviceStatus = await this.getDeviceStatus(userId);
+          if (!deviceStatus.enabled || deviceStatus.deviceCount === 0) continue;
+          processedUsers++;
+          let settings = dbService.getUserSettings(userId) || null;
+          let tasks = (rawDb.tasks || []).filter((t) => t.userId === userId && !t.deletedAt);
+          let bills = (rawDb.bills || []).filter((b) => b.userId === userId && !b.deletedAt);
+          let expenses = (rawDb.expenseTransactions || []).filter((e) => e.userId === userId && !e.deletedAt);
+          let focusSessions = (rawDb.focusSessions || []).filter((s) => s.userId === userId);
+          let categories = (rawDb.categories || []).filter(
+            (c) => c.userId === userId || c.userId === "usr_atif_default"
+          );
+          let savingsGoals = (rawDb.savingsGoals || []).filter((g) => g.userId === userId);
+          let habits = (rawDb.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
+          let studyRevisions = (rawDb.studyRevisions || []).filter((r) => r.userId === userId && !r.deletedAt);
+          let studyExams = (rawDb.studyExams || []).filter((e) => e.userId === userId && !e.deletedAt);
+          if (hasServiceAccountCredentials() || this.customFirestore) {
+            try {
+              const userRef = this.firestore.collection("users").doc(userId);
+              const settingsCol = userRef.collection("settings");
+              const safeGetCol = (colName) => typeof userRef.collection === "function" ? Promise.resolve(userRef.collection(colName)?.get?.()).catch(() => null) : Promise.resolve(null);
+              const safeGetSettingsDoc = (docId) => typeof settingsCol?.doc === "function" ? Promise.resolve(settingsCol.doc(docId)?.get?.()).catch(() => null) : Promise.resolve(null);
+              const [
+                tSnap,
+                bSnap,
+                eSnap,
+                fSnap,
+                hSnap,
+                srSnap,
+                seSnap,
+                defaultSnap,
+                legacySnap,
+                categoriesDoc,
+                savingsGoalsDoc
+              ] = await Promise.all([
+                safeGetCol("tasks"),
+                safeGetCol("bills"),
+                safeGetCol("expenses"),
+                safeGetCol("focus_sessions"),
+                safeGetCol("habits"),
+                safeGetCol("study_revisions"),
+                safeGetCol("study_exams"),
+                safeGetSettingsDoc("default"),
+                safeGetSettingsDoc("preferences"),
+                safeGetSettingsDoc("categories"),
+                safeGetSettingsDoc("savings_goals")
+              ]);
+              if (tSnap && Array.isArray(tSnap.docs) && (tSnap.docs.length > 0 || tasks.length === 0)) {
+                tasks = tSnap.docs.map((d) => d.data()).filter((t) => !t.deletedAt);
+              }
+              if (bSnap && Array.isArray(bSnap.docs) && (bSnap.docs.length > 0 || bills.length === 0)) {
+                bills = bSnap.docs.map((d) => d.data()).filter((b) => !b.deletedAt);
+              }
+              if (eSnap && Array.isArray(eSnap.docs) && (eSnap.docs.length > 0 || expenses.length === 0)) {
+                expenses = eSnap.docs.map((d) => d.data()).filter((e) => !e.deletedAt);
+              }
+              if (fSnap && Array.isArray(fSnap.docs) && (fSnap.docs.length > 0 || focusSessions.length === 0)) {
+                focusSessions = fSnap.docs.map((d) => d.data());
+              }
+              if (hSnap && Array.isArray(hSnap.docs) && (hSnap.docs.length > 0 || habits.length === 0)) {
+                habits = hSnap.docs.map((d) => d.data()).filter((h) => !h.deletedAt);
+              }
+              if (srSnap && Array.isArray(srSnap.docs) && (srSnap.docs.length > 0 || studyRevisions.length === 0)) {
+                studyRevisions = srSnap.docs.map((d) => d.data()).filter((r) => !r.deletedAt);
+              }
+              if (seSnap && Array.isArray(seSnap.docs) && (seSnap.docs.length > 0 || studyExams.length === 0)) {
+                studyExams = seSnap.docs.map((d) => d.data()).filter((e) => !e.deletedAt);
+              }
+              if (defaultSnap?.exists) {
+                settings = defaultSnap.data();
+              } else if (legacySnap?.exists) {
+                settings = legacySnap.data();
+              }
+              if (categoriesDoc?.exists && Array.isArray(categoriesDoc.data?.()?.items)) {
+                categories = categoriesDoc.data().items;
+              }
+              if (savingsGoalsDoc?.exists && Array.isArray(savingsGoalsDoc.data?.()?.items)) {
+                savingsGoals = savingsGoalsDoc.data().items;
+              }
+            } catch (err) {
+              console.warn(`[FCM] Error loading Firestore records for ${userId}:`, err);
+            }
+          }
+          const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
+          const now = /* @__PURE__ */ new Date();
+          const userTodayStr = getTodayDateString(userTimezone);
+          const currentMonthKey = userTodayStr.slice(0, 7);
+          const monthlyExpenses = expenses.filter(
+            (e) => typeof e?.date === "string" && e.date.startsWith(currentMonthKey)
+          );
+          const monthlyExpensesPaise = monthlyExpenses.reduce(
+            (sum, e) => sum + (Number(e.amountPaise) || 0),
+            0
+          );
+          const todayExpensesPaise = expenses.filter((e) => e?.date === userTodayStr).reduce((sum, e) => sum + (Number(e.amountPaise) || 0), 0);
+          const todayFocusSeconds = focusSessions.filter((s) => {
+            if (!s || !s.completed || s.mode !== "work" || !s.startedAt) return false;
+            try {
+              return formatDateInTimezone(s.startedAt, userTimezone) === userTodayStr;
+            } catch {
+              return false;
+            }
+          }).reduce((sum, s) => {
+            const secs = typeof s.durationSeconds === "number" ? s.durationSeconds : Math.round((Number(s.durationMinutes) || 0) * 60);
+            return sum + Math.max(0, secs);
+          }, 0);
+          const categoryMap = {};
+          for (const exp of monthlyExpenses) {
+            const cat = categories.find((c) => c.id === exp.categoryId);
+            const catId = exp.categoryId || "other";
+            if (!categoryMap[catId]) {
+              categoryMap[catId] = {
+                categoryId: catId,
+                name: cat?.name || (exp.type === "fixed" ? "Fixed Expense" : "Uncategorized"),
+                color: cat?.color || "#94a3b8",
+                amountPaise: 0
+              };
+            }
+            categoryMap[catId].amountPaise += Number(exp.amountPaise) || 0;
+          }
+          const dashboard = {
+            todayFocusMinutes: Math.round(todayFocusSeconds / 60),
+            completedPomodoroSessions: 0,
+            focusStreakDays: 0,
+            todayExpensesPaise,
+            monthlyIncomePaise: 0,
+            monthlyExpensesPaise,
+            fixedExpensesPaise: monthlyExpenses.filter((e) => e.type === "fixed").reduce((sum, e) => sum + (Number(e.amountPaise) || 0), 0),
+            variableExpensesPaise: monthlyExpenses.filter((e) => e.type === "variable").reduce((sum, e) => sum + (Number(e.amountPaise) || 0), 0),
+            remainingBalancePaise: -monthlyExpensesPaise,
+            paidBillsCount: bills.filter((b) => b.status === "PAID").length,
+            unpaidBillsCount: bills.filter((b) => b.status === "UNPAID" || b.status === "OVERDUE").length,
+            totalPaidAmountPaise: 0,
+            totalUnpaidAmountPaise: 0,
+            upcomingPayments: [],
+            recentTransactions: []
+          };
+          const financeSummary = {
+            filter: "month",
+            startDate: `${currentMonthKey}-01`,
+            endDate: userTodayStr,
+            totalIncomePaise: 0,
+            totalExpensePaise: monthlyExpensesPaise,
+            fixedExpensesPaise: dashboard.fixedExpensesPaise,
+            variableExpensesPaise: dashboard.variableExpensesPaise,
+            remainingBalancePaise: -monthlyExpensesPaise,
+            totalPaidAmountPaise: 0,
+            totalUnpaidAmountPaise: 0,
+            paidBillsCount: dashboard.paidBillsCount,
+            unpaidBillsCount: dashboard.unpaidBillsCount,
+            categoryBreakdown: Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise),
+            monthlyTrend: []
+          };
+          const items = evaluateDeterministicNotifications({
+            settings: settings || null,
+            tasks,
+            bills,
+            dashboard,
+            financeSummary,
+            expenses,
+            savingsGoals,
+            habits,
+            studyRevisions,
+            studyExams,
+            now
+          });
+          for (const item of items) {
+            const entryId = `${item.category}_${item.id}_${userTodayStr}`;
+            const ledgerRef = this.firestore.collection("users").doc(userId).collection("notification_delivery_ledger").doc(entryId);
+            const canAtomicCreate = typeof ledgerRef.create === "function";
+            if (canAtomicCreate) {
+              try {
+                await ledgerRef.create({
+                  entryId,
+                  category: item.category,
+                  title: item.title,
+                  body: item.message,
+                  targetTab: item.targetTab,
+                  claimedAt: (/* @__PURE__ */ new Date()).toISOString(),
+                  status: "claiming"
+                });
+              } catch (claimErr) {
+                if (isAlreadyExistsError(claimErr)) {
+                  continue;
+                }
+                throw claimErr;
+              }
+            } else {
+              const existing = await ledgerRef.get();
+              if (existing.exists) {
+                continue;
+              }
+            }
+            let res;
+            try {
+              res = await this.sendNotification(userId, {
+                title: item.title,
+                body: item.message,
+                category: item.category,
+                targetTab: item.targetTab,
+                tag: entryId
+              });
+            } catch (sendErr) {
+              if (canAtomicCreate && typeof ledgerRef.delete === "function") {
+                await ledgerRef.delete().catch(() => {
+                });
+              }
+              throw sendErr;
+            }
+            if (res.delivered > 0) {
+              dispatchedCount += res.delivered;
+              const sentPayload = {
+                entryId,
+                category: item.category,
+                title: item.title,
+                body: item.message,
+                targetTab: item.targetTab,
+                deliveredAt: (/* @__PURE__ */ new Date()).toISOString(),
+                status: "sent"
+              };
+              if (canAtomicCreate && typeof ledgerRef.update === "function") {
+                await ledgerRef.update(sentPayload);
+              } else {
+                await ledgerRef.set(sentPayload);
+              }
+            } else if (res.skipped && canAtomicCreate) {
+              const skippedPayload = {
+                entryId,
+                category: item.category,
+                status: "skipped",
+                updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+              };
+              if (typeof ledgerRef.update === "function") {
+                await ledgerRef.update(skippedPayload);
+              } else {
+                await ledgerRef.set(skippedPayload, { merge: true });
+              }
+            } else if (canAtomicCreate && typeof ledgerRef.delete === "function") {
+              await ledgerRef.delete().catch(() => {
+              });
+            }
+          }
+          const snoozedCount = await smartNotificationService.dispatchDueSnoozedNotifications(userId, now).catch(() => 0);
+          const digestRes = await smartNotificationService.dispatchDueDigests(userId, now).catch(() => ({
+            dailySent: false,
+            weeklySent: false
+          }));
+          dispatchedCount += snoozedCount + (digestRes.dailySent ? 1 : 0) + (digestRes.weeklySent ? 1 : 0);
+        }
+        return { processedUsers, dispatchedCount };
+      }
+    };
+    pushNotificationService = new PushNotificationService();
+  }
+});
+
+// src/lib/notificationPreferences.ts
+function createDefaultSmartNotificationPreferences(timezone = "Asia/Kolkata") {
+  return {
+    schemaVersion: 1,
+    masterPushEnabled: false,
+    inAppEnabled: true,
+    soundEnabled: true,
+    reminderLeadMinutes: 30,
+    quietHours: {
+      enabled: false,
+      startHour: 22,
+      endHour: 7,
+      timezone
+    },
+    privacyMode: "full",
+    digest: {
+      dailySummary: false,
+      weeklySummary: false,
+      missedReminders: false,
+      studyRevisionSummary: false,
+      rpgAchievementsSummary: false
+    },
+    antiSpam: {
+      maxPerHour: 12,
+      groupLowPriority: true
+    },
+    categories: {
+      study: { inApp: true, push: false },
+      focus: { inApp: true, push: false },
+      rpg: { inApp: true, push: false },
+      fitness: { inApp: true, push: false },
+      finance: { inApp: true, push: false },
+      social: { inApp: true, push: false }
+    },
+    updatedAt: (/* @__PURE__ */ new Date(0)).toISOString()
+  };
+}
+function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
+  const base = createDefaultSmartNotificationPreferences(timezone);
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw;
+  const categories = { ...base.categories };
+  if (r.categories && typeof r.categories === "object") {
+    for (const cat of SMART_NOTIFICATION_CATEGORIES) {
+      const entry = r.categories[cat];
+      if (entry && typeof entry === "object") {
+        categories[cat] = {
+          inApp: typeof entry.inApp === "boolean" ? entry.inApp : base.categories[cat].inApp,
+          push: typeof entry.push === "boolean" ? entry.push : base.categories[cat].push
+        };
+      }
+    }
+  }
+  const qh = r.quietHours;
+  const startHour = qh && typeof qh.startHour === "number" && Number.isInteger(qh.startHour) && qh.startHour >= 0 && qh.startHour <= 23 ? qh.startHour : base.quietHours.startHour;
+  const endHour = qh && typeof qh.endHour === "number" && Number.isInteger(qh.endHour) && qh.endHour >= 0 && qh.endHour <= 23 ? qh.endHour : base.quietHours.endHour;
+  return {
+    schemaVersion: 1,
+    masterPushEnabled: typeof r.masterPushEnabled === "boolean" ? r.masterPushEnabled : base.masterPushEnabled,
+    inAppEnabled: typeof r.inAppEnabled === "boolean" ? r.inAppEnabled : base.inAppEnabled,
+    soundEnabled: typeof r.soundEnabled === "boolean" ? r.soundEnabled : base.soundEnabled,
+    reminderLeadMinutes: typeof r.reminderLeadMinutes === "number" && r.reminderLeadMinutes >= 5 && r.reminderLeadMinutes <= 1440 ? Math.round(r.reminderLeadMinutes) : base.reminderLeadMinutes,
+    quietHours: {
+      enabled: Boolean(qh?.enabled),
+      startHour,
+      endHour,
+      timezone: typeof qh?.timezone === "string" && qh.timezone.trim() ? qh.timezone.trim() : timezone
+    },
+    privacyMode: r.privacyMode === "generic" ? "generic" : base.privacyMode,
+    digest: {
+      dailySummary: Boolean(r.digest?.dailySummary),
+      weeklySummary: Boolean(r.digest?.weeklySummary),
+      missedReminders: Boolean(r.digest?.missedReminders),
+      studyRevisionSummary: Boolean(r.digest?.studyRevisionSummary),
+      rpgAchievementsSummary: Boolean(r.digest?.rpgAchievementsSummary)
+    },
+    antiSpam: {
+      maxPerHour: typeof r.antiSpam?.maxPerHour === "number" && r.antiSpam.maxPerHour >= 1 && r.antiSpam.maxPerHour <= 100 ? Math.round(r.antiSpam.maxPerHour) : base.antiSpam.maxPerHour,
+      groupLowPriority: typeof r.antiSpam?.groupLowPriority === "boolean" ? r.antiSpam.groupLowPriority : base.antiSpam.groupLowPriority
+    },
+    categories,
+    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function getHourInTimezone(date, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric",
+      hour12: false,
+      timeZone: timezone || "UTC"
+    }).formatToParts(date);
+    const hourPart = parts.find((p) => p.type === "hour")?.value;
+    const parsed = Number(hourPart);
+    if (Number.isFinite(parsed)) {
+      return parsed === 24 ? 0 : parsed;
+    }
+  } catch {
+  }
+  return date.getUTCHours();
+}
+function isWithinQuietHours2(prefs, now = /* @__PURE__ */ new Date()) {
+  if (!prefs.quietHours.enabled) return false;
+  const { startHour, endHour, timezone } = prefs.quietHours;
+  if (startHour === endHour) return false;
+  const hour = getHourInTimezone(now, timezone);
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
+function evaluateNotificationDelivery(prefs, category, now = /* @__PURE__ */ new Date()) {
+  const catPref = prefs.categories[category] ?? { inApp: true, push: false };
+  const allowInApp = prefs.inAppEnabled && catPref.inApp;
+  if (!prefs.masterPushEnabled) {
+    return { allowInApp, allowPush: false, reason: "master_push_disabled" };
+  }
+  if (!catPref.push) {
+    return { allowInApp, allowPush: false, reason: "category_push_disabled" };
+  }
+  if (isWithinQuietHours2(prefs, now)) {
+    return { allowInApp, allowPush: false, reason: "quiet_hours" };
+  }
+  return { allowInApp, allowPush: true };
+}
+function buildNotificationDeepLink(targetTab, targetSubId) {
+  const cleanTab = (targetTab || "dashboard").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (targetSubId && targetSubId.trim()) {
+    return `/?tab=${encodeURIComponent(cleanTab)}&ref=${encodeURIComponent(targetSubId.trim())}#${cleanTab}`;
+  }
+  return `/?tab=${encodeURIComponent(cleanTab)}#${cleanTab}`;
+}
+var SMART_NOTIFICATION_CATEGORIES;
+var init_notificationPreferences = __esm({
+  "src/lib/notificationPreferences.ts"() {
+    SMART_NOTIFICATION_CATEGORIES = [
+      "study",
+      "focus",
+      "rpg",
+      "fitness",
+      "finance",
+      "social"
+    ];
+  }
+});
+
+// src/lib/notificationIntelligence.ts
+function resolveNotificationPriority(category, eventType, explicitPriority) {
+  if (explicitPriority) return explicitPriority;
+  if (eventType.includes("security") || eventType.includes("account_alert")) {
+    return "critical";
+  }
+  if (category === "finance" && (eventType.includes("withdrawal") || eventType.includes("budget_100") || eventType.includes("overspent") || eventType.includes("deadline"))) {
+    return "high";
+  }
+  if (eventType.includes("milestone") || eventType.includes("achievement") || eventType.includes("badge") || eventType.includes("digest")) {
+    return "low";
+  }
+  return "normal";
+}
+function getAndroidChannelId(category, priority) {
+  if (priority === "critical") return "ff_security_critical";
+  return `ff_${category}`;
+}
+function applyNotificationPrivacyPreview(params) {
+  if (params.privacyMode !== "generic") {
+    return { title: params.title, body: params.body };
+  }
+  const labels = {
+    study: "Study update",
+    focus: "Focus update",
+    rpg: "RPG progress update",
+    fitness: "Fitness update",
+    finance: "Finance activity update",
+    social: "Social message or invite"
+  };
+  return {
+    title: "FocusFlow",
+    body: `New ${labels[params.category]}. Open FocusFlow to view details.`
+  };
+}
+function isNotificationExpired(record, now = /* @__PURE__ */ new Date()) {
+  if (record.lifecycleState === "expired") return true;
+  if (!record.expiresAt) return false;
+  const expMs = Date.parse(record.expiresAt);
+  return Number.isFinite(expMs) && expMs <= now.getTime();
+}
+function computeSnoozeUntilIso(option, now = /* @__PURE__ */ new Date()) {
+  if (option === "10m") {
+    return new Date(now.getTime() + 10 * 6e4).toISOString();
+  }
+  if (option === "30m") {
+    return new Date(now.getTime() + 30 * 6e4).toISOString();
+  }
+  return new Date(now.getTime() + 24 * 60 * 6e4).toISOString();
+}
+function generateDigestSummary(params) {
+  const { kind, notifications, prefs } = params;
+  const now = params.now ?? /* @__PURE__ */ new Date();
+  const countsByCategory = {
+    study: 0,
+    focus: 0,
+    rpg: 0,
+    fitness: 0,
+    finance: 0,
+    social: 0
+  };
+  if (kind === "daily" && !prefs.digest.dailySummary) {
+    return { eligible: false, reason: "daily_digest_disabled", title: "", body: "", countsByCategory };
+  }
+  if (kind === "weekly" && !prefs.digest.weeklySummary) {
+    return { eligible: false, reason: "weekly_digest_disabled", title: "", body: "", countsByCategory };
+  }
+  const lookbackMs = (kind === "daily" ? 24 : 7 * 24) * 60 * 6e4;
+  const cutoff = now.getTime() - lookbackMs;
+  let total = 0;
+  for (const n of notifications) {
+    if (!n || isNotificationExpired(n, now)) continue;
+    if (!prefs.categories[n.category]?.inApp) continue;
+    const createdMs = Date.parse(n.createdAt);
+    if (Number.isFinite(createdMs) && createdMs < cutoff) continue;
+    countsByCategory[n.category] += 1;
+    total += 1;
+  }
+  if (total === 0) {
+    return { eligible: false, reason: "no_items_in_window", title: "", body: "", countsByCategory };
+  }
+  const summaryParts = Object.entries(countsByCategory).filter(([, count]) => count > 0).map(([cat, count]) => `${cat}: ${count}`);
+  return {
+    eligible: true,
+    title: kind === "daily" ? "Daily FocusFlow Digest" : "Weekly Productivity Digest",
+    body: `${total} update${total === 1 ? "" : "s"} (${summaryParts.join(", ")}).`,
+    countsByCategory
+  };
+}
+var init_notificationIntelligence = __esm({
+  "src/lib/notificationIntelligence.ts"() {
+  }
+});
+
+// server/services/smartNotificationService.ts
+import crypto6 from "crypto";
+var memoryPreferences, memoryNotifications, memoryDuplicatesPrevented, memoryHourlyPushBuckets, SmartNotificationService, smartNotificationService;
+var init_smartNotificationService = __esm({
+  "server/services/smartNotificationService.ts"() {
+    init_firebaseAdmin();
+    init_pushNotificationService();
+    init_notificationPreferences();
+    init_notificationIntelligence();
+    init_dateTime2();
+    memoryPreferences = /* @__PURE__ */ new Map();
+    memoryNotifications = /* @__PURE__ */ new Map();
+    memoryDuplicatesPrevented = /* @__PURE__ */ new Map();
+    memoryHourlyPushBuckets = /* @__PURE__ */ new Map();
+    SmartNotificationService = class {
+      constructor() {
+        this.customFirestore = null;
+        this.customPushSender = null;
+      }
+      setFirestoreForTesting(db) {
+        this.customFirestore = db;
+      }
+      setPushSenderForTesting(sender) {
+        this.customPushSender = sender;
+      }
+      get useFirestore() {
+        return Boolean(this.customFirestore || hasServiceAccountCredentials());
+      }
+      get firestore() {
+        return this.customFirestore || getAdminFirestore();
+      }
+      getMemoryUserMap(ownerUid) {
+        let userMap = memoryNotifications.get(ownerUid);
+        if (!userMap) {
+          userMap = /* @__PURE__ */ new Map();
+          memoryNotifications.set(ownerUid, userMap);
+        }
+        return userMap;
+      }
+      async getPreferences(ownerUid) {
+        if (!ownerUid || ownerUid.startsWith("gst_")) {
+          return normalizeSmartNotificationPreferences(null);
+        }
+        if (this.useFirestore) {
+          try {
+            const doc = await this.firestore.collection("users").doc(ownerUid).collection("notificationPreferences").doc("default").get();
+            if (doc.exists) {
+              return normalizeSmartNotificationPreferences(doc.data());
+            }
+          } catch {
+          }
+        }
+        return memoryPreferences.get(ownerUid) ?? normalizeSmartNotificationPreferences(null);
+      }
+      async updatePreferences(ownerUid, patch) {
+        if (!ownerUid || ownerUid.startsWith("gst_")) {
+          throw new Error("Authenticated user required to update notification preferences");
+        }
+        const existing = await this.getPreferences(ownerUid);
+        const mergedRaw = {
+          ...existing,
+          ...patch,
+          quietHours: {
+            ...existing.quietHours,
+            ...patch?.quietHours || {}
+          },
+          categories: {
+            ...existing.categories,
+            ...patch?.categories || {}
+          },
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        const next = normalizeSmartNotificationPreferences(mergedRaw, existing.quietHours.timezone);
+        memoryPreferences.set(ownerUid, next);
+        if (this.useFirestore) {
+          await this.firestore.collection("users").doc(ownerUid).collection("notificationPreferences").doc("default").set(next, { merge: true });
+        }
+        return next;
+      }
+      buildDeterministicId(ownerUid, idempotencyKey) {
+        return `ntf_${crypto6.createHash("sha256").update(`${ownerUid}:${idempotencyKey}`).digest("hex").slice(0, 28)}`;
+      }
+      async dispatchNotification(input) {
+        const { ownerUid, category, eventType, title, body, targetTab, targetSubId, idempotencyKey } = input;
+        if (!ownerUid || ownerUid.startsWith("gst_")) {
+          return { sent: false, skippedReason: "guest_user" };
+        }
+        if (!idempotencyKey || !idempotencyKey.trim()) {
+          return { sent: false, skippedReason: "missing_idempotency_key" };
+        }
+        if (input.actorUid && input.actorUid === ownerUid && !input.bypassSelfGuard) {
+          return { sent: false, skippedReason: "self_action_suppressed" };
+        }
+        const notifId = this.buildDeterministicId(ownerUid, idempotencyKey.trim());
+        const now = input.now ?? /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const priority = resolveNotificationPriority(category, eventType, input.priority);
+        if (input.validateTarget) {
+          const stillValid = await Promise.resolve(input.validateTarget()).catch(() => false);
+          if (!stillValid) {
+            return { sent: false, skippedReason: "target_no_longer_valid" };
+          }
+        }
+        if (this.useFirestore) {
+          const existingSnap = await this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notifId).get();
+          if (existingSnap.exists) {
+            memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
+            return { sent: false, duplicate: true, record: existingSnap.data() };
+          }
+        } else {
+          const existingMem = this.getMemoryUserMap(ownerUid).get(notifId);
+          if (existingMem) {
+            memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
+            return { sent: false, duplicate: true, record: existingMem };
+          }
+        }
+        const prefs = await this.getPreferences(ownerUid);
+        const decision = evaluateNotificationDelivery(prefs, category, now);
+        if (!decision.allowInApp && !decision.allowPush) {
+          return { sent: false, skippedReason: decision.reason || "disabled_by_preferences" };
+        }
+        let suppressPushForSpam = false;
+        if (priority !== "critical" && decision.allowPush) {
+          if (input.activeFeatureTab && input.activeFeatureTab === targetTab) {
+            suppressPushForSpam = true;
+          } else {
+            const claimed = await this.claimHourlyPushSlot(ownerUid, prefs.antiSpam.maxPerHour, now);
+            if (!claimed) {
+              suppressPushForSpam = true;
+            }
+          }
+        }
+        let deliveryStatus = "in_app_only";
+        let lifecycleState = "queued";
+        let pushDelivered = 0;
+        if (decision.allowPush && !suppressPushForSpam) {
+          const pushPreview = applyNotificationPrivacyPreview({
+            category,
+            title,
+            body,
+            privacyMode: prefs.privacyMode
+          });
+          try {
+            const sender = this.customPushSender ?? ((uid, payload) => pushNotificationService.sendNotification(uid, payload));
+            const pushRes = await sender(ownerUid, {
+              title: pushPreview.title,
+              body: pushPreview.body,
+              targetTab,
+              tag: `${category}:${eventType}`,
+              bypassPreferences: true,
+              data: {
+                notificationId: notifId,
+                category,
+                eventType,
+                priority,
+                androidChannelId: getAndroidChannelId(category, priority),
+                targetTab,
+                ...targetSubId ? { targetSubId } : {},
+                url: buildNotificationDeepLink(targetTab, targetSubId)
+              }
+            });
+            pushDelivered = pushRes.delivered || 0;
+            if (pushRes.delivered > 0) {
+              deliveryStatus = "push_sent";
+              lifecycleState = "sent_to_fcm";
+            } else if (pushRes.failed > 0) {
+              deliveryStatus = "push_failed";
+              lifecycleState = "failed";
+            } else {
+              deliveryStatus = "push_skipped";
+              lifecycleState = "queued";
+            }
+          } catch {
+            deliveryStatus = "push_failed";
+            lifecycleState = "failed";
+          }
+        } else {
+          deliveryStatus = decision.reason || suppressPushForSpam ? "push_skipped" : "in_app_only";
+        }
+        if (!decision.allowInApp) {
+          return { sent: pushDelivered > 0, pushDelivered };
+        }
+        const ttlSeconds = typeof input.ttlSeconds === "number" && input.ttlSeconds > 0 ? input.ttlSeconds : 7 * 86400;
+        const expiresAt = new Date(now.getTime() + ttlSeconds * 1e3).toISOString();
+        const record = {
+          id: notifId,
+          ownerUid,
+          category,
+          eventType,
+          priority,
+          lifecycleState,
+          title: title.slice(0, 140),
+          body: body.slice(0, 360),
+          severity: input.severity ?? "info",
+          read: false,
+          readAt: null,
+          openedAt: null,
+          expiresAt,
+          snoozedUntil: null,
+          targetTab,
+          ...targetSubId ? { targetSubId } : {},
+          deepLinkUrl: buildNotificationDeepLink(targetTab, targetSubId),
+          idempotencyKey: idempotencyKey.trim(),
+          deliveryStatus,
+          createdAt: nowIso
+        };
+        if (this.useFirestore) {
+          await this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notifId).set(record, { merge: false });
+        } else {
+          this.getMemoryUserMap(ownerUid).set(notifId, record);
+        }
+        return { sent: true, record, pushDelivered };
+      }
+      async listNotifications(ownerUid, opts) {
+        if (!ownerUid || ownerUid.startsWith("gst_")) {
+          return { items: [], unreadCount: 0, hasMore: false };
+        }
+        const limit = Math.max(1, Math.min(100, opts?.limit ?? 25));
+        let all = [];
+        if (this.useFirestore) {
+          const snap = await this.firestore.collection("users").doc(ownerUid).collection("notifications").orderBy("createdAt", "desc").limit(200).get();
+          all = snap.docs.map((d) => d.data());
+        } else {
+          all = Array.from(this.getMemoryUserMap(ownerUid).values()).sort(
+            (a, b) => b.createdAt.localeCompare(a.createdAt)
+          );
+        }
+        const unreadCount = all.filter((n) => !n.read).length;
+        const filtered = all.filter((n) => {
+          if (opts?.unreadOnly && n.read) return false;
+          if (opts?.category === "unread" && n.read) return false;
+          if (opts?.category && opts.category !== "all" && opts.category !== "unread" && n.category !== opts.category) {
+            return false;
+          }
+          if (opts?.beforeCreatedAt && n.createdAt >= opts.beforeCreatedAt) return false;
+          return true;
+        });
+        const items = filtered.slice(0, limit);
+        return {
+          items,
+          unreadCount,
+          hasMore: filtered.length > limit
+        };
+      }
+      async markAsRead(ownerUid, notificationId) {
+        if (!ownerUid || ownerUid.startsWith("gst_") || !notificationId) return false;
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        if (this.useFirestore) {
+          const ref = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notificationId);
+          const snap = await ref.get();
+          if (!snap.exists) return false;
+          await ref.update({ read: true, readAt: nowIso });
+          return true;
+        }
+        const mem = this.getMemoryUserMap(ownerUid).get(notificationId);
+        if (!mem) return false;
+        this.getMemoryUserMap(ownerUid).set(notificationId, { ...mem, read: true, readAt: nowIso });
+        return true;
+      }
+      async markAllAsRead(ownerUid) {
+        if (!ownerUid || ownerUid.startsWith("gst_")) return 0;
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        if (this.useFirestore) {
+          const snap = await this.firestore.collection("users").doc(ownerUid).collection("notifications").where("read", "==", false).limit(200).get();
+          if (snap.empty) return 0;
+          const batch = this.firestore.batch();
+          for (const doc of snap.docs) {
+            batch.update(doc.ref, { read: true, readAt: nowIso });
+          }
+          await batch.commit();
+          return snap.size;
+        }
+        const map = this.getMemoryUserMap(ownerUid);
+        let count = 0;
+        for (const [id, rec] of map.entries()) {
+          if (!rec.read) {
+            map.set(id, { ...rec, read: true, readAt: nowIso });
+            count += 1;
+          }
+        }
+        return count;
+      }
+      async deleteNotification(ownerUid, notificationId) {
+        if (!ownerUid || ownerUid.startsWith("gst_") || !notificationId) return false;
+        if (this.useFirestore) {
+          const ref = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notificationId);
+          const snap = await ref.get();
+          if (!snap.exists) return false;
+          await ref.delete();
+          return true;
+        }
+        return this.getMemoryUserMap(ownerUid).delete(notificationId);
+      }
+      async clearAllNotifications(ownerUid) {
+        if (!ownerUid || ownerUid.startsWith("gst_")) return 0;
+        if (this.useFirestore) {
+          const snap = await this.firestore.collection("users").doc(ownerUid).collection("notifications").limit(200).get();
+          if (snap.empty) return 0;
+          const batch = this.firestore.batch();
+          for (const doc of snap.docs) {
+            batch.delete(doc.ref);
+          }
+          await batch.commit();
+          return snap.size;
+        }
+        const map = this.getMemoryUserMap(ownerUid);
+        const count = map.size;
+        map.clear();
+        return count;
+      }
+      async markAsOpened(ownerUid, notificationId) {
+        if (!ownerUid || ownerUid.startsWith("gst_") || !notificationId) return false;
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        if (this.useFirestore) {
+          const ref = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notificationId);
+          const snap = await ref.get();
+          if (!snap.exists) return false;
+          await ref.update({
+            read: true,
+            readAt: snap.data()?.readAt || nowIso,
+            openedAt: snap.data()?.openedAt || nowIso,
+            lifecycleState: "opened"
+          });
+          return true;
+        }
+        const mem = this.getMemoryUserMap(ownerUid).get(notificationId);
+        if (!mem) return false;
+        this.getMemoryUserMap(ownerUid).set(notificationId, {
+          ...mem,
+          read: true,
+          readAt: mem.readAt || nowIso,
+          openedAt: mem.openedAt || nowIso,
+          lifecycleState: "opened"
+        });
+        return true;
+      }
+      async snoozeNotification(ownerUid, notificationId, option, now = /* @__PURE__ */ new Date()) {
+        if (!ownerUid || ownerUid.startsWith("gst_") || !notificationId) return null;
+        const snoozedUntil = computeSnoozeUntilIso(option, now);
+        if (this.useFirestore) {
+          const ref = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notificationId);
+          const snap = await ref.get();
+          if (!snap.exists) return null;
+          await ref.update({ snoozedUntil });
+          return { ...snap.data(), snoozedUntil };
+        }
+        const mem = this.getMemoryUserMap(ownerUid).get(notificationId);
+        if (!mem) return null;
+        const updated = { ...mem, snoozedUntil };
+        this.getMemoryUserMap(ownerUid).set(notificationId, updated);
+        return updated;
+      }
+      async getAnalytics(ownerUid, now = /* @__PURE__ */ new Date()) {
+        const byCategory = {
+          study: { attempted: 0, opened: 0 },
+          focus: { attempted: 0, opened: 0 },
+          rpg: { attempted: 0, opened: 0 },
+          fitness: { attempted: 0, opened: 0 },
+          finance: { attempted: 0, opened: 0 },
+          social: { attempted: 0, opened: 0 }
+        };
+        const { items } = await this.listNotifications(ownerUid, { limit: 100 });
+        let fcmAccepted = 0;
+        let failed = 0;
+        let opened = 0;
+        let expired = 0;
+        for (const item of items) {
+          byCategory[item.category].attempted += 1;
+          if (item.deliveryStatus === "push_sent") fcmAccepted += 1;
+          if (item.deliveryStatus === "push_failed" || item.lifecycleState === "failed") failed += 1;
+          if (item.lifecycleState === "opened" || item.openedAt) {
+            opened += 1;
+            byCategory[item.category].opened += 1;
+          }
+          if (isNotificationExpired(item, now)) expired += 1;
+        }
+        return {
+          attempted: items.length,
+          fcmAccepted,
+          failed,
+          opened,
+          expired,
+          duplicatesPrevented: memoryDuplicatesPrevented.get(ownerUid) || 0,
+          byCategory
+        };
+      }
+      /**
+       * Race-safe hourly push slot claimer:
+       * - In Firestore mode: uses runTransaction on notification_rate_limits/{hourBucket}.
+       * - In memory mode: performs synchronous check-and-increment before any await.
+       */
+      async claimHourlyPushSlot(ownerUid, maxPerHour, now = /* @__PURE__ */ new Date()) {
+        const hourBucket = now.toISOString().slice(0, 13);
+        if (this.useFirestore && typeof this.firestore.runTransaction === "function") {
+          const ref = this.firestore.collection("users").doc(ownerUid).collection("notification_rate_limits").doc(hourBucket);
+          return await this.firestore.runTransaction(async (tx) => {
+            const snap = await tx.get(ref);
+            const current2 = snap.exists ? Number(snap.data()?.count || 0) : 0;
+            if (current2 >= maxPerHour) {
+              return false;
+            }
+            tx.set(ref, { hourBucket, count: current2 + 1, updatedAt: now.toISOString() }, { merge: true });
+            return true;
+          });
+        }
+        const memKey = `${ownerUid}:${hourBucket}`;
+        const current = memoryHourlyPushBuckets.get(memKey) || 0;
+        if (current >= maxPerHour) {
+          return false;
+        }
+        memoryHourlyPushBuckets.set(memKey, current + 1);
+        return true;
+      }
+      async dispatchDueSnoozedNotifications(ownerUid, now = /* @__PURE__ */ new Date()) {
+        const { items } = await this.listNotifications(ownerUid, { limit: 100 });
+        let dispatched = 0;
+        for (const item of items) {
+          if (!item.snoozedUntil || item.read || isNotificationExpired(item, now)) continue;
+          const snoozeMs = Date.parse(item.snoozedUntil);
+          if (!Number.isFinite(snoozeMs) || snoozeMs > now.getTime()) continue;
+          const snoozeStamp = item.snoozedUntil;
+          if (this.useFirestore) {
+            await this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(item.id).update({ snoozedUntil: null }).catch(() => {
+            });
+          } else {
+            const mem = this.getMemoryUserMap(ownerUid).get(item.id);
+            if (mem) {
+              this.getMemoryUserMap(ownerUid).set(item.id, { ...mem, snoozedUntil: null });
+            }
+          }
+          const res = await this.dispatchNotification({
+            ownerUid,
+            category: item.category,
+            eventType: `${item.eventType}_snoozed`,
+            priority: item.priority,
+            title: `Reminder: ${item.title}`,
+            body: item.body,
+            severity: item.severity,
+            targetTab: item.targetTab,
+            targetSubId: item.targetSubId,
+            idempotencyKey: `snooze_fire:${item.id}:${snoozeStamp}`,
+            bypassSelfGuard: true,
+            now
+          });
+          if (res.sent) dispatched += 1;
+        }
+        return dispatched;
+      }
+      async dispatchDueDigests(ownerUid, now = /* @__PURE__ */ new Date()) {
+        const prefs = await this.getPreferences(ownerUid);
+        if (!prefs.digest.dailySummary && !prefs.digest.weeklySummary) {
+          return { dailySent: false, weeklySent: false };
+        }
+        const { items } = await this.listNotifications(ownerUid, { limit: 100 });
+        const tz = prefs.quietHours.timezone || "Asia/Kolkata";
+        const localDateKey = formatDateInTimezone(now, tz);
+        let dailySent = false;
+        let weeklySent = false;
+        if (prefs.digest.dailySummary) {
+          const digest = generateDigestSummary({ kind: "daily", notifications: items, prefs, now });
+          if (digest.eligible) {
+            const res = await this.dispatchNotification({
+              ownerUid,
+              category: "study",
+              eventType: "daily_digest",
+              priority: "low",
+              title: digest.title,
+              body: digest.body,
+              targetTab: "dashboard",
+              idempotencyKey: `digest:daily:${localDateKey}`,
+              bypassSelfGuard: true,
+              now
+            });
+            dailySent = Boolean(res.sent);
+          }
+        }
+        if (prefs.digest.weeklySummary) {
+          const digest = generateDigestSummary({ kind: "weekly", notifications: items, prefs, now });
+          if (digest.eligible) {
+            const dayNum = Number(localDateKey.slice(8, 10)) || 1;
+            const weekBucket = `${localDateKey.slice(0, 7)}-W${Math.ceil(dayNum / 7)}`;
+            const res = await this.dispatchNotification({
+              ownerUid,
+              category: "study",
+              eventType: "weekly_digest",
+              priority: "low",
+              title: digest.title,
+              body: digest.body,
+              targetTab: "dashboard",
+              idempotencyKey: `digest:weekly:${weekBucket}`,
+              bypassSelfGuard: true,
+              now
+            });
+            weeklySent = Boolean(res.sent);
+          }
+        }
+        return { dailySent, weeklySent };
+      }
+    };
+    smartNotificationService = new SmartNotificationService();
+  }
+});
+
 // server/vaultBackendService.ts
 var vaultBackendService_exports = {};
 __export(vaultBackendService_exports, {
@@ -5385,7 +7223,7 @@ __export(vaultBackendService_exports, {
   resolveServiceAccount: () => resolveServiceAccount,
   vaultBackendService: () => vaultBackendService
 });
-import crypto5 from "crypto";
+import crypto7 from "crypto";
 import fs4 from "fs";
 import path4 from "path";
 function __setServiceAccountForTesting(sa) {
@@ -5620,7 +7458,7 @@ async function getGoogleOAuthAccessToken(sa) {
   const headerB64 = Buffer.from(JSON.stringify(header)).toString("base64url");
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const unsignedToken = `${headerB64}.${payloadB64}`;
-  const signer = crypto5.createSign("RSA-SHA256");
+  const signer = crypto7.createSign("RSA-SHA256");
   signer.update(unsignedToken);
   signer.end();
   const signature = signer.sign(sa.private_key, "base64url");
@@ -5750,6 +7588,7 @@ var init_vaultBackendService = __esm({
     init_db();
     init_firebaseAdmin();
     init_vaultIntelligence();
+    init_smartNotificationService();
     VaultServiceError = class extends Error {
       constructor(message, status = 400, code = "VAULT_ERROR") {
         super(message);
@@ -6707,7 +8546,7 @@ var init_vaultBackendService = __esm({
           );
         }
         const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
-        const settlementId = reqId ? `vstl_${crypto5.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
+        const settlementId = reqId ? `vstl_${crypto7.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}`;
         const adminDb = getAdminFirestore();
         const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
         const settleRef = vaultRef.collection("settlements").doc(settlementId);
@@ -6785,7 +8624,7 @@ var init_vaultBackendService = __esm({
             notes,
             createdAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -6823,7 +8662,7 @@ var init_vaultBackendService = __esm({
           );
         }
         const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
-        const withdrawalId = reqId ? `vwdr_${crypto5.createHash("sha256").update(`${vaultId}:${user.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vwdr_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
+        const withdrawalId = reqId ? `vwdr_${crypto7.createHash("sha256").update(`${vaultId}:${user.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vwdr_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}`;
         const adminDb = getAdminFirestore();
         const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
         const reqRef = vaultRef.collection("withdrawalRequests").doc(withdrawalId);
@@ -6881,7 +8720,7 @@ var init_vaultBackendService = __esm({
             updatedAt: nowIso,
             ...reqId ? { requestId: reqId } : {}
           };
-          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -6901,7 +8740,26 @@ var init_vaultBackendService = __esm({
           tx.set(reqRef, withdrawalRequest, { merge: false });
           tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
           tx.update(vaultRef, { updatedAt: nowIso });
-          return { request: withdrawalRequest, idempotent: false };
+          return { request: withdrawalRequest, idempotent: false, notifyUids: (vault.memberUids || []).filter((uid) => uid !== user.id), vaultName: vault.name };
+        }).then((res) => {
+          if (!res.idempotent && Array.isArray(res.notifyUids)) {
+            for (const partnerUid of res.notifyUids) {
+              void smartNotificationService.dispatchNotification({
+                ownerUid: partnerUid,
+                actorUid: user.id,
+                category: "finance",
+                eventType: "couple_vault_withdrawal_requested",
+                title: "Couple Vault Withdrawal Request",
+                body: `${res.request.requestedByName} requested a withdrawal in ${res.vaultName || "your Couple Vault"}. Review to approve or reject.`,
+                severity: "warning",
+                targetTab: "vaults",
+                targetSubId: vaultId,
+                idempotencyKey: `vault_wdr_req:${res.request.id}:${partnerUid}`
+              }).catch(() => {
+              });
+            }
+          }
+          return { request: res.request, idempotent: res.idempotent };
         });
       }
       async approveWithdrawalRequest(vaultId, withdrawalRequestId, approverUser, data) {
@@ -6985,7 +8843,7 @@ var init_vaultBackendService = __esm({
             updatedAt: nowIso,
             ...actionReqId ? { approvalRequestId: actionReqId } : {}
           };
-          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -7006,6 +8864,23 @@ var init_vaultBackendService = __esm({
           tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
           tx.update(vaultRef, { updatedAt: nowIso });
           return { request: updated, idempotent: false };
+        }).then((res) => {
+          if (!res.idempotent && res.request.requestedByUid !== approverUser.id) {
+            void smartNotificationService.dispatchNotification({
+              ownerUid: res.request.requestedByUid,
+              actorUid: approverUser.id,
+              category: "finance",
+              eventType: "couple_vault_withdrawal_approved",
+              title: "Vault Withdrawal Approved",
+              body: `${res.request.approvedByName || "Your partner"} approved your Couple Vault withdrawal request.`,
+              severity: "success",
+              targetTab: "vaults",
+              targetSubId: vaultId,
+              idempotencyKey: `vault_wdr_app:${res.request.id}`
+            }).catch(() => {
+            });
+          }
+          return res;
         });
       }
       async rejectWithdrawalRequest(vaultId, withdrawalRequestId, rejecterUser, data) {
@@ -7069,7 +8944,7 @@ var init_vaultBackendService = __esm({
             ...rejectionReason ? { rejectionReason } : {},
             updatedAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -7089,6 +8964,23 @@ var init_vaultBackendService = __esm({
           tx.set(reqRef, updated, { merge: false });
           tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
           tx.update(vaultRef, { updatedAt: nowIso });
+          return updated;
+        }).then((updated) => {
+          if (updated.rejectedByUid && updated.requestedByUid !== updated.rejectedByUid) {
+            void smartNotificationService.dispatchNotification({
+              ownerUid: updated.requestedByUid,
+              actorUid: updated.rejectedByUid,
+              category: "finance",
+              eventType: "couple_vault_withdrawal_rejected",
+              title: "Vault Withdrawal Rejected",
+              body: `${updated.rejectedByName || "Your partner"} declined your Couple Vault withdrawal request.`,
+              severity: "danger",
+              targetTab: "vaults",
+              targetSubId: vaultId,
+              idempotencyKey: `vault_wdr_rej:${updated.id}`
+            }).catch(() => {
+            });
+          }
           return updated;
         });
       }
@@ -7148,7 +9040,7 @@ var init_vaultBackendService = __esm({
             cancelledAt: nowIso,
             updatedAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto5.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -7167,6 +9059,23 @@ var init_vaultBackendService = __esm({
           tx.set(reqRef, updated, { merge: false });
           tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
           tx.update(vaultRef, { updatedAt: nowIso });
+          return updated;
+        }).then((updated) => {
+          if (updated.rejectedByUid && updated.requestedByUid !== updated.rejectedByUid) {
+            void smartNotificationService.dispatchNotification({
+              ownerUid: updated.requestedByUid,
+              actorUid: updated.rejectedByUid,
+              category: "finance",
+              eventType: "couple_vault_withdrawal_rejected",
+              title: "Vault Withdrawal Rejected",
+              body: `${updated.rejectedByName || "Your partner"} declined your Couple Vault withdrawal request.`,
+              severity: "danger",
+              targetTab: "vaults",
+              targetSubId: vaultId,
+              idempotencyKey: `vault_wdr_rej:${updated.id}`
+            }).catch(() => {
+            });
+          }
           return updated;
         });
       }
@@ -9776,7 +11685,7 @@ function getPeriodKeys(timezone, now = /* @__PURE__ */ new Date()) {
     monthKey: dailyKey.slice(0, 7)
   };
 }
-function getHourInTimezone(iso, timezone) {
+function getHourInTimezone2(iso, timezone) {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
@@ -9918,7 +11827,7 @@ function computeAchievementMetrics(db, userId, profile, timezone) {
     const mins = Math.max(0, Math.round(s.durationMinutes || 0));
     totalFocusMinutes += mins;
     if (mins >= 45) longFocusSessions++;
-    const hr = getHourInTimezone(s.startedAt, timezone);
+    const hr = getHourInTimezone2(s.startedAt, timezone);
     if (hr >= 22 || hr < 4) nightOwlSessions++;
     if (hr >= 5 && hr < 8) earlyBirdSessions++;
     if (s.startedAt) {
@@ -10310,6 +12219,7 @@ __export(socialService_exports, {
   transitionGroupStudySession: () => transitionGroupStudySession,
   updateUserPrivacy: () => updateUserPrivacy
 });
+init_smartNotificationService();
 
 // src/features/social/types.ts
 var defaultUserPrivacySettings = {
@@ -10390,8 +12300,9 @@ function toSafeSocialProfile(db, targetUserId) {
 }
 function pushNotification(db, input) {
   ensureSocialCollections(db);
+  const id = `snot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   db.socialNotifications.unshift({
-    id: `snot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    id,
     read: false,
     createdAt: Date.now(),
     ...input
@@ -10399,6 +12310,16 @@ function pushNotification(db, input) {
   if (db.socialNotifications.length > 500) {
     db.socialNotifications = db.socialNotifications.slice(0, 500);
   }
+  void smartNotificationService.dispatchNotification({
+    ownerUid: input.userId,
+    category: "social",
+    eventType: input.type || "social_activity",
+    title: input.title,
+    body: input.body,
+    targetTab: input.targetTab || "social",
+    idempotencyKey: `social:${id}`
+  }).catch(() => {
+  });
 }
 function pushActivity(db, input) {
   ensureSocialCollections(db);
@@ -14415,7 +16336,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes/shared.ts
-import crypto12 from "crypto";
+import crypto13 from "crypto";
 
 // server/v18StorageService.ts
 init_firebaseAdmin();
@@ -16759,7 +18680,7 @@ async function ensureDriveProgressTrackerTab(spreadsheetId, accessToken, topics,
 }
 
 // server/appsScriptBridgeWorker.ts
-import crypto6 from "node:crypto";
+import crypto8 from "node:crypto";
 var AppsScriptBridgeError = class extends Error {
   constructor(message, status = 500, code = "APPS_SCRIPT_ERROR") {
     super(message);
@@ -16790,7 +18711,7 @@ function toCanonicalJson(data) {
   return JSON.stringify(canonicalizeJsonValue(data, true));
 }
 function computeAppsScriptHmac(canonicalString, secret) {
-  return crypto6.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
+  return crypto8.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
 }
 var KNOWN_TEST_SPREADSHEETS = /* @__PURE__ */ new Set([
   "FocusFlow Writeback Test",
@@ -16849,7 +18770,7 @@ async function dispatchAppsScriptWriteback(update, options = {}) {
     );
   }
   const timestamp = Date.now();
-  const nonce = crypto6.randomBytes(12).toString("hex");
+  const nonce = crypto8.randomBytes(12).toString("hex");
   const payloadData = {
     action: "write_cell",
     colLetter,
@@ -16957,10 +18878,10 @@ import { Router } from "express";
 
 // server/integrations/googleCalendarService.ts
 init_firebaseAdmin();
-import crypto8 from "crypto";
+import crypto10 from "crypto";
 
 // server/crypto.ts
-import crypto7 from "crypto";
+import crypto9 from "crypto";
 var ALGORITHM = "aes-256-gcm";
 var IV_LENGTH = 12;
 function resolveEncryptionKey() {
@@ -16969,7 +18890,7 @@ function resolveEncryptionKey() {
     if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
       return Buffer.from(envKey, "hex");
     }
-    return crypto7.createHash("sha256").update(envKey, "utf8").digest();
+    return crypto9.createHash("sha256").update(envKey, "utf8").digest();
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
@@ -16977,15 +18898,15 @@ function resolveEncryptionKey() {
     );
   }
   const fallbackSeed = "focusflow-development-integration-encryption-key-seed";
-  return crypto7.createHash("sha256").update(fallbackSeed, "utf8").digest();
+  return crypto9.createHash("sha256").update(fallbackSeed, "utf8").digest();
 }
 function encryptToken(plainText, customKey) {
   if (!plainText) {
     throw new Error("Cannot encrypt empty or null token");
   }
   const key = customKey || resolveEncryptionKey();
-  const iv = crypto7.randomBytes(IV_LENGTH);
-  const cipher = crypto7.createCipheriv(ALGORITHM, key, iv);
+  const iv = crypto9.randomBytes(IV_LENGTH);
+  const cipher = crypto9.createCipheriv(ALGORITHM, key, iv);
   let encrypted = cipher.update(plainText, "utf8", "hex");
   encrypted += cipher.final("hex");
   const tag = cipher.getAuthTag().toString("hex");
@@ -17002,7 +18923,7 @@ function decryptToken(payload, customKey) {
   const key = customKey || resolveEncryptionKey();
   const iv = Buffer.from(payload.iv, "hex");
   const tag = Buffer.from(payload.tag, "hex");
-  const decipher = crypto7.createDecipheriv(ALGORITHM, key, iv);
+  const decipher = crypto9.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(tag);
   let decrypted = decipher.update(payload.encrypted, "hex", "utf8");
   decrypted += decipher.final("utf8");
@@ -17111,7 +19032,7 @@ var GoogleCalendarService = class {
     }
     const { clientId, redirectUri: defaultRedirectUri } = this.getOAuthCredentials();
     const redirectUri = this.resolveValidatedRedirectUri(redirectUriOverride, defaultRedirectUri);
-    const stateId = crypto8.randomBytes(32).toString("hex");
+    const stateId = crypto10.randomBytes(32).toString("hex");
     const now = Date.now();
     const expiresAt = now + 10 * 60 * 1e3;
     await this.firestore.collection("oauth_states").doc(stateId).set({
@@ -17702,7 +19623,7 @@ ID: ${rev.id || d.id}`
       const description = `Priority: ${priority}
 Status: ${status}
 FocusFlow Task ID: ${task.id}`;
-      const checksum = crypto8.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
+      const checksum = crypto10.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
       try {
         await upsertManagedEvent({
           linkKey: task.id,
@@ -17776,7 +19697,7 @@ Status: ${block.completed ? "Completed" : "Planned"}
 FocusFlow TimeBlock ID: ${block.id}`;
       const startIso = formatMinutesToIso(block.date, block.startMinute, userTimezone);
       const endIso = formatMinutesToIso(block.date, block.endMinute, userTimezone);
-      const checksum = crypto8.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
+      const checksum = crypto10.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
       const linkKey = `tb_${block.id}`;
       const existingLink = linkMap.get(linkKey) || linkMap.get(block.id);
       try {
@@ -17798,7 +19719,7 @@ FocusFlow TimeBlock ID: ${block.id}`;
     }
     for (const item of studyDeadlines) {
       const endDateYmd = addDays(item.dateYmd, 1);
-      const checksum = crypto8.createHash("sha256").update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`).digest("hex");
+      const checksum = crypto10.createHash("sha256").update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`).digest("hex");
       try {
         await upsertManagedEvent({
           linkKey: item.sourceId,
@@ -18154,1084 +20075,10 @@ googleCalendarRouter.delete("/integrations/google-calendar/connection", async (r
 });
 
 // server/routes/pushRoutes.ts
+init_pushNotificationService();
+init_smartNotificationService();
+init_firebaseAdmin();
 import { Router as Router3 } from "express";
-
-// server/integrations/pushNotificationService.ts
-init_firebaseAdmin();
-init_db();
-init_dateTime2();
-import crypto9 from "crypto";
-
-// src/lib/notificationsEngine.ts
-init_currency();
-init_dateTime();
-
-// src/lib/productivityIntelligence.ts
-init_dateTime();
-
-// src/lib/pomodoroAnalytics.ts
-init_dateTime();
-function getSessionFocusSeconds(s) {
-  if (typeof s.actualDurationSeconds === "number" && !Number.isNaN(s.actualDurationSeconds)) {
-    return Math.max(0, s.actualDurationSeconds);
-  }
-  if (typeof s.durationSeconds === "number" && !Number.isNaN(s.durationSeconds)) {
-    return Math.max(0, s.durationSeconds);
-  }
-  if (typeof s.durationMinutes === "number" && !Number.isNaN(s.durationMinutes)) {
-    return Math.max(0, s.durationMinutes * 60);
-  }
-  return 0;
-}
-function computeFocusStreaks(sessions, todayStr, timezone = DEFAULT_TIMEZONE) {
-  const today = todayStr || getTodayDateString(timezone);
-  const workSessions = sessions.filter((s) => s.mode === "work" && s.completed);
-  if (workSessions.length === 0) {
-    return {
-      currentStreakDays: 0,
-      bestStreakDays: 0,
-      totalFocusSessions: 0,
-      totalFocusMinutes: 0,
-      longestSessionMinutes: 0,
-      interruptedSessionsCount: 0,
-      interruptionRatePct: 0,
-      lastActiveDate: null
-    };
-  }
-  let interruptedCount = 0;
-  let totalMinutes = 0;
-  let longestMinutes = 0;
-  workSessions.forEach((s) => {
-    const mins = Math.round(getSessionFocusSeconds(s) / 60);
-    totalMinutes += mins;
-    if (mins > longestMinutes) longestMinutes = mins;
-    if (s.interrupted || typeof s.pauseCount === "number" && s.pauseCount > 0) {
-      interruptedCount += 1;
-    }
-  });
-  const uniqueDates = Array.from(
-    new Set(
-      workSessions.map((s) => {
-        try {
-          return formatDateInTimezone(s.startedAt, timezone);
-        } catch {
-          return s.startedAt.slice(0, 10);
-        }
-      }).filter((d) => Boolean(d) && /^\d{4}-\d{2}-\d{2}$/.test(d))
-    )
-  ).sort();
-  if (uniqueDates.length === 0) {
-    return {
-      currentStreakDays: 0,
-      bestStreakDays: 0,
-      totalFocusSessions: workSessions.length,
-      totalFocusMinutes: totalMinutes,
-      longestSessionMinutes: longestMinutes,
-      interruptedSessionsCount: interruptedCount,
-      interruptionRatePct: Math.round(interruptedCount / workSessions.length * 100),
-      lastActiveDate: null
-    };
-  }
-  const lastActiveDate = uniqueDates[uniqueDates.length - 1];
-  const getDiffDays = (d1, d2) => {
-    const t1 = new Date(d1).getTime();
-    const t2 = new Date(d2).getTime();
-    return Math.round(Math.abs(t1 - t2) / (1e3 * 60 * 60 * 24));
-  };
-  let bestStreak = 1;
-  let runningStreak = 1;
-  for (let i = 1; i < uniqueDates.length; i++) {
-    const diff = getDiffDays(uniqueDates[i], uniqueDates[i - 1]);
-    if (diff === 1) {
-      runningStreak += 1;
-      if (runningStreak > bestStreak) {
-        bestStreak = runningStreak;
-      }
-    } else {
-      runningStreak = 1;
-    }
-  }
-  let currentStreak = 0;
-  const daysSinceLast = getDiffDays(today, lastActiveDate);
-  if (daysSinceLast <= 1) {
-    currentStreak = 1;
-    for (let i = uniqueDates.length - 1; i > 0; i--) {
-      const diff = getDiffDays(uniqueDates[i], uniqueDates[i - 1]);
-      if (diff === 1) {
-        currentStreak += 1;
-      } else {
-        break;
-      }
-    }
-  }
-  return {
-    currentStreakDays: currentStreak,
-    bestStreakDays: Math.max(bestStreak, currentStreak),
-    totalFocusSessions: workSessions.length,
-    totalFocusMinutes: totalMinutes,
-    longestSessionMinutes: longestMinutes,
-    interruptedSessionsCount: interruptedCount,
-    interruptionRatePct: Math.round(interruptedCount / workSessions.length * 100),
-    lastActiveDate
-  };
-}
-
-// src/lib/productivityIntelligence.ts
-function getCalendarWeekday(dateStr) {
-  const parsed = parseDateString(dateStr);
-  if (!parsed) return null;
-  return new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day)).getUTCDay();
-}
-function isHabitScheduledOnDate(habit, dateStr) {
-  if (habit.archived || habit.deletedAt) return false;
-  if (habit.frequency === "daily") return true;
-  const dayOfWeek = getCalendarWeekday(dateStr);
-  if (dayOfWeek === null) return true;
-  if (habit.frequency === "custom") {
-    const allowed = habit.customDays && habit.customDays.length > 0 ? habit.customDays : [0, 1, 2, 3, 4, 5, 6];
-    return allowed.includes(dayOfWeek);
-  }
-  return true;
-}
-function computeHabitStreak(habit, referenceDateStr) {
-  const todayStr = referenceDateStr || getTodayDateString(DEFAULT_TIMEZONE);
-  const completedSet = new Set(habit.completedDates || []);
-  const isCompletedToday = completedSet.has(todayStr);
-  const isScheduledToday = isHabitScheduledOnDate(habit, todayStr);
-  let currentStreak = 0;
-  let checkDate = isCompletedToday ? todayStr : addDays(todayStr, -1);
-  if (!habit.archived && !habit.deletedAt) {
-    for (let daysChecked = 0; daysChecked < 730 && currentStreak <= 730; daysChecked++) {
-      if (isHabitScheduledOnDate(habit, checkDate)) {
-        if (completedSet.has(checkDate)) {
-          currentStreak++;
-        } else {
-          break;
-        }
-      }
-      checkDate = addDays(checkDate, -1);
-    }
-  }
-  const sortedDates = Array.from(completedSet).sort();
-  let longestStreak = habit.bestStreakDays || 0;
-  let runningStreak = 0;
-  let prevDate = null;
-  for (const d of sortedDates) {
-    if (!prevDate) {
-      runningStreak = 1;
-    } else {
-      const nextDay = addDays(prevDate, 1);
-      if (d === nextDay) {
-        runningStreak++;
-      } else {
-        runningStreak = 1;
-      }
-    }
-    if (runningStreak > longestStreak) {
-      longestStreak = runningStreak;
-    }
-    prevDate = d;
-  }
-  longestStreak = Math.max(longestStreak, currentStreak);
-  let scheduledLast7 = 0;
-  let completedLast7 = 0;
-  for (let i = 0; i < 7; i++) {
-    const dStr = addDays(todayStr, -i);
-    if (isHabitScheduledOnDate(habit, dStr)) {
-      scheduledLast7++;
-      if (completedSet.has(dStr)) completedLast7++;
-    }
-  }
-  const weeklyCompletionRate = scheduledLast7 > 0 ? Math.round(completedLast7 / scheduledLast7 * 100) : 100;
-  let scheduledLast30 = 0;
-  let completedLast30 = 0;
-  for (let i = 0; i < 30; i++) {
-    const dStr = addDays(todayStr, -i);
-    if (isHabitScheduledOnDate(habit, dStr)) {
-      scheduledLast30++;
-      if (completedSet.has(dStr)) completedLast30++;
-    }
-  }
-  const monthlyCompletionRate = scheduledLast30 > 0 ? Math.round(completedLast30 / scheduledLast30 * 100) : 100;
-  return {
-    currentStreak,
-    longestStreak,
-    weeklyCompletionRate,
-    monthlyCompletionRate,
-    isCompletedToday,
-    isScheduledToday,
-    totalCompletions: completedSet.size
-  };
-}
-
-// src/lib/notificationsEngine.ts
-function getMinuteInTimezone(now, timeZone) {
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit"
-    }).formatToParts(now);
-    const h = Number(parts.find((p) => p.type === "hour")?.value ?? "0") % 24;
-    const m = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
-    return h * 60 + m;
-  } catch {
-    return now.getHours() * 60 + now.getMinutes();
-  }
-}
-function isWithinQuietHours(minuteOfDay, quietHours) {
-  if (!quietHours) return false;
-  const { startMinute, endMinute } = quietHours;
-  if (startMinute === endMinute) return false;
-  if (startMinute < endMinute) {
-    return minuteOfDay >= startMinute && minuteOfDay < endMinute;
-  }
-  return minuteOfDay >= startMinute || minuteOfDay < endMinute;
-}
-var DEFAULT_PREFS = {
-  enabled: true,
-  taskDeadlines: true,
-  upcomingBills: true,
-  billLeadDays: 3,
-  overdueBills: true,
-  focusCompletion: true,
-  dailyFocusGoal: true,
-  budgetWarnings: true,
-  budgetWarningPercent: 80,
-  syncFailures: true
-};
-function evaluateDeterministicNotifications(input) {
-  const prefs = {
-    ...DEFAULT_PREFS,
-    ...input.settings?.notificationPrefs || {}
-  };
-  if (!prefs.enabled) return [];
-  const items = [];
-  const tz = input.settings?.timezone || DEFAULT_TIMEZONE;
-  const currency = input.settings?.currency;
-  const now = input.now || /* @__PURE__ */ new Date();
-  const todayStr = formatDateInTimezone(now, tz);
-  const weekKey = getStartOfWeek(now, tz);
-  if (prefs.overdueBills) {
-    const overdue = input.bills.filter((b) => !b.deletedAt && b.status === "OVERDUE");
-    if (overdue.length > 0) {
-      const total = overdue.reduce((acc, b) => acc + b.amountPaise, 0);
-      items.push({
-        id: `bills_overdue_${overdue.length}`,
-        severity: "danger",
-        category: "bill",
-        title: `${overdue.length} Overdue Bill${overdue.length > 1 ? "s" : ""}`,
-        message: `${formatCurrency(total, currency)} past due (${overdue[0].name}${overdue.length > 1 ? ` +${overdue.length - 1} more` : ""}).`,
-        targetTab: "bills",
-        actionLabel: "Pay Bills"
-      });
-    }
-  }
-  if (prefs.upcomingBills) {
-    const horizonStr = addDays(todayStr, Math.max(1, prefs.billLeadDays || 3));
-    const upcoming = input.bills.filter(
-      (b) => !b.deletedAt && b.status === "UNPAID" && b.dueDate >= todayStr && b.dueDate <= horizonStr
-    );
-    if (upcoming.length > 0) {
-      const total = upcoming.reduce((acc, b) => acc + b.amountPaise, 0);
-      items.push({
-        id: `bills_upcoming_${upcoming.length}`,
-        severity: "warning",
-        category: "bill",
-        title: `${upcoming.length} Bill${upcoming.length > 1 ? "s" : ""} Due Soon`,
-        message: `${formatCurrency(total, currency)} due within ${prefs.billLeadDays} days.`,
-        targetTab: "bills",
-        actionLabel: "Review Schedule"
-      });
-    }
-  }
-  if (prefs.taskDeadlines) {
-    const dueOrOverdue = input.tasks.filter(
-      (t) => !t.deletedAt && t.status !== "completed" && Boolean(t.dueDate) && t.dueDate <= todayStr
-    );
-    if (dueOrOverdue.length > 0) {
-      const overdueCount = dueOrOverdue.filter((t) => t.dueDate < todayStr).length;
-      items.push({
-        id: `tasks_due_${dueOrOverdue.length}`,
-        severity: overdueCount > 0 ? "warning" : "info",
-        category: "task",
-        title: overdueCount > 0 ? `${dueOrOverdue.length} Task${dueOrOverdue.length > 1 ? "s" : ""} Due / Overdue` : `${dueOrOverdue.length} Task${dueOrOverdue.length > 1 ? "s" : ""} Due Today`,
-        message: `${dueOrOverdue[0].title}${dueOrOverdue.length > 1 ? ` and ${dueOrOverdue.length - 1} more` : ""}.`,
-        targetTab: "tasks",
-        actionLabel: "Open Tasks"
-      });
-    }
-  }
-  if (prefs.budgetWarnings && input.settings?.monthlyBudgetPaise && input.settings.monthlyBudgetPaise > 0 && input.dashboard) {
-    const cap = input.settings.monthlyBudgetPaise;
-    const spent = input.dashboard.monthlyExpensesPaise;
-    const pct = Math.round(spent / cap * 100);
-    const threshold = Math.max(50, Math.min(100, prefs.budgetWarningPercent || 80));
-    if (pct >= 100) {
-      items.push({
-        id: `budget_exceeded_${pct}`,
-        severity: "danger",
-        category: "budget",
-        title: "Monthly Budget Exceeded",
-        message: `Spent ${formatCurrency(spent, currency)} of ${formatCurrency(cap, currency)} (${pct}%).`,
-        targetTab: "finance",
-        actionLabel: "Inspect Budgets"
-      });
-    } else if (pct >= threshold) {
-      items.push({
-        id: `budget_warn_${pct}`,
-        severity: "warning",
-        category: "budget",
-        title: `Budget at ${pct}% Capacity`,
-        message: `${formatCurrency(cap - spent, currency)} remaining in your monthly spending limit.`,
-        targetTab: "finance",
-        actionLabel: "View Budgets"
-      });
-    }
-  }
-  if (prefs.budgetWarnings && input.settings?.categoryBudgets && input.financeSummary) {
-    for (const cat of input.financeSummary.categoryBreakdown) {
-      const cap = cat.categoryId ? input.settings.categoryBudgets[cat.categoryId] : void 0;
-      if (cap && cap > 0 && cat.amountPaise >= cap * (prefs.budgetWarningPercent || 80) / 100) {
-        const pct = Math.round(cat.amountPaise / cap * 100);
-        items.push({
-          id: `cat_budget_${cat.categoryId || cat.name}`,
-          severity: pct >= 100 ? "danger" : "warning",
-          category: "budget",
-          title: `${cat.name}: ${pct}% of Budget`,
-          message: `${formatCurrency(cat.amountPaise, currency)} spent vs ${formatCurrency(cap, currency)} target.`,
-          targetTab: "finance",
-          actionLabel: "Manage Budgets"
-        });
-      }
-    }
-  }
-  if (prefs.budgetWarnings && input.settings?.dailySpendingLimitPaise && input.settings.dailySpendingLimitPaise > 0 && input.dashboard?.todayExpensesPaise !== void 0) {
-    const dailyLimit = input.settings.dailySpendingLimitPaise;
-    const spentToday = input.dashboard.todayExpensesPaise;
-    if (spentToday >= dailyLimit) {
-      items.push({
-        id: `daily_limit_reached_${todayStr}`,
-        severity: "danger",
-        category: "budget",
-        title: "Daily Spending Limit Reached",
-        message: `Spent ${formatCurrency(spentToday, currency)} today against your ${formatCurrency(dailyLimit, currency)} daily ceiling.`,
-        targetTab: "finance",
-        actionLabel: "Inspect Spending"
-      });
-    }
-  }
-  if (prefs.budgetWarnings && input.settings?.weeklySpendingLimitPaise && input.settings.weeklySpendingLimitPaise > 0 && input.expenses) {
-    const weeklyLimit = input.settings.weeklySpendingLimitPaise;
-    const spentWeek = input.expenses.filter((e) => !e.deletedAt && e.date >= weekKey && e.date <= todayStr).reduce((sum, e) => sum + e.amountPaise, 0);
-    const pct = Math.round(spentWeek / weeklyLimit * 100);
-    const threshold = Math.max(50, Math.min(100, prefs.budgetWarningPercent || 80));
-    if (pct >= 100) {
-      items.push({
-        id: `weekly_limit_exceeded_${weekKey}`,
-        severity: "danger",
-        category: "budget",
-        title: "Weekly Budget Exceeded",
-        message: `Spent ${formatCurrency(spentWeek, currency)} this week against your ${formatCurrency(weeklyLimit, currency)} budget (${pct}%).`,
-        targetTab: "finance",
-        actionLabel: "View Budgets"
-      });
-    } else if (pct >= threshold) {
-      items.push({
-        id: `weekly_limit_warning_${weekKey}`,
-        severity: "warning",
-        category: "budget",
-        title: `Weekly Budget at ${pct}%`,
-        message: `${formatCurrency(weeklyLimit - spentWeek, currency)} remaining in this week's spending allowance.`,
-        targetTab: "finance",
-        actionLabel: "View Budgets"
-      });
-    }
-  }
-  if (input.savingsGoals) {
-    for (const goal of input.savingsGoals) {
-      if (goal.deletedAt) continue;
-      if (goal.targetPaise > 0) {
-        const pct = Math.round(goal.savedPaise / goal.targetPaise * 100);
-        if (pct >= 100) {
-          items.push({
-            id: `goal_achieved_${goal.id}`,
-            severity: "success",
-            category: "budget",
-            title: `Goal Achieved: ${goal.title}!`,
-            message: `Congratulations! You've reached 100% of your ${formatCurrency(goal.targetPaise, currency)} target.`,
-            targetTab: "finance",
-            actionLabel: "View Goals"
-          });
-        }
-      }
-    }
-  }
-  if (prefs.budgetWarnings && input.expenses && input.expenses.length > 0) {
-    const todayExpenses = input.expenses.filter((e) => !e.deletedAt && e.date === todayStr);
-    const largeExpenseThresholdPaise = currency === "INR" ? 1e6 : 25e3;
-    for (const exp of todayExpenses) {
-      if (exp.amountPaise >= largeExpenseThresholdPaise) {
-        items.push({
-          id: `unusual_expense_${exp.id}`,
-          severity: "info",
-          category: "budget",
-          title: "Large Expense Recorded",
-          message: `${exp.description}: ${formatCurrency(exp.amountPaise, currency)} logged today.`,
-          targetTab: "finance",
-          actionLabel: "Inspect Ledger"
-        });
-      }
-    }
-  }
-  if (prefs.dailyFocusGoal && input.dashboard && input.settings) {
-    const goal = Math.max(15, input.settings.dailyFocusGoalMinutes || 100);
-    if (input.dashboard.todayFocusMinutes >= goal) {
-      items.push({
-        id: `focus_goal_hit_${todayStr}`,
-        severity: "success",
-        category: "focus",
-        title: "Daily Focus Goal Reached",
-        message: `Completed ${input.dashboard.todayFocusMinutes} min against your ${goal} min target.`,
-        targetTab: "focus",
-        actionLabel: "View Stats"
-      });
-    }
-  }
-  if (input.habits && input.habits.length > 0) {
-    const pendingHabits = input.habits.filter(
-      (h) => !h.deletedAt && !h.archived && isHabitScheduledOnDate(h, todayStr) && !(h.completedDates || []).includes(todayStr)
-    );
-    if (pendingHabits.length > 0) {
-      items.push({
-        id: `habits_pending_${todayStr}`,
-        severity: "info",
-        category: "habit",
-        title: `${pendingHabits.length} Habit${pendingHabits.length > 1 ? "s" : ""} Remaining Today`,
-        message: `${pendingHabits[0].title}${pendingHabits.length > 1 ? ` and ${pendingHabits.length - 1} more` : ""} scheduled for today.`,
-        targetTab: "habits",
-        actionLabel: "Complete Habits"
-      });
-    }
-  }
-  if (prefs.taskDeadlines) {
-    const activeUncompletedTasks = input.tasks.filter((t) => !t.deletedAt && t.status !== "completed");
-    const todayTasks = input.tasks.filter(
-      (t) => !t.deletedAt && (t.dueDate === todayStr || t.completedAt && formatDateInTimezone(new Date(t.completedAt), tz) === todayStr)
-    );
-    if (todayTasks.length === 0 && activeUncompletedTasks.length > 0) {
-      items.push({
-        id: `daily_plan_needed_${todayStr}`,
-        severity: "info",
-        category: "task",
-        title: "Plan Your Day",
-        message: "No tasks scheduled for today yet. Review and set your daily priority list.",
-        targetTab: "tasks",
-        actionLabel: "Plan Today"
-      });
-    }
-  }
-  if (prefs.syncFailures && input.syncLastError) {
-    items.push({
-      id: "sheets_sync_error",
-      severity: "warning",
-      category: "sync",
-      title: "Google Sheets Sync Deferred",
-      message: input.syncLastError,
-      targetTab: "settings",
-      actionLabel: "Sync Settings"
-    });
-  }
-  const dueRevisions = (input.studyRevisions || []).filter(
-    (r) => !r.deletedAt && r.status !== "mastered" && r.nextRevisionAt && r.nextRevisionAt <= todayStr
-  );
-  if (dueRevisions.length > 0) {
-    items.push({
-      id: `study_revisions_due_${todayStr}_${dueRevisions.length}`,
-      severity: dueRevisions.some((r) => r.nextRevisionAt < todayStr) ? "warning" : "info",
-      category: "study",
-      title: `${dueRevisions.length} Study Revision${dueRevisions.length > 1 ? "s" : ""} Due`,
-      message: `${dueRevisions[0].topicTitle || dueRevisions[0].subjectCode || "Topic"} is ready for spaced review.`,
-      targetTab: "study",
-      actionLabel: "Review Now"
-    });
-  }
-  const examHorizon = addDays(todayStr, 7);
-  const upcomingExams = (input.studyExams || []).filter(
-    (ex) => !ex.deletedAt && ex.examDate && ex.examDate >= todayStr && ex.examDate <= examHorizon
-  );
-  if (upcomingExams.length > 0) {
-    const nextExam = upcomingExams.slice().sort((a, b) => a.examDate.localeCompare(b.examDate))[0];
-    items.push({
-      id: `study_exam_upcoming_${nextExam.id}_${nextExam.examDate}`,
-      severity: nextExam.examDate === todayStr ? "danger" : "warning",
-      category: "study",
-      title: nextExam.examDate === todayStr ? `Exam Today: ${nextExam.title}` : `Upcoming Exam: ${nextExam.title}`,
-      message: `Scheduled for ${nextExam.examDate}.`,
-      targetTab: "study",
-      actionLabel: "Open Study OS"
-    });
-  }
-  const oppHorizon = addDays(todayStr, 3);
-  const urgentOpps = (input.opportunities || []).filter(
-    (o) => !o.deletedAt && o.applicationDeadline && o.applicationDeadline >= todayStr && o.applicationDeadline <= oppHorizon && o.status !== "applied" && o.status !== "accepted" && o.status !== "rejected" && o.status !== "expired"
-  );
-  if (urgentOpps.length > 0) {
-    const nextOpp = urgentOpps.slice().sort((a, b) => (a.applicationDeadline || "").localeCompare(b.applicationDeadline || ""))[0];
-    items.push({
-      id: `opp_deadline_${nextOpp.id}_${nextOpp.applicationDeadline}`,
-      severity: nextOpp.applicationDeadline === todayStr ? "danger" : "warning",
-      category: "opportunity",
-      title: `Deadline: ${nextOpp.title}`,
-      message: `Application closes on ${nextOpp.applicationDeadline}.`,
-      targetTab: "opportunity_os",
-      actionLabel: "View Opportunity"
-    });
-  }
-  if (input.backupWarning) {
-    items.push({
-      id: `recovery_warning_${todayStr}`,
-      severity: "warning",
-      category: "recovery",
-      title: "Backup Attention Needed",
-      message: input.backupWarning,
-      targetTab: "recovery",
-      actionLabel: "Open Recovery"
-    });
-  }
-  const inQuietHours = isWithinQuietHours(getMinuteInTimezone(now, tz), input.quietHours);
-  const seen = /* @__PURE__ */ new Set();
-  return items.filter((item) => {
-    if (seen.has(item.id)) return false;
-    seen.add(item.id);
-    if (inQuietHours && item.severity !== "danger") return false;
-    return true;
-  });
-}
-
-// server/integrations/pushNotificationService.ts
-var PushNotificationService = class {
-  constructor(customFirestore) {
-    this.customFirestore = null;
-    this.customMessaging = null;
-    if (customFirestore) {
-      this.customFirestore = customFirestore;
-    }
-  }
-  setFirestoreForTesting(db) {
-    this.customFirestore = db;
-  }
-  setMessagingForTesting(messaging) {
-    this.customMessaging = messaging;
-  }
-  get firestore() {
-    return this.customFirestore || getAdminFirestore();
-  }
-  get messaging() {
-    return this.customMessaging || getAdminMessaging();
-  }
-  /**
-   * Registers a web push device token and installation identifier.
-   */
-  async registerDevice(userId, params) {
-    if (!userId || userId.startsWith("gst_")) {
-      throw new Error("Authenticated user required for device registration");
-    }
-    if (!params.token || typeof params.token !== "string") {
-      throw new Error("Valid FCM registration token is required");
-    }
-    const installationId = params.installationId || crypto9.createHash("sha256").update(`${userId}:${params.token}`).digest("hex").slice(0, 32);
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const instRef = this.firestore.collection("users").doc(userId).collection("fcm_installations").doc(installationId);
-    const existing = await instRef.get();
-    const registeredAt = existing.exists ? existing.data()?.registeredAt || nowIso : nowIso;
-    const installation = {
-      installationId,
-      token: params.token.trim(),
-      userAgent: params.userAgent || "Web Browser",
-      platform: params.platform || "web",
-      enabled: true,
-      registeredAt,
-      lastSeenAt: nowIso
-    };
-    await instRef.set(installation, { merge: true });
-    return installation;
-  }
-  /**
-   * Unregisters a device installation.
-   */
-  async unregisterDevice(userId, installationIdOrToken) {
-    if (!userId || userId.startsWith("gst_")) return false;
-    if (!hasServiceAccountCredentials() && !this.customFirestore) {
-      return false;
-    }
-    const colRef = this.firestore.collection("users").doc(userId).collection("fcm_installations");
-    const docRef = colRef.doc(installationIdOrToken);
-    const doc = await docRef.get();
-    if (doc.exists) {
-      await docRef.delete();
-      return true;
-    }
-    const tokenQuery = await colRef.where("token", "==", installationIdOrToken).limit(1).get();
-    if (!tokenQuery.empty) {
-      await tokenQuery.docs[0].ref.delete();
-      return true;
-    }
-    return false;
-  }
-  /**
-   * Returns device registration status and connected devices count.
-   */
-  async getDeviceStatus(userId) {
-    if (!userId || userId.startsWith("gst_") || !hasServiceAccountCredentials() && !this.customFirestore) {
-      return { enabled: false, deviceCount: 0, devices: [] };
-    }
-    const colRef = this.firestore.collection("users").doc(userId).collection("fcm_installations");
-    const hasWhere = typeof colRef.where === "function";
-    let rawDocs = [];
-    if (hasWhere) {
-      const snap = await colRef.where("enabled", "==", true).get();
-      rawDocs = snap?.docs || [];
-      if (rawDocs.length === 0 && this.customFirestore && typeof colRef.get === "function") {
-        const fallbackSnap = await colRef.get();
-        rawDocs = (fallbackSnap?.docs || []).filter((d) => d.data?.()?.enabled === true);
-      }
-    } else {
-      const snap = await colRef.get();
-      rawDocs = snap?.docs || [];
-    }
-    const devices = rawDocs.filter((d) => {
-      const data = d.data?.();
-      if (!data) return false;
-      return hasWhere ? data.enabled === true : data.enabled !== false;
-    }).map((d) => {
-      const data = d.data();
-      return {
-        installationId: data.installationId || d.id,
-        platform: data.platform,
-        userAgent: data.userAgent,
-        lastSeenAt: data.lastSeenAt
-      };
-    });
-    return {
-      enabled: devices.length > 0,
-      deviceCount: devices.length,
-      devices
-    };
-  }
-  /**
-   * Sends multicast push notifications to all active user devices.
-   * Cleans up stale or revoked device tokens automatically.
-   */
-  async sendNotification(userId, notification) {
-    if (!userId || userId.startsWith("gst_")) {
-      return { delivered: 0, failed: 0, skipped: true };
-    }
-    const bypassPrefs = notification.bypassPreferences === true || notification.category === "test";
-    if (!bypassPrefs) {
-      let settings = dbService.getUserSettings(userId);
-      if (hasServiceAccountCredentials() || this.customFirestore) {
-        try {
-          const settingsCol = this.firestore.collection("users").doc(userId).collection("settings");
-          const defaultDoc = await settingsCol.doc("default").get();
-          if (defaultDoc.exists) {
-            settings = defaultDoc.data();
-          } else if (!settings) {
-            const legacyDoc = await settingsCol.doc("preferences").get().catch(() => null);
-            if (legacyDoc?.exists) {
-              settings = legacyDoc.data();
-            }
-          }
-        } catch {
-        }
-      }
-      const prefs = settings?.notificationPrefs || {};
-      if (prefs.enabled === false) {
-        return { delivered: 0, failed: 0, skipped: true };
-      }
-      if (notification.category) {
-        if (notification.category === "task" && prefs.taskDeadlines === false) return { delivered: 0, failed: 0, skipped: true };
-        if (notification.category === "bill" && prefs.upcomingBills === false && prefs.overdueBills === false) return { delivered: 0, failed: 0, skipped: true };
-        if (notification.category === "focus" && prefs.focusCompletion === false) return { delivered: 0, failed: 0, skipped: true };
-        if (notification.category === "budget" && prefs.budgetWarnings === false) return { delivered: 0, failed: 0, skipped: true };
-        if (notification.category === "sync" && prefs.syncFailures === false) return { delivered: 0, failed: 0, skipped: true };
-        if (notification.category === "study" && prefs.studyReminders === false) return { delivered: 0, failed: 0, skipped: true };
-      }
-    }
-    const instCol = this.firestore.collection("users").doc(userId).collection("fcm_installations");
-    const installationsSnap = typeof instCol.where === "function" ? await instCol.where("enabled", "==", true).get() : await instCol.get();
-    if (!installationsSnap || installationsSnap.empty || !(installationsSnap.docs || []).length) {
-      return { delivered: 0, failed: 0 };
-    }
-    const tokens = [];
-    const docMap = /* @__PURE__ */ new Map();
-    installationsSnap.docs.forEach((d) => {
-      const data = d.data();
-      if (data && data.enabled !== false && data.token) {
-        tokens.push(data.token);
-        docMap.set(data.token, d.ref);
-      }
-    });
-    if (tokens.length === 0) {
-      return { delivered: 0, failed: 0 };
-    }
-    const FCM_MULTICAST_LIMIT = 500;
-    const messaging = this.messaging;
-    const targetTab = notification.targetTab || "dashboard";
-    const tagValue = notification.tag || `focusflow_${Date.now()}`;
-    let delivered = 0;
-    let failed = 0;
-    const staleRefs = [];
-    for (let i = 0; i < tokens.length; i += FCM_MULTICAST_LIMIT) {
-      const tokenChunk = tokens.slice(i, i + FCM_MULTICAST_LIMIT);
-      const response = await messaging.sendEachForMulticast({
-        tokens: tokenChunk,
-        notification: {
-          title: notification.title,
-          body: notification.body
-        },
-        data: {
-          targetTab,
-          category: notification.category || "general",
-          tag: tagValue,
-          ...notification.data || {}
-        },
-        webpush: {
-          notification: {
-            icon: "/icon-192.png",
-            badge: "/icon-192.png",
-            tag: notification.tag
-          },
-          fcmOptions: {
-            link: `/?tab=${targetTab}`
-          }
-        }
-      });
-      delivered += response.successCount || 0;
-      failed += response.failureCount || 0;
-      (response.responses || []).forEach((resp, idx) => {
-        if (!resp.success && resp.error) {
-          const code = resp.error.code;
-          if (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token") {
-            const badToken = tokenChunk[idx];
-            const ref = docMap.get(badToken);
-            if (ref) {
-              staleRefs.push(ref);
-            }
-          }
-        }
-      });
-    }
-    const FIRESTORE_BATCH_LIMIT = 450;
-    for (let i = 0; i < staleRefs.length; i += FIRESTORE_BATCH_LIMIT) {
-      const cleanupBatch = this.firestore.batch();
-      staleRefs.slice(i, i + FIRESTORE_BATCH_LIMIT).forEach((ref) => cleanupBatch.delete(ref));
-      await cleanupBatch.commit().catch((err) => {
-        console.warn("[FCM] Stale device token cleanup batch error:", err);
-      });
-    }
-    return {
-      delivered,
-      failed
-    };
-  }
-  /**
-   * Sends an immediate test notification bypassing category preference toggles.
-   */
-  async sendTestNotification(userId) {
-    return this.sendNotification(userId, {
-      title: "FocusFlow Notification Test",
-      body: "Push notifications are connected and working properly on your device!",
-      category: "test",
-      bypassPreferences: true,
-      targetTab: "settings",
-      tag: "test_notification"
-    });
-  }
-  /**
-   * Processes and dispatches scheduled notifications across users.
-   * Employs atomic notification_delivery_ledger claims for at-most-once idempotency.
-   */
-  async processScheduledNotifications() {
-    let dispatchedCount = 0;
-    let processedUsers = 0;
-    const rawDb = dbService.getRaw();
-    const userIdsSet = /* @__PURE__ */ new Set();
-    for (const u of rawDb.users || []) {
-      if (u.id && !u.id.startsWith("gst_")) {
-        userIdsSet.add(u.id);
-      }
-    }
-    if (hasServiceAccountCredentials() || this.customFirestore) {
-      try {
-        const usersSnap = await this.firestore.collection("users").get();
-        usersSnap.docs.forEach((d) => {
-          if (d.id && !d.id.startsWith("gst_")) {
-            userIdsSet.add(d.id);
-          }
-        });
-      } catch (err) {
-        console.warn("[FCM] Error discovering users in Firestore:", err);
-      }
-    }
-    const userIds = Array.from(userIdsSet);
-    const isAlreadyExistsError = (err) => {
-      if (!err || typeof err !== "object") return false;
-      const code = err.code;
-      const msg = String(err.message || "");
-      return code === 6 || code === "already-exists" || code === "ALREADY_EXISTS" || /already[-_ ]exists/i.test(msg);
-    };
-    for (const userId of userIds) {
-      const deviceStatus = await this.getDeviceStatus(userId);
-      if (!deviceStatus.enabled || deviceStatus.deviceCount === 0) continue;
-      processedUsers++;
-      let settings = dbService.getUserSettings(userId) || null;
-      let tasks = (rawDb.tasks || []).filter((t) => t.userId === userId && !t.deletedAt);
-      let bills = (rawDb.bills || []).filter((b) => b.userId === userId && !b.deletedAt);
-      let expenses = (rawDb.expenseTransactions || []).filter((e) => e.userId === userId && !e.deletedAt);
-      let focusSessions = (rawDb.focusSessions || []).filter((s) => s.userId === userId);
-      let categories = (rawDb.categories || []).filter(
-        (c) => c.userId === userId || c.userId === "usr_atif_default"
-      );
-      let savingsGoals = (rawDb.savingsGoals || []).filter((g) => g.userId === userId);
-      let habits = (rawDb.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
-      let studyRevisions = (rawDb.studyRevisions || []).filter((r) => r.userId === userId && !r.deletedAt);
-      let studyExams = (rawDb.studyExams || []).filter((e) => e.userId === userId && !e.deletedAt);
-      if (hasServiceAccountCredentials() || this.customFirestore) {
-        try {
-          const userRef = this.firestore.collection("users").doc(userId);
-          const settingsCol = userRef.collection("settings");
-          const safeGetCol = (colName) => typeof userRef.collection === "function" ? Promise.resolve(userRef.collection(colName)?.get?.()).catch(() => null) : Promise.resolve(null);
-          const safeGetSettingsDoc = (docId) => typeof settingsCol?.doc === "function" ? Promise.resolve(settingsCol.doc(docId)?.get?.()).catch(() => null) : Promise.resolve(null);
-          const [
-            tSnap,
-            bSnap,
-            eSnap,
-            fSnap,
-            hSnap,
-            srSnap,
-            seSnap,
-            defaultSnap,
-            legacySnap,
-            categoriesDoc,
-            savingsGoalsDoc
-          ] = await Promise.all([
-            safeGetCol("tasks"),
-            safeGetCol("bills"),
-            safeGetCol("expenses"),
-            safeGetCol("focus_sessions"),
-            safeGetCol("habits"),
-            safeGetCol("study_revisions"),
-            safeGetCol("study_exams"),
-            safeGetSettingsDoc("default"),
-            safeGetSettingsDoc("preferences"),
-            safeGetSettingsDoc("categories"),
-            safeGetSettingsDoc("savings_goals")
-          ]);
-          if (tSnap && Array.isArray(tSnap.docs) && (tSnap.docs.length > 0 || tasks.length === 0)) {
-            tasks = tSnap.docs.map((d) => d.data()).filter((t) => !t.deletedAt);
-          }
-          if (bSnap && Array.isArray(bSnap.docs) && (bSnap.docs.length > 0 || bills.length === 0)) {
-            bills = bSnap.docs.map((d) => d.data()).filter((b) => !b.deletedAt);
-          }
-          if (eSnap && Array.isArray(eSnap.docs) && (eSnap.docs.length > 0 || expenses.length === 0)) {
-            expenses = eSnap.docs.map((d) => d.data()).filter((e) => !e.deletedAt);
-          }
-          if (fSnap && Array.isArray(fSnap.docs) && (fSnap.docs.length > 0 || focusSessions.length === 0)) {
-            focusSessions = fSnap.docs.map((d) => d.data());
-          }
-          if (hSnap && Array.isArray(hSnap.docs) && (hSnap.docs.length > 0 || habits.length === 0)) {
-            habits = hSnap.docs.map((d) => d.data()).filter((h) => !h.deletedAt);
-          }
-          if (srSnap && Array.isArray(srSnap.docs) && (srSnap.docs.length > 0 || studyRevisions.length === 0)) {
-            studyRevisions = srSnap.docs.map((d) => d.data()).filter((r) => !r.deletedAt);
-          }
-          if (seSnap && Array.isArray(seSnap.docs) && (seSnap.docs.length > 0 || studyExams.length === 0)) {
-            studyExams = seSnap.docs.map((d) => d.data()).filter((e) => !e.deletedAt);
-          }
-          if (defaultSnap?.exists) {
-            settings = defaultSnap.data();
-          } else if (legacySnap?.exists) {
-            settings = legacySnap.data();
-          }
-          if (categoriesDoc?.exists && Array.isArray(categoriesDoc.data?.()?.items)) {
-            categories = categoriesDoc.data().items;
-          }
-          if (savingsGoalsDoc?.exists && Array.isArray(savingsGoalsDoc.data?.()?.items)) {
-            savingsGoals = savingsGoalsDoc.data().items;
-          }
-        } catch (err) {
-          console.warn(`[FCM] Error loading Firestore records for ${userId}:`, err);
-        }
-      }
-      const userTimezone = settings?.timezone || DEFAULT_TIMEZONE;
-      const now = /* @__PURE__ */ new Date();
-      const userTodayStr = getTodayDateString(userTimezone);
-      const currentMonthKey = userTodayStr.slice(0, 7);
-      const monthlyExpenses = expenses.filter(
-        (e) => typeof e?.date === "string" && e.date.startsWith(currentMonthKey)
-      );
-      const monthlyExpensesPaise = monthlyExpenses.reduce(
-        (sum, e) => sum + (Number(e.amountPaise) || 0),
-        0
-      );
-      const todayExpensesPaise = expenses.filter((e) => e?.date === userTodayStr).reduce((sum, e) => sum + (Number(e.amountPaise) || 0), 0);
-      const todayFocusSeconds = focusSessions.filter((s) => {
-        if (!s || !s.completed || s.mode !== "work" || !s.startedAt) return false;
-        try {
-          return formatDateInTimezone(s.startedAt, userTimezone) === userTodayStr;
-        } catch {
-          return false;
-        }
-      }).reduce((sum, s) => {
-        const secs = typeof s.durationSeconds === "number" ? s.durationSeconds : Math.round((Number(s.durationMinutes) || 0) * 60);
-        return sum + Math.max(0, secs);
-      }, 0);
-      const categoryMap = {};
-      for (const exp of monthlyExpenses) {
-        const cat = categories.find((c) => c.id === exp.categoryId);
-        const catId = exp.categoryId || "other";
-        if (!categoryMap[catId]) {
-          categoryMap[catId] = {
-            categoryId: catId,
-            name: cat?.name || (exp.type === "fixed" ? "Fixed Expense" : "Uncategorized"),
-            color: cat?.color || "#94a3b8",
-            amountPaise: 0
-          };
-        }
-        categoryMap[catId].amountPaise += Number(exp.amountPaise) || 0;
-      }
-      const dashboard = {
-        todayFocusMinutes: Math.round(todayFocusSeconds / 60),
-        completedPomodoroSessions: 0,
-        focusStreakDays: 0,
-        todayExpensesPaise,
-        monthlyIncomePaise: 0,
-        monthlyExpensesPaise,
-        fixedExpensesPaise: monthlyExpenses.filter((e) => e.type === "fixed").reduce((sum, e) => sum + (Number(e.amountPaise) || 0), 0),
-        variableExpensesPaise: monthlyExpenses.filter((e) => e.type === "variable").reduce((sum, e) => sum + (Number(e.amountPaise) || 0), 0),
-        remainingBalancePaise: -monthlyExpensesPaise,
-        paidBillsCount: bills.filter((b) => b.status === "PAID").length,
-        unpaidBillsCount: bills.filter((b) => b.status === "UNPAID" || b.status === "OVERDUE").length,
-        totalPaidAmountPaise: 0,
-        totalUnpaidAmountPaise: 0,
-        upcomingPayments: [],
-        recentTransactions: []
-      };
-      const financeSummary = {
-        filter: "month",
-        startDate: `${currentMonthKey}-01`,
-        endDate: userTodayStr,
-        totalIncomePaise: 0,
-        totalExpensePaise: monthlyExpensesPaise,
-        fixedExpensesPaise: dashboard.fixedExpensesPaise,
-        variableExpensesPaise: dashboard.variableExpensesPaise,
-        remainingBalancePaise: -monthlyExpensesPaise,
-        totalPaidAmountPaise: 0,
-        totalUnpaidAmountPaise: 0,
-        paidBillsCount: dashboard.paidBillsCount,
-        unpaidBillsCount: dashboard.unpaidBillsCount,
-        categoryBreakdown: Object.values(categoryMap).sort((a, b) => b.amountPaise - a.amountPaise),
-        monthlyTrend: []
-      };
-      const items = evaluateDeterministicNotifications({
-        settings: settings || null,
-        tasks,
-        bills,
-        dashboard,
-        financeSummary,
-        expenses,
-        savingsGoals,
-        habits,
-        studyRevisions,
-        studyExams,
-        now
-      });
-      for (const item of items) {
-        const entryId = `${item.category}_${item.id}_${userTodayStr}`;
-        const ledgerRef = this.firestore.collection("users").doc(userId).collection("notification_delivery_ledger").doc(entryId);
-        const canAtomicCreate = typeof ledgerRef.create === "function";
-        if (canAtomicCreate) {
-          try {
-            await ledgerRef.create({
-              entryId,
-              category: item.category,
-              title: item.title,
-              body: item.message,
-              targetTab: item.targetTab,
-              claimedAt: (/* @__PURE__ */ new Date()).toISOString(),
-              status: "claiming"
-            });
-          } catch (claimErr) {
-            if (isAlreadyExistsError(claimErr)) {
-              continue;
-            }
-            throw claimErr;
-          }
-        } else {
-          const existing = await ledgerRef.get();
-          if (existing.exists) {
-            continue;
-          }
-        }
-        let res;
-        try {
-          res = await this.sendNotification(userId, {
-            title: item.title,
-            body: item.message,
-            category: item.category,
-            targetTab: item.targetTab,
-            tag: entryId
-          });
-        } catch (sendErr) {
-          if (canAtomicCreate && typeof ledgerRef.delete === "function") {
-            await ledgerRef.delete().catch(() => {
-            });
-          }
-          throw sendErr;
-        }
-        if (res.delivered > 0) {
-          dispatchedCount += res.delivered;
-          const sentPayload = {
-            entryId,
-            category: item.category,
-            title: item.title,
-            body: item.message,
-            targetTab: item.targetTab,
-            deliveredAt: (/* @__PURE__ */ new Date()).toISOString(),
-            status: "sent"
-          };
-          if (canAtomicCreate && typeof ledgerRef.update === "function") {
-            await ledgerRef.update(sentPayload);
-          } else {
-            await ledgerRef.set(sentPayload);
-          }
-        } else if (res.skipped && canAtomicCreate) {
-          const skippedPayload = {
-            entryId,
-            category: item.category,
-            status: "skipped",
-            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-          };
-          if (typeof ledgerRef.update === "function") {
-            await ledgerRef.update(skippedPayload);
-          } else {
-            await ledgerRef.set(skippedPayload, { merge: true });
-          }
-        } else if (canAtomicCreate && typeof ledgerRef.delete === "function") {
-          await ledgerRef.delete().catch(() => {
-          });
-        }
-      }
-    }
-    return { processedUsers, dispatchedCount };
-  }
-};
-var pushNotificationService = new PushNotificationService();
-
-// server/routes/pushRoutes.ts
-init_firebaseAdmin();
 var pushRouter = Router3();
 function requireRealUser2(req, res, next) {
   const authReq = req;
@@ -19260,7 +20107,6 @@ function requireServiceAccount2(req, res, next) {
   next();
 }
 pushRouter.use("/devices/fcm", requireServiceAccount2);
-pushRouter.use("/notifications", requireServiceAccount2);
 pushRouter.post("/devices/fcm/register", async (req, res) => {
   try {
     const authReq = req;
@@ -19307,7 +20153,7 @@ pushRouter.get("/devices/fcm/status", async (req, res) => {
     res.status(500).json({ error: msg });
   }
 });
-pushRouter.post("/notifications/test", async (req, res) => {
+pushRouter.post("/notifications/test", requireServiceAccount2, async (req, res) => {
   try {
     const authReq = req;
     const result = await pushNotificationService.sendTestNotification(authReq.auth.userId);
@@ -19317,16 +20163,151 @@ pushRouter.post("/notifications/test", async (req, res) => {
     res.status(500).json({ error: msg });
   }
 });
+pushRouter.get("/notifications", async (req, res) => {
+  try {
+    const authReq = req;
+    const limit = req.query.limit ? Number(req.query.limit) : 25;
+    const category = typeof req.query.category === "string" ? req.query.category : "all";
+    const unreadOnly = req.query.unreadOnly === "true";
+    const beforeCreatedAt = typeof req.query.beforeCreatedAt === "string" ? req.query.beforeCreatedAt : void 0;
+    const result = await smartNotificationService.listNotifications(authReq.auth.userId, {
+      limit,
+      category,
+      unreadOnly,
+      beforeCreatedAt
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to list notifications";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.patch("/notifications/:id/read", async (req, res) => {
+  try {
+    const authReq = req;
+    const ok = await smartNotificationService.markAsRead(authReq.auth.userId, req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to mark notification read";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.post("/notifications/mark-all-read", async (req, res) => {
+  try {
+    const authReq = req;
+    const count = await smartNotificationService.markAllAsRead(authReq.auth.userId);
+    res.json({ success: true, count });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to mark all notifications read";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.delete("/notifications/:id", async (req, res) => {
+  try {
+    const authReq = req;
+    const ok = await smartNotificationService.deleteNotification(authReq.auth.userId, req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to delete notification";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.delete("/notifications", async (req, res) => {
+  try {
+    const authReq = req;
+    const count = await smartNotificationService.clearAllNotifications(authReq.auth.userId);
+    res.json({ success: true, count });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to clear notifications";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.get("/notifications/preferences", async (req, res) => {
+  try {
+    const authReq = req;
+    const preferences = await smartNotificationService.getPreferences(authReq.auth.userId);
+    res.json({ preferences });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to fetch notification preferences";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.put("/notifications/preferences", async (req, res) => {
+  try {
+    const authReq = req;
+    const preferences = await smartNotificationService.updatePreferences(authReq.auth.userId, req.body ?? {});
+    res.json({ preferences });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to update notification preferences";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.post("/notifications/:id/open", async (req, res) => {
+  try {
+    const authReq = req;
+    const ok = await smartNotificationService.markAsOpened(authReq.auth.userId, req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to record notification open";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.post("/notifications/:id/snooze", async (req, res) => {
+  try {
+    const authReq = req;
+    const option = req.body?.option;
+    if (option !== "10m" && option !== "30m" && option !== "tomorrow") {
+      res.status(400).json({ error: "option must be 10m, 30m, or tomorrow" });
+      return;
+    }
+    const updated = await smartNotificationService.snoozeNotification(
+      authReq.auth.userId,
+      req.params.id,
+      option
+    );
+    if (!updated) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+    res.json({ success: true, notification: updated });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to snooze notification";
+    res.status(500).json({ error: msg });
+  }
+});
+pushRouter.get("/notifications/analytics", async (req, res) => {
+  try {
+    const authReq = req;
+    const analytics = await smartNotificationService.getAnalytics(authReq.auth.userId);
+    res.json({ analytics });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to load notification analytics";
+    res.status(500).json({ error: msg });
+  }
+});
 
 // server/routes/cronNotificationRoutes.ts
-import crypto10 from "node:crypto";
+init_pushNotificationService();
+import crypto11 from "node:crypto";
 import { Router as Router4 } from "express";
 var cronNotificationRouter = Router4();
 function safeSecretEqual(candidate, expected) {
   if (!candidate || !expected) return false;
-  const candidateDigest = crypto10.createHash("sha256").update(candidate, "utf8").digest();
-  const expectedDigest = crypto10.createHash("sha256").update(expected, "utf8").digest();
-  return crypto10.timingSafeEqual(candidateDigest, expectedDigest);
+  const candidateDigest = crypto11.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto11.createHash("sha256").update(expected, "utf8").digest();
+  return crypto11.timingSafeEqual(candidateDigest, expectedDigest);
 }
 function verifyCronSecret(req, res) {
   const expectedSecret = process.env.CRON_SECRET?.trim();
@@ -19370,7 +20351,7 @@ cronNotificationRouter.post("/cron/notifications", handleCron);
 // server/routes/wellbeingConnect.ts
 init_firebaseAdmin();
 init_security();
-import crypto11 from "crypto";
+import crypto12 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
 import { Router as Router5 } from "express";
@@ -19476,7 +20457,7 @@ function normalizeConnectionCode(raw) {
 }
 function generateRandomConnectionCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto11.randomBytes(8);
+  const bytes = crypto12.randomBytes(8);
   let raw = "";
   for (let i = 0; i < 8; i++) {
     raw += alphabet[bytes[i] % alphabet.length];
@@ -19484,7 +20465,7 @@ function generateRandomConnectionCode() {
   return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 function hashDeviceToken(token) {
-  return crypto11.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+  return crypto12.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
 }
 function getAuthUser(req) {
   const auth = req.auth;
@@ -19749,7 +20730,7 @@ async function redeemConnectionCode(params) {
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
     return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
   }
-  const deviceToken = crypto11.randomBytes(32).toString("base64url");
+  const deviceToken = crypto12.randomBytes(32).toString("base64url");
   const tokenHash = hashDeviceToken(deviceToken);
   const tokenRecord = {
     tokenHash,
@@ -20895,7 +21876,11 @@ authRouter.delete("/emergency-profile", asyncHandler(async (req, res) => {
   }
 }));
 
+// server/routes/focus.routes.ts
+init_smartNotificationService();
+
 // server/unifiedRpgServerService.ts
+init_smartNotificationService();
 init_firebaseAdmin();
 import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
@@ -23598,6 +24583,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
       rpgState: nextRpgState,
       xpLedger: nextLedger
     };
+    const prevLevel = current.character.overallLevel;
     const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
@@ -23606,6 +24592,9 @@ async function recordServerUnifiedEvent(db, userId, event) {
         status: "applied",
         xpAwarded: totalXpAwarded,
         coinsAwarded,
+        prevLevel,
+        eventId: normalizedEvent.eventId,
+        eventType: normalizedEvent.type,
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap)
       }
     };
@@ -23613,6 +24602,43 @@ async function recordServerUnifiedEvent(db, userId, event) {
     lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
     coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
     xpLedgerCheckEventId: event.eventId
+  }).then((res) => {
+    if (res.status === "applied") {
+      const meta = res;
+      const prevLevel = meta.prevLevel ?? res.profile.overallLevel;
+      if (res.profile.overallLevel > prevLevel) {
+        void smartNotificationService.dispatchNotification({
+          ownerUid: userId,
+          category: "rpg",
+          eventType: "rpg_level_up",
+          priority: "normal",
+          title: `Level Up! Level ${res.profile.overallLevel}`,
+          body: `You reached Level ${res.profile.overallLevel} in FocusFlow RPG.`,
+          severity: "success",
+          targetTab: "rpg",
+          idempotencyKey: `rpg_lvl:${userId}:${res.profile.overallLevel}`,
+          bypassSelfGuard: true
+        }).catch(() => {
+        });
+      }
+      if (res.xpAwarded > 0 && meta.eventId) {
+        const label = (meta.eventType || "activity").toLowerCase().replace(/_/g, " ");
+        void smartNotificationService.dispatchNotification({
+          ownerUid: userId,
+          category: "rpg",
+          eventType: "rpg_xp_earned",
+          priority: "low",
+          title: `+${res.xpAwarded} Verified XP`,
+          body: `Earned ${res.xpAwarded} verified XP (${label}).`,
+          severity: "info",
+          targetTab: "rpg",
+          idempotencyKey: `rpg_xp:${userId}:${meta.eventId}`,
+          bypassSelfGuard: true
+        }).catch(() => {
+        });
+      }
+    }
+    return res;
   });
 }
 async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
@@ -24919,7 +25945,25 @@ async function recordServerWorkoutXp(db, userId, input) {
       };
     },
     { xpLedgerCheckEventId: eventId }
-  );
+  ).then((res) => {
+    if (res.status === "applied" && res.xpAwarded > 0) {
+      void smartNotificationService.dispatchNotification({
+        ownerUid: userId,
+        category: "fitness",
+        eventType: "fitness_workout_completed",
+        priority: "normal",
+        title: "Workout Completed",
+        body: `Verified workout logged (+${res.xpAwarded} XP).`,
+        severity: "success",
+        targetTab: "fitness",
+        targetSubId: workoutId,
+        idempotencyKey: `fitness_workout:${userId}:${workoutId}`,
+        bypassSelfGuard: true
+      }).catch(() => {
+      });
+    }
+    return res;
+  });
 }
 async function recordServerDailyHealthQuestXp(db, userId, localDate, questKey, progressionEpoch) {
   if (!isXpLedgerV2Enabled()) {
@@ -25233,6 +26277,21 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
   }
   try {
     await dbService.save();
+    if (serverVerified && effectiveMode === "work" && isCompleted && !existing?.completed) {
+      void smartNotificationService.dispatchNotification({
+        ownerUid: userId,
+        category: "focus",
+        eventType: "focus_session_completed",
+        title: "Focus Session Completed",
+        body: `Completed ${parsedMinutes} min verified focus session${taskTitle ? ` on "${taskTitle}"` : ""}.`,
+        severity: "success",
+        targetTab: "focus",
+        targetSubId: resolvedSessionId,
+        idempotencyKey: `focus_done:${resolvedSessionId}`,
+        bypassSelfGuard: true
+      }).catch(() => {
+      });
+    }
     res.status(existing ? 200 : 201).json(existing || sessionPayload);
   } catch {
     res.status(500).json({ error: "Database persistence failed" });
@@ -25835,7 +26894,7 @@ focusRouter.post("/doomscroll-tax", asyncHandler(async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -26119,7 +27178,8 @@ focusRouter.delete("/habits/:id", asyncHandler(async (req, res) => {
 }));
 
 // server/services/studentBudgetService.ts
-import crypto14 from "node:crypto";
+init_smartNotificationService();
+import crypto15 from "node:crypto";
 
 // src/lib/studentBudgetEngine.ts
 var MAX_SAFE_MINOR_UNITS = 1e12;
@@ -27115,10 +28175,10 @@ var studentBudgetRepository = new StudentBudgetRepository();
 
 // server/services/studentBudgetService.ts
 function makeId(prefix) {
-  return `${prefix}_${crypto14.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  return `${prefix}_${crypto15.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 function hashPayload(payload) {
-  return crypto14.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  return crypto15.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 function getCurrentDateString(timezone = "Asia/Kolkata") {
   try {
@@ -27577,6 +28637,30 @@ var StudentBudgetService = class {
         );
       }
       return { expense, period: synced.find((p) => p.monthKey === monthKey) ?? nextPeriod };
+    }).then((res) => {
+      if (!res.replayed && res.statusCode === 201 && res.result?.period) {
+        const p = res.result.period;
+        const spendable = p.fundedAllocationMinor + p.beginningCarryForwardMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.savingsTransfersOutMinor;
+        const threshold = evaluateBudgetThreshold(spendable, p.expensesTotalMinor);
+        if (threshold.level === "warning_80" || threshold.level === "overspent_100") {
+          const isCritical = threshold.level !== "warning_80";
+          void smartNotificationService.dispatchNotification({
+            ownerUid,
+            category: "finance",
+            eventType: isCritical ? "budget_100" : "budget_80",
+            priority: isCritical ? "high" : "normal",
+            title: isCritical ? "Monthly Budget Limit Reached" : "80% Monthly Budget Used",
+            body: `You have used ${threshold.usagePercent}% of your ${monthKey} Student Budget.`,
+            severity: isCritical ? "danger" : "warning",
+            targetTab: "finance",
+            targetSubId: studentId,
+            idempotencyKey: `budget_thresh:${studentId}:${monthKey}:${threshold.level}`,
+            bypassSelfGuard: true
+          }).catch(() => {
+          });
+        }
+      }
+      return res;
     });
   }
   async updateExpense(ownerUid, studentId, expenseId, input) {
@@ -30913,7 +31997,9 @@ financeRouter.post("/finance/student-budgets/allowance-sync/expense", asyncHandl
 init_dateTime();
 
 // src/features/gamification/realDataGamificationCore.ts
+init_pomodoroAnalytics();
 init_dateTime();
+init_productivityIntelligence();
 function toTimestampMs(val, fallbackMs = Date.now()) {
   if (typeof val === "number" && Number.isFinite(val)) return val;
   if (typeof val === "string" && val.trim()) {
@@ -33483,7 +34569,7 @@ studyRouter.post("/skill-nodes", asyncHandler(async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -33591,7 +34677,7 @@ studyRouter.post("/whiteboard", asyncHandler(async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -33695,7 +34781,7 @@ studyRouter.post("/exam-simulations", asyncHandler(async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -33798,7 +34884,7 @@ studyRouter.post("/decisions", asyncHandler(async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -33951,7 +35037,7 @@ studyRouter.post("/time-capsules", asyncHandler(async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -34105,7 +35191,7 @@ studyRouter.post("/life-milestones", asyncHandler(async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto12.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,
@@ -43033,7 +44119,7 @@ init_security();
 
 // server/services/focusFlowIdService.ts
 init_firebaseAdmin();
-import crypto19 from "crypto";
+import crypto20 from "crypto";
 var FOCUSFLOW_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 var FOCUSFLOW_ID_LENGTH = 6;
 var MAX_GENERATION_ATTEMPTS = 12;
@@ -43061,9 +44147,9 @@ function isValidGeneratedFocusFlowId(raw) {
 }
 function hashFocusFlowIdForKey(raw) {
   const normalized = normalizeFocusFlowId(raw);
-  return crypto19.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
+  return crypto20.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
 }
-function generateFocusFlowIdCandidate(randomBytesFn = crypto19.randomBytes) {
+function generateFocusFlowIdCandidate(randomBytesFn = crypto20.randomBytes) {
   const bytes = randomBytesFn(FOCUSFLOW_ID_LENGTH);
   let out = "";
   for (let i = 0; i < FOCUSFLOW_ID_LENGTH; i++) {
@@ -43693,7 +44779,7 @@ init_security();
 
 // server/observability.ts
 init_security();
-import crypto20 from "node:crypto";
+import crypto21 from "node:crypto";
 var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
 var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
 function getRequestContext(req) {
@@ -43711,7 +44797,7 @@ function resolveOrGenerateRequestId(incomingHeader) {
       return trimmed;
     }
   }
-  return crypto20.randomUUID();
+  return crypto21.randomUUID();
 }
 function normalizeRouteLabel(req) {
   const expressRoute = req.route;

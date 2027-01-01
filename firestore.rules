@@ -2189,6 +2189,26 @@ service cloud.firestore {
         allow read, write: if false;
       }
 
+      // Smart Notifications — Clients can read/delete their own and update ONLY read/readAt;
+      // creation and delivery metadata are strictly server-authoritative via Admin SDK.
+      match /notifications/{notificationId} {
+        allow read, delete: if isOwner(userId);
+        allow create: if false;
+        allow update: if isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])
+          && request.resource.data.read is bool
+          && (request.resource.data.readAt == null || request.resource.data.readAt is string);
+      }
+
+      // User-controlled Smart Notification Preferences
+      match /notificationPreferences/{prefId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.masterPushEnabled is bool
+          && request.resource.data.inAppEnabled is bool;
+        allow delete: if isOwner(userId);
+      }
+
       // Gamification & Unified RPG State — Server-authoritative (Admin SDK only; direct client read/write denied)
       match /gamification/{document=**} {
         allow read, write: if false;

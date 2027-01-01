@@ -15,6 +15,7 @@ import type {
 } from '../src/types/index.ts';
 import { getAdminFirestore, hasServiceAccountCredentials } from './firebaseAdmin.js';
 import { buildVaultSummary, computeVaultSettlement } from '../src/lib/vaultIntelligence.ts';
+import { smartNotificationService } from './services/smartNotificationService.js';
 
 export class VaultServiceError extends Error {
   public status: number;
@@ -1824,7 +1825,27 @@ export class VaultBackendService {
       tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
       tx.update(vaultRef, { updatedAt: nowIso });
 
-      return { request: withdrawalRequest, idempotent: false };
+      return { request: withdrawalRequest, idempotent: false, notifyUids: (vault.memberUids || []).filter((uid) => uid !== user.id), vaultName: vault.name };
+    }).then((res: any) => {
+      if (!res.idempotent && Array.isArray(res.notifyUids)) {
+        for (const partnerUid of res.notifyUids) {
+          void smartNotificationService
+            .dispatchNotification({
+              ownerUid: partnerUid,
+              actorUid: user.id,
+              category: 'finance',
+              eventType: 'couple_vault_withdrawal_requested',
+              title: 'Couple Vault Withdrawal Request',
+              body: `${res.request.requestedByName} requested a withdrawal in ${res.vaultName || 'your Couple Vault'}. Review to approve or reject.`,
+              severity: 'warning',
+              targetTab: 'vaults',
+              targetSubId: vaultId,
+              idempotencyKey: `vault_wdr_req:${res.request.id}:${partnerUid}`,
+            })
+            .catch(() => {});
+        }
+      }
+      return { request: res.request, idempotent: res.idempotent };
     });
   }
 
@@ -1959,6 +1980,24 @@ export class VaultBackendService {
       tx.update(vaultRef, { updatedAt: nowIso });
 
       return { request: updated, idempotent: false };
+    }).then((res) => {
+      if (!res.idempotent && res.request.requestedByUid !== approverUser.id) {
+        void smartNotificationService
+          .dispatchNotification({
+            ownerUid: res.request.requestedByUid,
+            actorUid: approverUser.id,
+            category: 'finance',
+            eventType: 'couple_vault_withdrawal_approved',
+            title: 'Vault Withdrawal Approved',
+            body: `${res.request.approvedByName || 'Your partner'} approved your Couple Vault withdrawal request.`,
+            severity: 'success',
+            targetTab: 'vaults',
+            targetSubId: vaultId,
+            idempotencyKey: `vault_wdr_app:${res.request.id}`,
+          })
+          .catch(() => {});
+      }
+      return res;
     });
   }
 
@@ -2062,6 +2101,24 @@ export class VaultBackendService {
       tx.update(vaultRef, { updatedAt: nowIso });
 
       return updated;
+    }).then((updated) => {
+      if (updated.rejectedByUid && updated.requestedByUid !== updated.rejectedByUid) {
+        void smartNotificationService
+          .dispatchNotification({
+            ownerUid: updated.requestedByUid,
+            actorUid: updated.rejectedByUid,
+            category: 'finance',
+            eventType: 'couple_vault_withdrawal_rejected',
+            title: 'Vault Withdrawal Rejected',
+            body: `${updated.rejectedByName || 'Your partner'} declined your Couple Vault withdrawal request.`,
+            severity: 'danger',
+            targetTab: 'vaults',
+            targetSubId: vaultId,
+            idempotencyKey: `vault_wdr_rej:${updated.id}`,
+          })
+          .catch(() => {});
+      }
+      return updated;
     });
   }
 
@@ -2156,6 +2213,24 @@ export class VaultBackendService {
       tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
       tx.update(vaultRef, { updatedAt: nowIso });
 
+      return updated;
+    }).then((updated) => {
+      if (updated.rejectedByUid && updated.requestedByUid !== updated.rejectedByUid) {
+        void smartNotificationService
+          .dispatchNotification({
+            ownerUid: updated.requestedByUid,
+            actorUid: updated.rejectedByUid,
+            category: 'finance',
+            eventType: 'couple_vault_withdrawal_rejected',
+            title: 'Vault Withdrawal Rejected',
+            body: `${updated.rejectedByName || 'Your partner'} declined your Couple Vault withdrawal request.`,
+            severity: 'danger',
+            targetTab: 'vaults',
+            targetSubId: vaultId,
+            idempotencyKey: `vault_wdr_rej:${updated.id}`,
+          })
+          .catch(() => {});
+      }
       return updated;
     });
   }
