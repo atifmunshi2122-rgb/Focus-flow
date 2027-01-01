@@ -175,7 +175,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
     };
     document.addEventListener('visibilitychange', onVis);
     const onOnline = () => {
-      void flushAllowanceSyncQueue().then((flushed) => {
+      void flushAllowanceSyncQueue(currentUserId, allowanceLink?.studentId).then((flushed) => {
         if (flushed > 0) void loadData();
       });
     };
@@ -185,7 +185,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('online', onOnline);
     };
-  }, [loadData]);
+  }, [loadData, currentUserId, allowanceLink?.studentId]);
 
   // Close modals on Escape key
   useEffect(() => {
@@ -600,7 +600,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
             type="button"
             onClick={async () => {
               await studentBudgetApi.disconnectAllowanceLink();
-              setLocalAllowanceLinkFlag(false);
+              setLocalAllowanceLinkFlag(false, null, currentUserId, null);
               setAllowanceLink((prev) => (prev ? { ...prev, connected: false } : null));
               setSyncedReport(null);
               showToast?.('Disconnected from Student Budget Manager. Historical transactions preserved.', 'info');

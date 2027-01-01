@@ -33,6 +33,7 @@ import {
   computeStudentForecast,
   computeStudentPlanningMetrics,
   computeStudentSummary,
+  selectSingleActivePlan,
   evaluateBudgetThreshold,
   recomputePeriodsWithAutoCarryForward,
   reconcilePeriod,
@@ -530,7 +531,7 @@ export class StudentBudgetService {
 
       const currentMonthKey = getCurrentMonthKey(student.timezone);
       const plans = await tx.listPlans(ownerUid, studentId);
-      const activePlan = plans.find((p) => p.status === 'active') ?? null;
+      const activePlan = selectSingleActivePlan(plans, studentId);
 
       // Read all covered periods before writing (Firestore transaction rule)
       const [existingPeriods, periodDocs] = await Promise.all([

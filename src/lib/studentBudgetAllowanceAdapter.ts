@@ -215,22 +215,137 @@ export async function enqueueAndSyncAllowanceExpense(
   }
 }
 
+export function getAllowanceSyncQueueStatus(ownerUid?: string | null): {
+  pendingCount: number;
+  quarantinedCount: number;
+  totalCount: number;
+  items: QueuedAllowanceSyncOp[];
+} {
+  const items = loadAllowanceSyncQueue(ownerUid);
+  let quarantinedCount = 0;
+  for (const item of items) {
+    if (item.quarantinedReason) quarantinedCount += 1;
+  }
+  return {
+    pendingCount: items.length - quarantinedCount,
+    quarantinedCount,
+    totalCount: items.length,
+    items,
+  };
+}
+
+export type AllowanceConnectionState =
+  | 'not_connected'
+  | 'connecting'
+  | 'connected'
+  | 'sync_pending'
+  | 'partially_synchronized'
+  | 'connection_error'
+  | 'disconnected';
+
+export interface AllowanceConnectionStatus {
+  state: AllowanceConnectionState;
+  label: string;
+  tone: 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+  summary: string;
+}
+
+export function deriveAllowanceConnectionState(params: {
+  link: StudentAllowanceLink | null;
+  connecting?: boolean;
+  pendingCount?: number;
+  quarantinedCount?: number;
+  consistency?: IntegrationConsistencyResult | null;
+}): AllowanceConnectionStatus {
+  const { link, connecting = false, pendingCount = 0, quarantinedCount = 0, consistency = null } = params;
+  if (connecting) {
+    return {
+      state: 'connecting',
+      label: 'Connecting',
+      tone: 'info',
+      summary: 'Verifying Monthly Allowance connection with the server...',
+    };
+  }
+  if (!link) {
+    return {
+      state: 'not_connected',
+      label: 'Not Connected',
+      tone: 'neutral',
+      summary: 'Monthly Allowance sync is not configured. Connect a profile to share budgets and expenses.',
+    };
+  }
+  if (!link.connected) {
+    if (link.disconnectedAt) {
+      return {
+        state: 'disconnected',
+        label: 'Disconnected',
+        tone: 'neutral',
+        summary: `Disconnected from ${link.studentName}. Historical records remain preserved.`,
+      };
+    }
+    return {
+      state: 'not_connected',
+      label: 'Not Connected',
+      tone: 'neutral',
+      summary: 'Monthly Allowance sync is not configured.',
+    };
+  }
+  if (link.lastSyncError) {
+    return {
+      state: 'connection_error',
+      label: 'Connection Error',
+      tone: 'danger',
+      summary: link.lastSyncError,
+    };
+  }
+  const hasPartialIssues =
+    quarantinedCount > 0 ||
+    (consistency !== null &&
+      (consistency.conflictingCount > 0 ||
+        consistency.duplicateCount > 0 ||
+        consistency.studentBudgetReconciliationDiffMinor !== 0));
+  if (hasPartialIssues) {
+    return {
+      state: 'partially_synchronized',
+      label: 'Partially Synchronized',
+      tone: 'warning',
+      summary: 'Some transactions have conflicts, duplicates, or profile mismatches that need attention.',
+    };
+  }
+  const hasPending = pendingCount > 0 || (consistency !== null && consistency.missingInStudentBudgetCount > 0);
+  if (hasPending) {
+    return {
+      state: 'sync_pending',
+      label: 'Sync Pending',
+      tone: 'warning',
+      summary: 'Local transactions are waiting to synchronize with Student Budget Manager.',
+    };
+  }
+  return {
+    state: 'connected',
+    label: 'Connected',
+    tone: 'success',
+    summary: `Connected to ${link.studentName} and synchronized.`,
+  };
+}
+
 export async function flushAllowanceSyncQueueDetailed(
   ownerUid?: string | null,
   expectedStudentId?: string | null
 ): Promise<{ flushed: number; quarantined: number; remaining: number }> {
-  if (!expectedStudentId) {
-    const q = loadAllowanceSyncQueue(resolveOwnerScope(ownerUid));
+  const ownerScope = resolveOwnerScope(ownerUid);
+  const resolvedExpectedStudentId = expectedStudentId || getLocalAllowanceLinkStudentId(ownerScope);
+  if (!resolvedExpectedStudentId) {
+    const q = loadAllowanceSyncQueue(ownerScope);
     return { flushed: 0, quarantined: 0, remaining: q.length };
   }
-  const ownerScope = resolveOwnerScope(ownerUid);
   const q = loadAllowanceSyncQueue(ownerScope);
   if (q.length === 0) return { flushed: 0, quarantined: 0, remaining: 0 };
   const remaining: QueuedAllowanceSyncOp[] = [];
   let flushed = 0;
   let quarantined = 0;
   for (const op of q) {
-    if (op.studentId && op.studentId !== expectedStudentId) {
+    if (op.studentId && op.studentId !== resolvedExpectedStudentId) {
       // Belongs to a different student profile; quarantine instead of corrupting current profile
       quarantined += 1;
       remaining.push({ ...op, quarantinedReason: 'STUDENT_PROFILE_MISMATCH' });
@@ -241,7 +356,7 @@ export async function flushAllowanceSyncQueueDetailed(
         {
           externalExpenseId: op.externalExpenseId,
           action: op.action,
-          expectedStudentId: op.studentId || expectedStudentId,
+          expectedStudentId: op.studentId || resolvedExpectedStudentId,
           ...(typeof op.revision === 'number' ? { revision: op.revision } : {}),
           ...(op.date !== undefined ? { date: op.date } : {}),
           ...(op.amountMinorUnits !== undefined ? { amountMinorUnits: op.amountMinorUnits } : {}),
