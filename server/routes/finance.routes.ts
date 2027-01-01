@@ -2217,6 +2217,7 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/savings-movemen
         periodId: body.periodId ? requireMonthKey(body.periodId, 'periodId') : null,
         goalId: body.goalId ? requireNonEmptyStr(body.goalId, 'goalId', 128) : null,
         type: body.type,
+        creditToMonthlyAllowance: Boolean(body.creditToMonthlyAllowance),
         amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, 'amountMinorUnits'),
         date: requireCalendarDate(body.date, 'date'),
         note: requireNonEmptyStr(body.note, 'note', 250),

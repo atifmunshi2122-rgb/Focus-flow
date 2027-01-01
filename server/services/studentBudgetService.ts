@@ -880,6 +880,7 @@ export class StudentBudgetService {
       periodId?: string | null;
       goalId?: string | null;
       type: 'deposit' | 'withdrawal';
+      creditToMonthlyAllowance?: boolean;
       amountMinorUnits: number;
       date: string;
       note: string;
@@ -887,13 +888,16 @@ export class StudentBudgetService {
   ) {
     return await this.runIdempotent(ownerUid, `savings:${studentId}`, idempotencyKey, input, 201, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const needsPeriod = Boolean(
+        input.periodId && (input.type === 'deposit' || (input.type === 'withdrawal' && input.creditToMonthlyAllowance))
+      );
       const [movements, goal, period, existingPeriods] = await Promise.all([
         tx.listSavingsMovements(ownerUid, studentId),
         input.goalId ? tx.getSavingsGoal(ownerUid, studentId, input.goalId) : Promise.resolve(null),
-        input.type === 'deposit' && input.periodId
+        needsPeriod && input.periodId
           ? tx.getPeriod(ownerUid, studentId, input.periodId)
           : Promise.resolve(null),
-        input.type === 'deposit' && input.periodId
+        needsPeriod && input.periodId
           ? tx.listPeriods(ownerUid, studentId)
           : Promise.resolve([]),
       ]);
@@ -945,6 +949,29 @@ export class StudentBudgetService {
         nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
         await tx.savePeriod(nextPeriod);
         await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      } else if (input.type === 'withdrawal' && input.creditToMonthlyAllowance) {
+        if (!input.periodId) {
+          throw new StudentBudgetApiError(
+            422,
+            'PERIOD_REQUIRED',
+            'A target monthly period is required to credit Monthly Allowance.'
+          );
+        }
+        if (!period) {
+          throw new StudentBudgetApiError(404, 'NOT_FOUND', `Period ${input.periodId} not found.`);
+        }
+        if (period.status === 'closed') {
+          throw new StudentBudgetApiError(422, 'PERIOD_CLOSED', `Period ${input.periodId} is closed.`);
+        }
+        const nextPeriod: StudentBudgetPeriod = {
+          ...period,
+          approvedTransfersInMinor: period.approvedTransfersInMinor + input.amountMinorUnits,
+          version: period.version + 1,
+          updatedAt: now,
+        };
+        nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+        await tx.savePeriod(nextPeriod);
+        await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       }
 
       if (goal) {
@@ -963,9 +990,11 @@ export class StudentBudgetService {
         id: makeId('sav'),
         studentId,
         ownerUid,
-        periodId: input.periodId ?? null,
+        periodId:
+          input.type === 'deposit' || input.creditToMonthlyAllowance ? (input.periodId ?? null) : null,
         ...(goal ? { goalId: goal.id, goalName: goal.name } : {}),
         type: input.type,
+        ...(input.type === 'withdrawal' ? { creditToMonthlyAllowance: Boolean(input.creditToMonthlyAllowance) } : {}),
         amountMinorUnits: input.amountMinorUnits,
         currencyCode: student.currencyCode,
         date: input.date,
@@ -1400,6 +1429,31 @@ export class StudentBudgetService {
         updatedAt: now,
       };
       await tx.saveFixedCommitment(paidCommitment);
+
+      if (commitment.kind === 'recurring') {
+        const nextMonthKey = addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1);
+        const dayPart = Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1));
+        const nextDueDate = `${nextMonthKey}-${String(dayPart).padStart(2, '0')}`;
+        const nextCommitmentId = `cmt_rec_${commitment.id}_${nextMonthKey}`;
+        const existingNext = await tx.getFixedCommitment(ownerUid, studentId, nextCommitmentId);
+        if (!existingNext) {
+          await tx.saveFixedCommitment({
+            id: nextCommitmentId,
+            studentId,
+            ownerUid,
+            title: commitment.title,
+            categoryName: commitment.categoryName,
+            amountMinor: commitment.amountMinor,
+            currencyCode: commitment.currencyCode,
+            kind: 'recurring',
+            dueDate: nextDueDate,
+            status: 'unpaid',
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
       await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       await this.appendAudit(
         tx,
@@ -1461,12 +1515,18 @@ export class StudentBudgetService {
       const byMonth = new Map(existingPeriods.map((p) => [p.monthKey, p]));
       const updatedPeriods: StudentBudgetPeriod[] = [];
 
-      // Clear fundedAllocationMinor on open periods outside the new range
+      // Clear fundedAllocationMinor on open periods outside the new range and close empty ones
       for (const p of openTargetPeriods) {
         if (!newMonths.includes(p.monthKey)) {
+          const isEmpty =
+            p.expensesTotalMinor === 0 &&
+            p.approvedTransfersInMinor === 0 &&
+            p.approvedTransfersOutMinor === 0 &&
+            p.savingsTransfersOutMinor === 0;
           const cleared: StudentBudgetPeriod = {
             ...p,
             fundedAllocationMinor: 0,
+            ...(isEmpty ? { status: 'closed' as const, closedAt: now } : {}),
             version: p.version + 1,
             updatedAt: now,
           };

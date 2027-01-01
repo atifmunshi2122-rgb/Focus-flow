@@ -1441,6 +1441,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             })
             .catch((err) => {
+              if (authGenerationRef.current === gen && provisionedFocusFlowUidRef.current === fbUser.uid) {
+                provisionedFocusFlowUidRef.current = null;
+              }
               console.warn('[FocusFlow ID] Provisioning skipped/failed:', err);
             })
             .finally(() => {

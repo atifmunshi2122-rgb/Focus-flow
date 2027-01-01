@@ -243,6 +243,7 @@ export interface SavingsMovement {
   goalId?: string | null;
   goalName?: string | null;
   type: 'deposit' | 'withdrawal';
+  creditToMonthlyAllowance?: boolean;
   amountMinorUnits: number;
   currencyCode: CurrencyCode;
   date: string; // YYYY-MM-DD

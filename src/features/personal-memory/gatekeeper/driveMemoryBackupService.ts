@@ -298,9 +298,15 @@ export async function applyDriveRestoreStrategy(params: {
     if (params.remoteEnvelope.ownerUid !== params.authenticatedUid) {
       throw new Error('Backup owner mismatch: cannot restore another account backup.');
     }
+    const deletedIds = params.remoteEnvelope.payload.deletedIds || [];
+    const deletedSet = new Set(deletedIds);
+
     const validMemories: PersonalMemoryItem[] = [];
     let invalidRejected = 0;
     for (const raw of params.remoteEnvelope.payload.memories) {
+      if (typeof raw?.id === 'string' && deletedSet.has(raw.id)) {
+        continue;
+      }
       const check = validateRecordForWrite({
         authenticatedUid: params.authenticatedUid,
         recordType: 'memory',
@@ -312,8 +318,6 @@ export async function applyDriveRestoreStrategy(params: {
         invalidRejected += 1;
       }
     }
-    const deletedIds = params.remoteEnvelope.payload.deletedIds || [];
-    const deletedSet = new Set(deletedIds);
 
     const validLessons: LessonMemoryItem[] = [];
     for (const rawLesson of params.remoteEnvelope.payload.lessons || []) {

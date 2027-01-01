@@ -961,6 +961,24 @@ export class VaultBackendService {
         );
       }
 
+      const wdrRes = await fetch(
+        `${baseUrl}/sharedVaults/${vaultId}/withdrawalRequests?transaction=${encodeURIComponent(txId)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (wdrRes.ok) {
+        const wdrJson = await wdrRes.json();
+        const docs = Array.isArray(wdrJson.documents) ? wdrJson.documents : [];
+        const hasPending = docs.some((d: any) => (fromFirestoreDoc(d) as VaultWithdrawalRequest)?.status === 'pending');
+        if (hasPending) {
+          await rollbackFirestoreTransaction(token, baseUrl, txId);
+          throw new VaultServiceError(
+            'Cannot archive vault while pending withdrawal requests exist. Please resolve or cancel them first.',
+            409,
+            'PENDING_WITHDRAWALS_EXIST'
+          );
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const activity: VaultActivity = {

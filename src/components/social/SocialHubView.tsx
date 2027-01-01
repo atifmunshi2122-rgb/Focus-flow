@@ -260,7 +260,7 @@ export const SocialHubView: React.FC = () => {
 
   const activeChatChannel: ChatChannelRef | null = useMemo(() => {
     if (dmTarget && currentUserId) {
-      return { kind: 'dm', id: buildDmRoomId(currentUserId, dmTarget.uid) };
+      return { kind: 'dm', id: buildDmRoomId(currentUserId, dmTarget.uid), squadId: selectedSquadId || undefined };
     }
     if (selectedSquadId) {
       return { kind: 'squad', id: selectedSquadId };

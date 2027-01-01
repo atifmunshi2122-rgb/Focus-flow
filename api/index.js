@@ -2377,6 +2377,14 @@ var init_db = __esm({
         if (!data || typeof data !== "object") {
           return { success: false, counts: {}, errors: ["Invalid backup JSON structure"] };
         }
+        if (data.manifest && typeof data.manifest === "object") {
+          if (data.manifest.completenessStatus === "incomplete") {
+            return { success: false, counts: {}, errors: ["Refusing to restore an incomplete backup"] };
+          }
+          if (data.manifest.ownerUid && data.manifest.ownerUid !== userId) {
+            return { success: false, counts: {}, errors: ["Backup owner UID does not match current account"] };
+          }
+        }
         const counts = {};
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         if (data.userSettings && typeof data.userSettings === "object") {
@@ -3469,6 +3477,13 @@ var init_db = __esm({
           throw new Error("Only the original contributor can reverse this contribution");
         }
         if (contribution.status !== "active") throw new Error("Contribution is already reversed");
+        const activeAfterReversal = (this.db.vaultContributions || []).filter((c) => c.vaultId === vaultId && c.status === "active" && c.id !== contributionId).reduce((acc, c) => acc + c.amountPaise, 0);
+        const committedWithdrawals = (this.db.vaultWithdrawalRequests || []).filter((w) => w.vaultId === vaultId && (w.status === "approved" || w.status === "pending")).reduce((acc, w) => acc + w.amountPaise, 0);
+        if (activeAfterReversal < committedWithdrawals) {
+          throw new Error(
+            "Cannot reverse contribution because funds have already been withdrawn or reserved by a pending withdrawal request"
+          );
+        }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         contribution.status = "reversed";
         contribution.reversedAt = nowIso;
@@ -3998,6 +4013,15 @@ var init_db = __esm({
         this.ensureJointVaultsArrays();
         const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
         if (!vault || !vault.memberUids.includes(userId)) throw new Error("Unauthorized");
+        const hasPendingWithdrawals = (this.db.vaultWithdrawalRequests || []).some(
+          (w) => w.vaultId === vaultId && w.status === "pending"
+        );
+        if (hasPendingWithdrawals) {
+          const err = new Error("Cannot archive vault while pending withdrawal requests exist. Please resolve or cancel them first.");
+          err.status = 409;
+          err.code = "PENDING_WITHDRAWALS_EXIST";
+          throw err;
+        }
         vault.status = "archived";
         vault.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
         this.db.vaultActivities.push({
@@ -6150,6 +6174,23 @@ var init_vaultBackendService = __esm({
               403,
               "ONLY_CREATOR_CAN_ARCHIVE"
             );
+          }
+          const wdrRes = await fetch(
+            `${baseUrl}/sharedVaults/${vaultId}/withdrawalRequests?transaction=${encodeURIComponent(txId)}`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (wdrRes.ok) {
+            const wdrJson = await wdrRes.json();
+            const docs = Array.isArray(wdrJson.documents) ? wdrJson.documents : [];
+            const hasPending = docs.some((d) => fromFirestoreDoc(d)?.status === "pending");
+            if (hasPending) {
+              await rollbackFirestoreTransaction(token, baseUrl, txId);
+              throw new VaultServiceError(
+                "Cannot archive vault while pending withdrawal requests exist. Please resolve or cancel them first.",
+                409,
+                "PENDING_WITHDRAWALS_EXIST"
+              );
+            }
           }
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
           const activityId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -10332,6 +10373,9 @@ function toSafeSocialProfile(db, targetUserId) {
   const isC2 = unifiedChar?.progressionModelVersion === "c2_policy_c_v1";
   const resolvedTotalXp = isC2 ? unifiedChar?.overallXp ?? gam?.totalXP ?? 0 : gam?.totalXP ?? 0;
   const resolvedLevel = isC2 ? unifiedChar?.overallLevel ?? 1 : calculateLevel(resolvedTotalXp);
+  const lastSeenRaw = user.lastActiveAt;
+  const lastSeenMs = typeof lastSeenRaw === "number" ? lastSeenRaw : typeof lastSeenRaw === "string" ? Date.parse(lastSeenRaw) : 0;
+  const isRecentlyActive = Number.isFinite(lastSeenMs) && lastSeenMs > 0 && Date.now() - lastSeenMs <= 5 * 60 * 1e3;
   return {
     userId: user.id,
     displayName: user.name || "Focus Student",
@@ -10339,7 +10383,7 @@ function toSafeSocialProfile(db, targetUserId) {
     level: privacy.showStudyProgress ? resolvedLevel : void 0,
     totalXP: privacy.showStudyProgress ? resolvedTotalXp : void 0,
     currentStreak: privacy.showStudyProgress ? gam?.currentStreak || 0 : void 0,
-    isOnline: privacy.showOnlineStatus ? true : void 0,
+    isOnline: privacy.showOnlineStatus ? isRecentlyActive : void 0,
     allowRoomInvites: privacy.allowRoomInvites
   };
 }
@@ -10669,6 +10713,11 @@ function manageSocialSquadMember(db, actorId, squadId, targetUserId, action) {
     db.squadMembers = db.squadMembers.filter(
       (m) => !(m.squadId === squadId && m.userId === actorId)
     );
+    for (const sess of db.groupSessions || []) {
+      if (sess.squadId === squadId && sess.status !== "completed" && Array.isArray(sess.participantIds)) {
+        sess.participantIds = sess.participantIds.filter((uid) => uid !== actorId);
+      }
+    }
     squad.memberCount = db.squadMembers.filter((m) => m.squadId === squadId).length;
     squad.updatedAt = Date.now();
     return squad;
@@ -10686,6 +10735,11 @@ function manageSocialSquadMember(db, actorId, squadId, targetUserId, action) {
     db.squadMembers = db.squadMembers.filter(
       (m) => !(m.squadId === squadId && m.userId === targetUserId)
     );
+    for (const sess of db.groupSessions || []) {
+      if (sess.squadId === squadId && sess.status !== "completed" && Array.isArray(sess.participantIds)) {
+        sess.participantIds = sess.participantIds.filter((uid) => uid !== targetUserId);
+      }
+    }
     squad.memberCount = db.squadMembers.filter((m) => m.squadId === squadId).length;
     squad.updatedAt = Date.now();
     return squad;
@@ -10862,9 +10916,14 @@ function ensureRoomChatAuthorized(db, roomId, userId) {
   if (!activeRoom) {
     throw new Error("Unauthorized: Study room not found or no longer active.");
   }
+  if (activeRoom.squadId) {
+    if (!getMemberRole(db, activeRoom.squadId, userId)) {
+      throw new Error("Unauthorized: Not an active member of this squad.");
+    }
+    return;
+  }
   const isParticipant = activeRoom.hostId === userId || Array.isArray(activeRoom.participantIds) && activeRoom.participantIds.includes(userId);
-  const isSquadMember = activeRoom.squadId ? Boolean(getMemberRole(db, activeRoom.squadId, userId)) : false;
-  if (!isParticipant && !isSquadMember) {
+  if (!isParticipant) {
     throw new Error("Unauthorized: Not a participant of this study room.");
   }
 }
@@ -10873,7 +10932,7 @@ function getChatMessages(db, userId, input) {
   if (input.squadId && !getMemberRole(db, input.squadId, userId)) {
     throw new Error("Unauthorized: Not a member of this squad.");
   }
-  if (!input.squadId && input.roomId) {
+  if (input.roomId) {
     ensureRoomChatAuthorized(db, input.roomId, userId);
   }
   if (!input.squadId && !input.roomId) {
@@ -10895,7 +10954,7 @@ function sendChatMessage(db, senderId, input) {
   if (input.squadId && !getMemberRole(db, input.squadId, senderId)) {
     throw new Error("Unauthorized: Not a member of this squad.");
   }
-  if (!input.squadId && input.roomId) {
+  if (input.roomId) {
     ensureRoomChatAuthorized(db, input.roomId, senderId);
   }
   if (!input.squadId && !input.roomId) {
@@ -10936,6 +10995,9 @@ function reactToChatMessage(db, userId, messageId, emoji) {
   if (!msg || msg.deletedAt) throw new Error("Message not found.");
   if (msg.squadId && !getMemberRole(db, msg.squadId, userId)) {
     throw new Error("Unauthorized.");
+  }
+  if (msg.roomId) {
+    ensureRoomChatAuthorized(db, msg.roomId, userId);
   }
   if (!msg.reactionUsers) msg.reactionUsers = {};
   if (!msg.reactionCounts) msg.reactionCounts = {};
@@ -21852,14 +21914,15 @@ function computeStudentSummary(params) {
     savingsMovements.filter((m) => m.studentId === student.id)
   );
   const totalRegularExpensesMinor = params.expenses.filter((e) => e.studentId === student.id && !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
-  const totalRemainingMoneyMinor = totalReceivedMinor - totalOneTimeExpensesMinor - totalRegularExpensesMinor - savingsBalanceMinor;
+  const externalSavingsWithdrawalsMinor = savingsMovements.filter((m) => m.studentId === student.id && !m.reversedAt && m.type === "withdrawal" && !m.periodId).reduce((s, m) => s + m.amountMinorUnits, 0);
+  const totalRemainingMoneyMinor = totalReceivedMinor - totalOneTimeExpensesMinor - totalRegularExpensesMinor - savingsBalanceMinor - externalSavingsWithdrawalsMinor;
   const emergencyReserveMinor = student.emergencyReserveMinor ?? 0;
   const spendableAfterReserveMinor = totalRemainingMoneyMinor - emergencyReserveMinor;
   const periodNetSum = studentPeriods.reduce(
     (s, p) => s + (p.fundedAllocationMinor + p.approvedTransfersInMinor - p.approvedTransfersOutMinor - p.expensesTotalMinor - p.savingsTransfersOutMinor),
     0
   );
-  const reconciliationDiffMinor = totalReceivedMinor - (totalOneTimeExpensesMinor + totalRegularExpensesMinor + savingsBalanceMinor + periodNetSum + unallocatedReceiptBalanceMinor);
+  const reconciliationDiffMinor = totalReceivedMinor - (totalOneTimeExpensesMinor + totalRegularExpensesMinor + savingsBalanceMinor + externalSavingsWithdrawalsMinor + periodNetSum + unallocatedReceiptBalanceMinor);
   return {
     student,
     activePlan,
@@ -22056,7 +22119,7 @@ function computeStudentPlanningMetrics(params) {
     1,
     student.planningDurationMonths ?? summary.activePlan?.coverageMonths ?? (sortedPeriods.length || 1)
   );
-  const endMonthKey = sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth ? sortedPeriods[sortedPeriods.length - 1].monthKey : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
+  const endMonthKey = student.planningDurationMonths ? addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1) : sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth ? sortedPeriods[sortedPeriods.length - 1].monthKey : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
   const planningEndDate = getMonthEndDate(endMonthKey);
   const remainingDaysInPlan = Math.max(1, computeRemainingCalendarDays(todayDate, planningEndDate));
   const unpaidCommitmentsMinor = commitments.filter((c) => c.status === "unpaid").reduce((sum, c) => sum + c.amountMinor, 0);
@@ -22066,7 +22129,9 @@ function computeStudentPlanningMetrics(params) {
   );
   const remainingMonths = Math.max(
     1,
-    periods.filter((p) => p.monthKey >= summary.currentMonthKey && p.status !== "closed").length || planningDurationMonths
+    periods.filter(
+      (p) => p.monthKey >= summary.currentMonthKey && p.monthKey <= endMonthKey && p.status !== "closed"
+    ).length || planningDurationMonths
   );
   const recommendedMonthlyMinor = budgetMode === "full_balance" ? Math.floor(availableDiscretionaryMinor / remainingMonths) : summary.currentMonthSpendableMinor > 0 ? summary.currentMonthSpendableMinor : Math.floor(availableDiscretionaryMinor / remainingMonths);
   const recommendedDailyMinor = Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
@@ -23275,11 +23340,14 @@ var StudentBudgetService = class {
   async recordSavingsMovement(ownerUid, studentId, idempotencyKey, input) {
     return await this.runIdempotent(ownerUid, `savings:${studentId}`, idempotencyKey, input, 201, async (tx) => {
       const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const needsPeriod = Boolean(
+        input.periodId && (input.type === "deposit" || input.type === "withdrawal" && input.creditToMonthlyAllowance)
+      );
       const [movements, goal, period, existingPeriods] = await Promise.all([
         tx.listSavingsMovements(ownerUid, studentId),
         input.goalId ? tx.getSavingsGoal(ownerUid, studentId, input.goalId) : Promise.resolve(null),
-        input.type === "deposit" && input.periodId ? tx.getPeriod(ownerUid, studentId, input.periodId) : Promise.resolve(null),
-        input.type === "deposit" && input.periodId ? tx.listPeriods(ownerUid, studentId) : Promise.resolve([])
+        needsPeriod && input.periodId ? tx.getPeriod(ownerUid, studentId, input.periodId) : Promise.resolve(null),
+        needsPeriod && input.periodId ? tx.listPeriods(ownerUid, studentId) : Promise.resolve([])
       ]);
       const currentSavings = computeSavingsBalance(movements);
       if (input.goalId && !goal) {
@@ -23327,6 +23395,29 @@ var StudentBudgetService = class {
         nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
         await tx.savePeriod(nextPeriod);
         await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
+      } else if (input.type === "withdrawal" && input.creditToMonthlyAllowance) {
+        if (!input.periodId) {
+          throw new StudentBudgetApiError(
+            422,
+            "PERIOD_REQUIRED",
+            "A target monthly period is required to credit Monthly Allowance."
+          );
+        }
+        if (!period) {
+          throw new StudentBudgetApiError(404, "NOT_FOUND", `Period ${input.periodId} not found.`);
+        }
+        if (period.status === "closed") {
+          throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${input.periodId} is closed.`);
+        }
+        const nextPeriod = {
+          ...period,
+          approvedTransfersInMinor: period.approvedTransfersInMinor + input.amountMinorUnits,
+          version: period.version + 1,
+          updatedAt: now
+        };
+        nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+        await tx.savePeriod(nextPeriod);
+        await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       }
       if (goal) {
         const updatedGoal = {
@@ -23340,9 +23431,10 @@ var StudentBudgetService = class {
         id: makeId("sav"),
         studentId,
         ownerUid,
-        periodId: input.periodId ?? null,
+        periodId: input.type === "deposit" || input.creditToMonthlyAllowance ? input.periodId ?? null : null,
         ...goal ? { goalId: goal.id, goalName: goal.name } : {},
         type: input.type,
+        ...input.type === "withdrawal" ? { creditToMonthlyAllowance: Boolean(input.creditToMonthlyAllowance) } : {},
         amountMinorUnits: input.amountMinorUnits,
         currencyCode: student.currencyCode,
         date: input.date,
@@ -23685,6 +23777,29 @@ var StudentBudgetService = class {
         updatedAt: now
       };
       await tx.saveFixedCommitment(paidCommitment);
+      if (commitment.kind === "recurring") {
+        const nextMonthKey = addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1);
+        const dayPart = Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1));
+        const nextDueDate = `${nextMonthKey}-${String(dayPart).padStart(2, "0")}`;
+        const nextCommitmentId = `cmt_rec_${commitment.id}_${nextMonthKey}`;
+        const existingNext = await tx.getFixedCommitment(ownerUid, studentId, nextCommitmentId);
+        if (!existingNext) {
+          await tx.saveFixedCommitment({
+            id: nextCommitmentId,
+            studentId,
+            ownerUid,
+            title: commitment.title,
+            categoryName: commitment.categoryName,
+            amountMinor: commitment.amountMinor,
+            currencyCode: commitment.currencyCode,
+            kind: "recurring",
+            dueDate: nextDueDate,
+            status: "unpaid",
+            createdAt: now,
+            updatedAt: now
+          });
+        }
+      }
       await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       await this.appendAudit(
         tx,
@@ -23738,9 +23853,11 @@ var StudentBudgetService = class {
       const updatedPeriods = [];
       for (const p of openTargetPeriods) {
         if (!newMonths.includes(p.monthKey)) {
+          const isEmpty = p.expensesTotalMinor === 0 && p.approvedTransfersInMinor === 0 && p.approvedTransfersOutMinor === 0 && p.savingsTransfersOutMinor === 0;
           const cleared = {
             ...p,
             fundedAllocationMinor: 0,
+            ...isEmpty ? { status: "closed", closedAt: now } : {},
             version: p.version + 1,
             updatedAt: now
           };
@@ -26004,6 +26121,7 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-movemen
         periodId: body.periodId ? requireMonthKey(body.periodId, "periodId") : null,
         goalId: body.goalId ? requireNonEmptyStr(body.goalId, "goalId", 128) : null,
         type: body.type,
+        creditToMonthlyAllowance: Boolean(body.creditToMonthlyAllowance),
         amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, "amountMinorUnits"),
         date: requireCalendarDate(body.date, "date"),
         note: requireNonEmptyStr(body.note, "note", 250)
@@ -33541,9 +33659,11 @@ socialRouter.get("/social/overview", (req, res) => {
       return false;
     }
     if (socialService_exports.isBlockedBetween(db, userId, s.hostId)) return false;
+    if (s.squadId) {
+      return mySquadIds.has(s.squadId);
+    }
     if (s.hostId === userId) return true;
     if (Array.isArray(s.participantIds) && s.participantIds.includes(userId)) return true;
-    if (s.squadId) return mySquadIds.has(s.squadId);
     return acceptedFriendIds.has(s.hostId);
   });
   res.json({

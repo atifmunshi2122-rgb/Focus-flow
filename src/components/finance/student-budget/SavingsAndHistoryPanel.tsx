@@ -37,6 +37,7 @@ interface Props {
     periodId?: string | null;
     goalId?: string | null;
     type: 'deposit' | 'withdrawal';
+    creditToMonthlyAllowance?: boolean;
     amountMinorUnits: number;
     date: string;
     note: string;
@@ -193,6 +194,10 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
 
   const executeSavingsWithdrawal = async (addToMonthlyAllowance: boolean) => {
     if (!pendingWithdrawal || busy) return;
+    if (addToMonthlyAllowance && !periodId) {
+      setErrMsg('No active monthly period available to credit Monthly Allowance.');
+      return;
+    }
     setBusy(true);
     setErrMsg(null);
     try {
@@ -200,9 +205,10 @@ export const SavingsAndHistoryPanel: React.FC<Props> = ({
         ? `${pendingWithdrawal.note} [Added to Monthly Allowance]`
         : `${pendingWithdrawal.note} [Withdrawn without adding to Monthly Allowance]`;
       await onSavingsMovement({
-        periodId: null,
+        periodId: addToMonthlyAllowance ? periodId : null,
         goalId: pendingWithdrawal.goalId,
         type: 'withdrawal',
+        creditToMonthlyAllowance: addToMonthlyAllowance,
         amountMinorUnits: pendingWithdrawal.amountMinorUnits,
         date: defaultDate,
         note: taggedNote,

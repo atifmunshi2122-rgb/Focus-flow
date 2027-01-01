@@ -2517,6 +2517,14 @@ export class DatabaseService {
     if (!data || typeof data !== 'object') {
       return { success: false, counts: {}, errors: ['Invalid backup JSON structure'] };
     }
+    if (data.manifest && typeof data.manifest === 'object') {
+      if (data.manifest.completenessStatus === 'incomplete') {
+        return { success: false, counts: {}, errors: ['Refusing to restore an incomplete backup'] };
+      }
+      if (data.manifest.ownerUid && data.manifest.ownerUid !== userId) {
+        return { success: false, counts: {}, errors: ['Backup owner UID does not match current account'] };
+      }
+    }
 
     const counts: Record<string, number> = {};
     const nowIso = new Date().toISOString();
@@ -3842,6 +3850,18 @@ export class DatabaseService {
     }
     if (contribution.status !== 'active') throw new Error('Contribution is already reversed');
 
+    const activeAfterReversal = (this.db.vaultContributions || [])
+      .filter((c) => c.vaultId === vaultId && c.status === 'active' && c.id !== contributionId)
+      .reduce((acc, c) => acc + c.amountPaise, 0);
+    const committedWithdrawals = (this.db.vaultWithdrawalRequests || [])
+      .filter((w) => w.vaultId === vaultId && (w.status === 'approved' || w.status === 'pending'))
+      .reduce((acc, w) => acc + w.amountPaise, 0);
+    if (activeAfterReversal < committedWithdrawals) {
+      throw new Error(
+        'Cannot reverse contribution because funds have already been withdrawn or reserved by a pending withdrawal request'
+      );
+    }
+
     const nowIso = new Date().toISOString();
     contribution.status = 'reversed';
     contribution.reversedAt = nowIso;
@@ -4493,6 +4513,15 @@ export class DatabaseService {
     this.ensureJointVaultsArrays();
     const vault = (this.db.jointVaults || []).find((v) => v.id === vaultId);
     if (!vault || !vault.memberUids.includes(userId)) throw new Error('Unauthorized');
+    const hasPendingWithdrawals = (this.db.vaultWithdrawalRequests || []).some(
+      (w) => w.vaultId === vaultId && w.status === 'pending'
+    );
+    if (hasPendingWithdrawals) {
+      const err = new Error('Cannot archive vault while pending withdrawal requests exist. Please resolve or cancel them first.');
+      (err as any).status = 409;
+      (err as any).code = 'PENDING_WITHDRAWALS_EXIST';
+      throw err;
+    }
 
     vault.status = 'archived';
     vault.updatedAt = new Date().toISOString();
