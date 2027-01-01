@@ -65,6 +65,25 @@ const handleCron = async (req: Request, res: Response) => {
   }
 };
 
+const handleSnoozeCron = async (req: Request, res: Response) => {
+  if (!verifyCronSecret(req, res)) return;
+
+  try {
+    const result = await pushNotificationService.processDueSnoozedSweep();
+    res.status(200).json({
+      success: true,
+      timestamp: new Date().toISOString(),
+      ...result,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Snooze cron dispatch failed';
+    console.error('[CronSnooze] Execution failed:', err);
+    res.status(500).json({ error: msg });
+  }
+};
+
 cronNotificationRouter.get('/cron/notifications', handleCron);
 cronNotificationRouter.post('/cron/notifications', handleCron);
+cronNotificationRouter.get('/cron/notifications/snooze', handleSnoozeCron);
+cronNotificationRouter.post('/cron/notifications/snooze', handleSnoozeCron);
 

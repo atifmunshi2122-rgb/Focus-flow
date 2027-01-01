@@ -17,6 +17,8 @@ import {
 import { formatDateInTimezone } from '../dateTime.js';
 import type {
   NotificationAnalyticsSummary,
+  NotificationClaimRecord,
+  NotificationClaimState,
   NotificationDeliveryStatus,
   NotificationLifecycleState,
   SmartNotificationCategory,
@@ -29,6 +31,8 @@ const memoryPreferences = new Map<string, SmartNotificationPreferences>();
 const memoryNotifications = new Map<string, Map<string, SmartNotificationRecord>>();
 const memoryDuplicatesPrevented = new Map<string, number>();
 const memoryHourlyPushBuckets = new Map<string, number>();
+const memoryNotificationClaims = new Map<string, NotificationClaimRecord>();
+const CLAIM_LEASE_MS = 60_000;
 
 export class SmartNotificationService {
   private customFirestore: any = null;
@@ -162,31 +166,44 @@ export class SmartNotificationService {
       }
     }
 
-    // Idempotency check
-    if (this.useFirestore) {
-      const existingSnap = await this.firestore
-        .collection('users')
-        .doc(ownerUid)
-        .collection('notifications')
-        .doc(notifId)
-        .get();
-      if (existingSnap.exists) {
-        memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
-        return { sent: false, duplicate: true, record: existingSnap.data() as SmartNotificationRecord };
-      }
-    } else {
-      const existingMem = this.getMemoryUserMap(ownerUid).get(notifId);
-      if (existingMem) {
-        memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
-        return { sent: false, duplicate: true, record: existingMem };
-      }
+    // Atomic claim before any push/persistence (prevents concurrent duplicate dispatch)
+    const claimRes = await this.claimEventForDispatch(ownerUid, notifId, idempotencyKey.trim(), now);
+    if (!claimRes.claimed) {
+      memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
+      const existingRecord = this.useFirestore
+        ? ((await this.firestore.collection('users').doc(ownerUid).collection('notifications').doc(notifId).get()).data() as SmartNotificationRecord | undefined)
+        : this.getMemoryUserMap(ownerUid).get(notifId);
+      return { sent: false, duplicate: true, skippedReason: claimRes.reason, record: existingRecord };
     }
 
+    const claimAttempt = claimRes.attemptCount ?? 1;
     const prefs = await this.getPreferences(ownerUid);
     const decision = evaluateNotificationDelivery(prefs, category, now);
 
     if (!decision.allowInApp && !decision.allowPush) {
+      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
       return { sent: false, skippedReason: decision.reason || 'disabled_by_preferences' };
+    }
+
+    // Low-priority grouping for repetitive RPG XP awards when enabled
+    if (
+      prefs.antiSpam.groupLowPriority &&
+      priority === 'low' &&
+      eventType === 'rpg_xp_earned' &&
+      decision.allowInApp
+    ) {
+      const grouped = await this.upsertLowPriorityGroupRecord({
+        ownerUid,
+        category,
+        eventType,
+        idempotencyKey: idempotencyKey.trim(),
+        xpAmount: Math.max(0, Math.round(input.xpAmount ?? 0)),
+        targetTab,
+        prefs,
+        now,
+      });
+      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
+      return { sent: true, record: grouped, pushDelivered: 0 };
     }
 
     // Atomic hourly push rate limit (critical security alerts bypass general rate limits)
@@ -207,6 +224,7 @@ export class SmartNotificationService {
     let pushDelivered = 0;
 
     if (decision.allowPush && !suppressPushForSpam) {
+      await this.transitionClaimState(ownerUid, notifId, 'sending', now, claimAttempt);
       const pushPreview = applyNotificationPrivacyPreview({
         category,
         title,
@@ -238,19 +256,25 @@ export class SmartNotificationService {
         if (pushRes.delivered > 0) {
           deliveryStatus = 'push_sent';
           lifecycleState = 'sent_to_fcm';
+          await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
         } else if (pushRes.failed > 0) {
           deliveryStatus = 'push_failed';
           lifecycleState = 'failed';
+          await this.transitionClaimState(ownerUid, notifId, 'failed', now, claimAttempt);
         } else {
           deliveryStatus = 'push_skipped';
           lifecycleState = 'queued';
+          await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
         }
       } catch {
+        // Ambiguous external FCM failure/timeout: mark unknown to prevent blind duplicate retries
         deliveryStatus = 'push_failed';
         lifecycleState = 'failed';
+        await this.transitionClaimState(ownerUid, notifId, 'unknown', now, claimAttempt);
       }
     } else {
       deliveryStatus = decision.reason || suppressPushForSpam ? 'push_skipped' : 'in_app_only';
+      await this.transitionClaimState(ownerUid, notifId, 'sent', now, claimAttempt);
     }
 
     if (!decision.allowInApp) {
@@ -490,7 +514,8 @@ export class SmartNotificationService {
     now: Date = new Date()
   ): Promise<SmartNotificationRecord | null> {
     if (!ownerUid || ownerUid.startsWith('gst_') || !notificationId) return null;
-    const snoozedUntil = computeSnoozeUntilIso(option, now);
+    const prefs = await this.getPreferences(ownerUid);
+    const snoozedUntil = computeSnoozeUntilIso(option, now, prefs.quietHours.timezone);
 
     if (this.useFirestore) {
       const ref = this.firestore
@@ -694,6 +719,216 @@ export class SmartNotificationService {
     }
 
     return { dailySent, weeklySent };
+  }
+
+  public async claimEventForDispatch(
+    ownerUid: string,
+    notifId: string,
+    idempotencyKey: string,
+    now: Date = new Date()
+  ): Promise<{ claimed: boolean; reason?: string; attemptCount?: number }> {
+    const nowIso = now.toISOString();
+    const leaseExpiresAt = new Date(now.getTime() + CLAIM_LEASE_MS).toISOString();
+
+    if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
+      const claimRef = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('notification_claims')
+        .doc(notifId);
+      return await this.firestore.runTransaction(async (tx: any) => {
+        const snap = await tx.get(claimRef);
+        if (snap.exists) {
+          const existing = snap.data() as NotificationClaimRecord;
+          if (existing.state === 'sent' || existing.state === 'unknown') {
+            return { claimed: false, reason: `already_${existing.state}` };
+          }
+          if (
+            (existing.state === 'claimed' || existing.state === 'sending') &&
+            existing.leaseExpiresAt > nowIso
+          ) {
+            return { claimed: false, reason: 'active_lease_held' };
+          }
+          const nextAttempt = (existing.attemptCount || 1) + 1;
+          tx.set(
+            claimRef,
+            {
+              ...existing,
+              state: 'claimed',
+              leaseExpiresAt,
+              attemptCount: nextAttempt,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+          return { claimed: true, attemptCount: nextAttempt };
+        }
+        tx.set(claimRef, {
+          id: notifId,
+          ownerUid,
+          idempotencyKey,
+          state: 'claimed',
+          leaseExpiresAt,
+          attemptCount: 1,
+          updatedAt: nowIso,
+        });
+        return { claimed: true, attemptCount: 1 };
+      });
+    }
+
+    const memKey = `${ownerUid}:${notifId}`;
+    const existing = memoryNotificationClaims.get(memKey);
+    if (existing) {
+      if (existing.state === 'sent' || existing.state === 'unknown') {
+        return { claimed: false, reason: `already_${existing.state}` };
+      }
+      if (
+        (existing.state === 'claimed' || existing.state === 'sending') &&
+        existing.leaseExpiresAt > nowIso
+      ) {
+        return { claimed: false, reason: 'active_lease_held' };
+      }
+      const nextAttempt = existing.attemptCount + 1;
+      memoryNotificationClaims.set(memKey, {
+        ...existing,
+        state: 'claimed',
+        leaseExpiresAt,
+        attemptCount: nextAttempt,
+        updatedAt: nowIso,
+      });
+      return { claimed: true, attemptCount: nextAttempt };
+    }
+
+    memoryNotificationClaims.set(memKey, {
+      id: notifId,
+      ownerUid,
+      idempotencyKey,
+      state: 'claimed',
+      leaseExpiresAt,
+      attemptCount: 1,
+      updatedAt: nowIso,
+    });
+    return { claimed: true, attemptCount: 1 };
+  }
+
+  public async transitionClaimState(
+    ownerUid: string,
+    notifId: string,
+    state: NotificationClaimState,
+    now: Date = new Date(),
+    expectedAttemptCount?: number
+  ): Promise<boolean> {
+    const nowIso = now.toISOString();
+    if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
+      const claimRef = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('notification_claims')
+        .doc(notifId);
+      return await this.firestore
+        .runTransaction(async (tx: any) => {
+          const snap = await tx.get(claimRef);
+          if (!snap.exists) return false;
+          const existing = snap.data() as NotificationClaimRecord;
+          if (
+            typeof expectedAttemptCount === 'number' &&
+            existing.attemptCount !== expectedAttemptCount
+          ) {
+            return false;
+          }
+          if (existing.state === 'sent' && state !== 'sent') {
+            return false;
+          }
+          tx.set(claimRef, { state, updatedAt: nowIso }, { merge: true });
+          return true;
+        })
+        .catch(() => false);
+    }
+    const memKey = `${ownerUid}:${notifId}`;
+    const existing = memoryNotificationClaims.get(memKey);
+    if (!existing) return false;
+    if (typeof expectedAttemptCount === 'number' && existing.attemptCount !== expectedAttemptCount) {
+      return false;
+    }
+    if (existing.state === 'sent' && state !== 'sent') {
+      return false;
+    }
+    memoryNotificationClaims.set(memKey, { ...existing, state, updatedAt: nowIso });
+    return true;
+  }
+
+  private async upsertLowPriorityGroupRecord(params: {
+    ownerUid: string;
+    category: SmartNotificationCategory;
+    eventType: string;
+    idempotencyKey: string;
+    xpAmount: number;
+    targetTab: string;
+    prefs: SmartNotificationPreferences;
+    now: Date;
+  }): Promise<SmartNotificationRecord> {
+    const { ownerUid, category, eventType, idempotencyKey, xpAmount, targetTab, prefs, now } = params;
+    const localDateKey = formatDateInTimezone(now, prefs.quietHours.timezone || 'Asia/Kolkata');
+    const groupId = `ntf_grp_${category}_${localDateKey}`;
+    const nowIso = now.toISOString();
+    const expiresAt = new Date(now.getTime() + 7 * 86_400 * 1000).toISOString();
+
+    const mergeRecord = (existing: SmartNotificationRecord | undefined): SmartNotificationRecord => {
+      const prevIds = existing?.groupedEventIds ?? [];
+      if (prevIds.includes(idempotencyKey)) {
+        return existing!;
+      }
+      const nextCount = (existing?.groupCount ?? 0) + 1;
+      const nextXp = (existing?.groupXpTotal ?? 0) + xpAmount;
+      const nextIds = [...prevIds.slice(-99), idempotencyKey];
+      return {
+        id: groupId,
+        ownerUid,
+        category,
+        eventType: `${eventType}_grouped`,
+        priority: 'low',
+        lifecycleState: 'queued',
+        title: 'RPG Activity Summary',
+        body:
+          nextXp > 0
+            ? `You earned ${nextXp} verified XP from ${nextCount} ${nextCount === 1 ? 'activity' : 'activities'}.`
+            : `${nextCount} low-priority ${category} updates today.`,
+        severity: 'info',
+        read: false,
+        readAt: null,
+        openedAt: null,
+        expiresAt,
+        snoozedUntil: null,
+        targetTab,
+        deepLinkUrl: buildNotificationDeepLink(targetTab),
+        idempotencyKey: groupId,
+        deliveryStatus: 'in_app_only',
+        groupCount: nextCount,
+        groupXpTotal: nextXp,
+        groupedEventIds: nextIds,
+        createdAt: existing?.createdAt || nowIso,
+      };
+    };
+
+    if (this.useFirestore && typeof this.firestore.runTransaction === 'function') {
+      const ref = this.firestore
+        .collection('users')
+        .doc(ownerUid)
+        .collection('notifications')
+        .doc(groupId);
+      return await this.firestore.runTransaction(async (tx: any) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists ? (snap.data() as SmartNotificationRecord) : undefined;
+        const next = mergeRecord(existing);
+        tx.set(ref, next, { merge: true });
+        return next;
+      });
+    }
+
+    const userMap = this.getMemoryUserMap(ownerUid);
+    const next = mergeRecord(userMap.get(groupId));
+    userMap.set(groupId, next);
+    return next;
   }
 }
 

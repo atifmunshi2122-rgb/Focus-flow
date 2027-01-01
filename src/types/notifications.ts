@@ -17,6 +17,24 @@ export type NotificationLifecycleState =
   | 'opened'
   | 'expired';
 
+export type NotificationClaimState =
+  | 'queued'
+  | 'claimed'
+  | 'sending'
+  | 'sent'
+  | 'failed'
+  | 'unknown';
+
+export interface NotificationClaimRecord {
+  id: string;
+  ownerUid: string;
+  idempotencyKey: string;
+  state: NotificationClaimState;
+  leaseExpiresAt: string;
+  attemptCount: number;
+  updatedAt: string;
+}
+
 export type NotificationPrivacyMode = 'full' | 'generic';
 
 export interface DigestPreferences {
@@ -84,6 +102,9 @@ export interface SmartNotificationRecord {
   deepLinkUrl?: string;
   idempotencyKey: string;
   deliveryStatus: NotificationDeliveryStatus;
+  groupCount?: number;
+  groupXpTotal?: number;
+  groupedEventIds?: string[];
   createdAt: string;
 }
 
@@ -111,6 +132,7 @@ export interface SmartNotificationDispatchInput {
   actorUid?: string | null;
   activeFeatureTab?: string | null;
   ttlSeconds?: number;
+  xpAmount?: number;
   bypassSelfGuard?: boolean;
   validateTarget?: () => Promise<boolean> | boolean;
   now?: Date;

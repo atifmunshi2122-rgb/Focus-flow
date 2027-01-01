@@ -76,9 +76,38 @@ export function isNotificationExpired(
   return Number.isFinite(expMs) && expMs <= now.getTime();
 }
 
+function formatYmdInTimezone(date: Date, timezone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      timeZone: timezone || 'UTC',
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to UTC
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function getTimezoneOffsetMs(date: Date, timezone: string): number {
+  try {
+    const utcStr = date.toLocaleString('en-US', { timeZone: 'UTC' });
+    const tzStr = date.toLocaleString('en-US', { timeZone: timezone || 'UTC' });
+    return Date.parse(tzStr) - Date.parse(utcStr);
+  } catch {
+    return 0;
+  }
+}
+
 export function computeSnoozeUntilIso(
   option: '10m' | '30m' | 'tomorrow',
-  now: Date = new Date()
+  now: Date = new Date(),
+  timezone = 'Asia/Kolkata'
 ): string {
   if (option === '10m') {
     return new Date(now.getTime() + 10 * 60_000).toISOString();
@@ -86,7 +115,14 @@ export function computeSnoozeUntilIso(
   if (option === '30m') {
     return new Date(now.getTime() + 30 * 60_000).toISOString();
   }
-  // Tomorrow at +24h
+  // Tomorrow at 09:00 AM in user's configured timezone
+  const todayLocal = formatYmdInTimezone(now, timezone);
+  const [y, m, d] = todayLocal.split('-').map(Number);
+  if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)) {
+    const nextDayUtc = new Date(Date.UTC(y, m - 1, d + 1, 9, 0, 0));
+    const offsetMs = getTimezoneOffsetMs(nextDayUtc, timezone);
+    return new Date(nextDayUtc.getTime() - offsetMs).toISOString();
+  }
   return new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
 }
 

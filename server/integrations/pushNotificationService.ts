@@ -3,6 +3,10 @@ import { getAdminFirestore, getAdminMessaging, hasServiceAccountCredentials } fr
 import { dbService } from '../db.js';
 import { DEFAULT_TIMEZONE, formatDateInTimezone, getTodayDateString } from '../dateTime.js';
 import { evaluateDeterministicNotifications } from '../../src/lib/notificationsEngine.js';
+import {
+  evaluateNotificationDelivery,
+  mapLegacyCategoryToSmart,
+} from '../../src/lib/notificationPreferences.js';
 import { smartNotificationService } from '../services/smartNotificationService.js';
 import type { DashboardData, FinanceSummaryData } from '../../src/types/index.js';
 
@@ -201,7 +205,15 @@ export class PushNotificationService {
     const bypassPrefs = notification.bypassPreferences === true || notification.category === 'test';
 
     if (!bypassPrefs) {
-      // 1. Check user notification preferences (authoritative doc is settings/default; legacy fallback: settings/preferences)
+      // 0. Authoritative Smart Notification Preferences check (masterPushEnabled === false stops ALL optional pushes)
+      const smartPrefs = await smartNotificationService.getPreferences(userId);
+      const mappedCategory = mapLegacyCategoryToSmart(notification.category);
+      const smartDecision = evaluateNotificationDelivery(smartPrefs, mappedCategory, new Date());
+      if (!smartDecision.allowPush) {
+        return { delivered: 0, failed: 0, skipped: true };
+      }
+
+      // 1. Check legacy per-rule opt-outs (settings/default; fallback: settings/preferences)
       let settings = dbService.getUserSettings(userId);
       if (hasServiceAccountCredentials() || this.customFirestore) {
         try {
@@ -688,6 +700,47 @@ export class PushNotificationService {
         weeklySent: false,
       }));
       dispatchedCount += snoozedCount + (digestRes.dailySent ? 1 : 0) + (digestRes.weeklySent ? 1 : 0);
+    }
+
+    return { processedUsers, dispatchedCount };
+  }
+
+  /**
+   * Lightweight sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
+   */
+  public async processDueSnoozedSweep(): Promise<{ processedUsers: number; dispatchedCount: number }> {
+    if (!hasServiceAccountCredentials() && !this.customFirestore) {
+      return { processedUsers: 0, dispatchedCount: 0 };
+    }
+    const now = new Date();
+    let processedUsers = 0;
+    let dispatchedCount = 0;
+    const PAGE_SIZE = 250;
+    let lastDoc: any = null;
+
+    while (true) {
+      const baseCol = this.firestore.collection('users');
+      const query =
+        lastDoc && typeof baseCol.startAfter === 'function'
+          ? baseCol.startAfter(lastDoc).limit(PAGE_SIZE)
+          : baseCol.limit(PAGE_SIZE);
+      const usersSnap = await query.get();
+      if (!usersSnap || usersSnap.empty || !(usersSnap.docs || []).length) {
+        break;
+      }
+
+      for (const userDoc of usersSnap.docs) {
+        const userId = userDoc.id;
+        if (!userId || userId.startsWith('gst_')) continue;
+        processedUsers += 1;
+        const count = await smartNotificationService.dispatchDueSnoozedNotifications(userId, now).catch(() => 0);
+        dispatchedCount += count;
+      }
+
+      if (usersSnap.docs.length < PAGE_SIZE || typeof baseCol.startAfter !== 'function') {
+        break;
+      }
+      lastDoc = usersSnap.docs[usersSnap.docs.length - 1];
     }
 
     return { processedUsers, dispatchedCount };

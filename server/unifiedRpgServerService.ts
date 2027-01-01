@@ -1915,6 +1915,7 @@ export async function recordServerUnifiedEvent(
             category: 'rpg',
             eventType: 'rpg_xp_earned',
             priority: 'low',
+            xpAmount: res.xpAwarded,
             title: `+${res.xpAwarded} Verified XP`,
             body: `Earned ${res.xpAwarded} verified XP (${label}).`,
             severity: 'info',
