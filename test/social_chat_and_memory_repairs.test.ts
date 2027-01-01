@@ -172,3 +172,31 @@ test('P2 Fix 5: Personal Memory Replace Restore honors deletedIds tombstones and
   assert.equal(res.mergedStore.memories.length, 1);
   assert.equal(res.mergedStore.memories[0].id, 'mem_keep');
 });
+
+test('Extra Fix: Study Chat rate limit persists across reloads via localStorage', () => {
+  const store = new Map<string, string>();
+  const prevStorage = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+    removeItem: (k: string) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+  try {
+    const sender = `rate_reload_${Date.now()}`;
+    const t0 = 1_700_000_000_000;
+    // Simulate 8 messages already persisted before page reload (not in in-memory Map)
+    store.set(
+      `ff_study_chat_rate_v1:${sender}`,
+      JSON.stringify(Array.from({ length: 8 }, (_, i) => t0 + i * 100))
+    );
+    assert.throws(
+      () => checkAndRecordStudyChatRateLimit(sender, t0 + 1000),
+      /Rate limit exceeded/i
+    );
+    // Allowed after 15s window passes
+    assert.doesNotThrow(() => checkAndRecordStudyChatRateLimit(sender, t0 + 16_000));
+  } finally {
+    (globalThis as any).localStorage = prevStorage;
+  }
+});

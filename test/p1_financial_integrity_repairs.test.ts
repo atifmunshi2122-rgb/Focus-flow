@@ -9,6 +9,8 @@ import { computePeriodSpendable, computeStudentPlanningMetrics } from '../src/li
 import {
   buildSyncedAllowanceOverlay,
   flushAllowanceSyncQueue,
+  getLocalAllowanceLinkCurrency,
+  isLocalAllowanceLinkFlagSet,
   loadAllowanceSyncQueue,
   setLocalAllowanceLinkFlag,
 } from '../src/lib/studentBudgetAllowanceAdapter.ts';
@@ -239,4 +241,35 @@ test('P2 Fix 5, 6 & 7: Full Balance overlay, shortened plan duration metrics, an
     (c) => c.title === 'Hostel Rent' && c.status === 'unpaid' && c.dueDate === '2027-02-05'
   );
   assert.ok(nextMonthUnpaid, 'Recurring fixed commitment must schedule next month unpaid installment');
+});
+
+test('P2 Fix: legacy v1 allowance sync queue & link flags migrate once to v2:<UID> and clear v1 keys', () => {
+  const store = ensureLocalStorageMock();
+  store.set('ff_sb_allowance_link_connected', '1');
+  store.set('ff_sb_allowance_link_currency', 'INR');
+  store.set(
+    'ff_sb_ma_sync_queue_v1',
+    JSON.stringify([
+      {
+        idempotencyKey: 'idem_v1_1',
+        externalExpenseId: 'exp_v1_1',
+        action: 'upsert',
+        date: '2027-01-02',
+        amountMinorUnits: 120_00,
+        currencyCode: 'INR',
+      },
+    ])
+  );
+
+  assert.equal(isLocalAllowanceLinkFlagSet('uid_a'), true);
+  assert.equal(getLocalAllowanceLinkCurrency('uid_a'), 'INR');
+  const queueA = loadAllowanceSyncQueue('uid_a');
+  assert.equal(queueA.length, 1);
+  assert.equal(queueA[0].idempotencyKey, 'idem_v1_1');
+  assert.equal(queueA[0].ownerUid, 'uid_a');
+
+  // Legacy v1 keys were removed so uid_b does not inherit uid_a's queue or link
+  assert.equal(store.has('ff_sb_ma_sync_queue_v1'), false);
+  assert.equal(isLocalAllowanceLinkFlagSet('uid_b'), false);
+  assert.equal(loadAllowanceSyncQueue('uid_b').length, 0);
 });

@@ -107,7 +107,8 @@ export function buildWorkspaceBackupManifest(
   localStorageSnapshot: Record<string, string>,
   workspaceData: FullWorkspaceBackupPayload['workspaceData'],
   unavailableCategories: string[] = [],
-  exportedAt = new Date().toISOString()
+  exportedAt = new Date().toISOString(),
+  fullApiBackup?: Record<string, unknown> | null
 ): WorkspaceBackupManifest {
   const recordCounts: Record<string, number> = {
     localStorageKeys: Object.keys(localStorageSnapshot).length,
@@ -124,7 +125,11 @@ export function buildWorkspaceBackupManifest(
     studyExams: workspaceData.studyExams.length,
   };
   const categories = Object.keys(recordCounts).filter((k) => recordCounts[k] > 0);
-  const checksum = computeBackupChecksum({ ownerUid, localStorageSnapshot, workspaceData });
+  const checksumInput =
+    fullApiBackup !== undefined && fullApiBackup !== null
+      ? { ownerUid, localStorageSnapshot, workspaceData, fullApiBackup }
+      : { ownerUid, localStorageSnapshot, workspaceData };
+  const checksum = computeBackupChecksum(checksumInput);
   return {
     schemaVersion: 2,
     exportedAt,
@@ -192,11 +197,20 @@ export function previewFullWorkspaceBackupRestore(
   let checksumValid = true;
   let ownerMatches = true;
   if (parsed.manifest) {
-    const expected = computeBackupChecksum({
-      ownerUid: parsed.manifest.ownerUid,
-      localStorageSnapshot: parsed.localStorageSnapshot ?? {},
-      workspaceData: parsed.workspaceData,
-    });
+    const checksumInput =
+      parsed.fullApiBackup !== undefined && parsed.fullApiBackup !== null
+        ? {
+            ownerUid: parsed.manifest.ownerUid,
+            localStorageSnapshot: parsed.localStorageSnapshot ?? {},
+            workspaceData: parsed.workspaceData,
+            fullApiBackup: parsed.fullApiBackup,
+          }
+        : {
+            ownerUid: parsed.manifest.ownerUid,
+            localStorageSnapshot: parsed.localStorageSnapshot ?? {},
+            workspaceData: parsed.workspaceData,
+          };
+    const expected = computeBackupChecksum(checksumInput);
     checksumValid = expected === parsed.manifest.checksum;
     ownerMatches = !parsed.manifest.ownerUid || parsed.manifest.ownerUid === currentUid;
   }
@@ -397,7 +411,8 @@ export async function exportFullWorkspaceBackupJson(options?: {
     localStorageSnapshot,
     workspaceData,
     unavailableCategories,
-    exportedAt
+    exportedAt,
+    fullApiBackup
   );
 
   const payload: FullWorkspaceBackupPayload = {

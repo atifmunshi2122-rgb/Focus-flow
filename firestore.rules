@@ -3484,7 +3484,7 @@ service cloud.firestore {
           && isSharedSquadMembers(get(/databases/$(database)/documents/study_dms/$(dmRoomId)).data.squadId);
       }
 
-      allow read: if isDmParticipant();
+      allow read: if isDmParticipant() && hasActiveDmRoom();
       allow create: if isDmParticipant() && isValidDmRoom(request.resource.data);
       allow update: if isDmParticipant()
         && isValidDmRoom(request.resource.data)
@@ -3507,9 +3507,9 @@ service cloud.firestore {
       }
 
       match /typing/{typingUid} {
-        allow read: if isDmParticipant();
-        allow create, update: if isDmParticipant() && request.auth.uid == typingUid;
-        allow delete: if isDmParticipant() && request.auth.uid == typingUid;
+        allow read: if isDmParticipant() && hasActiveDmRoom();
+        allow create, update: if isDmParticipant() && hasActiveDmRoom() && request.auth.uid == typingUid;
+        allow delete: if isDmParticipant() && hasActiveDmRoom() && request.auth.uid == typingUid;
       }
     }
 

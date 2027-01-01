@@ -183,8 +183,15 @@ lifeOsSyncRouter.put(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const items = Array.isArray(req.body?.objectives) ? req.body.objectives : [];
-      const result = await saveLifeOsObjectivesCloud(authUser.userId, items);
+      if (!Array.isArray(req.body?.objectives)) {
+        res.status(400).json({ error: 'objectives must be an array' });
+        return;
+      }
+      if (req.body.objectives.length > 500) {
+        res.status(400).json({ error: 'Maximum 500 objectives per sync request' });
+        return;
+      }
+      const result = await saveLifeOsObjectivesCloud(authUser.userId, req.body.objectives);
       res.json(result);
     } catch (err) {
       if (err instanceof LifeOsPersistenceError) {
@@ -203,8 +210,15 @@ lifeOsSyncRouter.put(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const items = Array.isArray(req.body?.templates) ? req.body.templates : [];
-      const result = await saveLifeOsTemplatesCloud(authUser.userId, items);
+      if (!Array.isArray(req.body?.templates)) {
+        res.status(400).json({ error: 'templates must be an array' });
+        return;
+      }
+      if (req.body.templates.length > 500) {
+        res.status(400).json({ error: 'Maximum 500 templates per sync request' });
+        return;
+      }
+      const result = await saveLifeOsTemplatesCloud(authUser.userId, req.body.templates);
       res.json(result);
     } catch (err) {
       if (err instanceof LifeOsPersistenceError) {
@@ -223,8 +237,15 @@ lifeOsSyncRouter.put(
     const authUser = requireAuthUser(req, res);
     if (!authUser) return;
     try {
-      const items = Array.isArray(req.body?.overrides) ? req.body.overrides : [];
-      const result = await saveLifeOsOverridesCloud(authUser.userId, items);
+      if (!Array.isArray(req.body?.overrides)) {
+        res.status(400).json({ error: 'overrides must be an array' });
+        return;
+      }
+      if (req.body.overrides.length > 500) {
+        res.status(400).json({ error: 'Maximum 500 overrides per sync request' });
+        return;
+      }
+      const result = await saveLifeOsOverridesCloud(authUser.userId, req.body.overrides);
       res.json(result);
     } catch (err) {
       if (err instanceof LifeOsPersistenceError) {

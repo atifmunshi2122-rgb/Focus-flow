@@ -641,6 +641,7 @@ export const PomodoroTimer: React.FC = () => {
 
       const created = await api.createFocusSession({
         mode: 'work',
+        source: 'manual_log',
         durationMinutes: totalMinutes,
         durationSeconds: totalMinutes * 60,
         actualDurationSeconds: totalMinutes * 60,
@@ -702,24 +703,6 @@ export const PomodoroTimer: React.FC = () => {
           ? `${hrsPart}h`
           : `${minsPart}m`;
       showToast(`Logged ${label} of study / focus time!`, 'success');
-      if (totalMinutes >= 5 && created?.id) {
-        void api
-          .awardXP({
-            eventId: `focus_${created.id}`,
-            source: 'focus_session',
-            sourceId: created.id,
-          })
-          .then((xpRes) => {
-            if (xpRes?.awarded && xpRes.xpAdded > 0) {
-              showToast(
-                xpRes.leveledUp
-                  ? `+${xpRes.xpAdded} XP · Level Up to Lv.${xpRes.newLevel}! 🎉`
-                  : `+${xpRes.xpAdded} XP earned!`,
-                'success'
-              );
-            }
-          });
-      }
     } catch (err: any) {
       setManualError(err?.message || 'Failed to log study time. Please try again.');
     } finally {

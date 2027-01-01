@@ -384,3 +384,53 @@ test('8. Phase 3 & 4: skipped_empty stays out of completedCategories, failed ret
   assert.ok(partialBundle.collegeSchedule);
   assert.equal(partialBundle.personalRoutine, null);
 });
+
+test('9. P2 Fix: Life OS collection sync supports >100 items, rejects >500, and enforces version guard', async () => {
+  resetLifeOsMemoryStoreForTests();
+  const uid = 'dev_lifeos_batch';
+
+  // 150 objectives (>100) are all persisted without silent truncation
+  const manyObjectives = Array.from({ length: 150 }, (_, idx) => ({
+    id: `obj_many_${idx + 1}`,
+    uid,
+    domain: 'health' as const,
+    title: `Objective ${idx + 1}`,
+    enabled: true,
+    version: 2,
+    updatedAt: '2027-01-01T10:00:00.000Z',
+  }));
+  const res150 = await saveLifeOsObjectivesCloud(uid, manyObjectives);
+  assert.equal(res150.count, 150);
+
+  // Stale version 1 does not overwrite version 2
+  const staleRes = await saveLifeOsObjectivesCloud(uid, [
+    {
+      id: 'obj_many_1',
+      uid,
+      domain: 'health',
+      title: 'Stale Overwrite Attempt',
+      enabled: false,
+      version: 1,
+      updatedAt: '2027-01-01T09:00:00.000Z',
+    },
+  ]);
+  assert.equal(staleRes.count, 0);
+
+  const bundle = await getLifeOsSyncBundle(uid);
+  assert.equal(bundle.objectives.length, 150);
+  const firstObj = bundle.objectives.find((o) => o.id === 'obj_many_1');
+  assert.equal(firstObj?.version, 2);
+  assert.equal(firstObj?.title, 'Objective 1');
+
+  // >500 items rejected cleanly
+  const tooMany = Array.from({ length: 501 }, (_, idx) => ({
+    id: `obj_over_${idx}`,
+    uid,
+    domain: 'health' as const,
+    title: `Over ${idx}`,
+    enabled: true,
+    version: 1,
+    updatedAt: '2027-01-01T10:00:00.000Z',
+  }));
+  await assert.rejects(() => saveLifeOsObjectivesCloud(uid, tooMany), /Maximum 500 items/i);
+});

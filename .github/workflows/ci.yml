@@ -70,7 +70,7 @@ jobs:
         run: npm test
 
       - name: Firestore Security Rules Emulator Tests
-        run: npx --yes firebase-tools@15 emulators:exec --project test-rules-project --only firestore "node --import tsx --test test/firestore_emulator_rules.test.ts test/joint_vault_keyless_emulator.test.ts test/sheet_hub_rules_emulator.test.ts test/wellbeing_rules_emulator.test.ts test/couple_vault_withdrawals_emulator.test.ts"
+        run: npx --yes firebase-tools@15 emulators:exec --project test-rules-project --only firestore "node --import tsx --test --test-concurrency=1 test/firestore_emulator_rules.test.ts test/joint_vault_keyless_emulator.test.ts test/sheet_hub_rules_emulator.test.ts test/wellbeing_rules_emulator.test.ts test/couple_vault_withdrawals_emulator.test.ts"
 
       - name: Build (regenerates api/index.js from server/)
         env:

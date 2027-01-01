@@ -1220,6 +1220,15 @@ export function createHunterDungeon(
   grade: GateGrade
 ): CreateDungeonResult {
   const state = loadHunterState(uid);
+  const activeCount = state.dungeons.filter((d) => d.status === 'active').length;
+  if (activeCount >= 10) {
+    return {
+      ok: false,
+      reason: 'Active Gate limit reached (10). Complete or claim an active Gate before opening a new one.',
+      consumedKey: false,
+      state,
+    };
+  }
   let consumedKey = false;
   let nextLoot = state.loot;
 

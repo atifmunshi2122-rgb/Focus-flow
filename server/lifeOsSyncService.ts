@@ -595,100 +595,117 @@ export async function saveDailyMissionConfigCloud(
   });
 }
 
+const MAX_LIFE_OS_COLLECTION_SYNC_ITEMS = 500;
+const FIRESTORE_COLLECTION_TX_CHUNK_SIZE = 100;
+
+async function saveVersionedCollectionCloud<T extends { version: number }>(params: {
+  userId: string;
+  items: T[];
+  collectionName: 'life_os_objectives' | 'life_os_templates' | 'life_os_overrides';
+  memoryKey: 'objectives' | 'templates' | 'overrides';
+  getId: (item: T) => string | undefined;
+}): Promise<{ ok: boolean; count: number }> {
+  const { userId, items, collectionName, memoryKey, getId } = params;
+  if (!Array.isArray(items)) {
+    throw new Error('Items must be an array.');
+  }
+  if (items.length > MAX_LIFE_OS_COLLECTION_SYNC_ITEMS) {
+    throw new Error(
+      `Too many items (${items.length}). Maximum ${MAX_LIFE_OS_COLLECTION_SYNC_ITEMS} items per sync request.`
+    );
+  }
+  const check = validatePayloadSecurityAndSize(items);
+  if (!check.ok) throw new Error(check.reason);
+
+  const validItems = items.filter((item) => {
+    const id = getId(item);
+    return typeof id === 'string' && id.trim().length > 0;
+  });
+
+  if (!shouldUseFirestore(userId)) {
+    const b = getMemoryBucket(userId);
+    const store = b[memoryKey] as unknown as Record<string, T & { uid: string }>;
+    let writtenCount = 0;
+    for (const item of validItems) {
+      const id = getId(item)!;
+      const prev = store[id];
+      const nextVersion = Number(item.version ?? 0);
+      const prevVersion = prev ? Number(prev.version ?? 0) : -Infinity;
+      if (!prev || nextVersion >= prevVersion) {
+        store[id] = { ...item, uid: userId };
+        writtenCount += 1;
+      }
+    }
+    return { ok: true, count: writtenCount };
+  }
+
+  const db = getAdminFirestore();
+  let writtenCount = 0;
+  for (let i = 0; i < validItems.length; i += FIRESTORE_COLLECTION_TX_CHUNK_SIZE) {
+    const chunk = validItems.slice(i, i + FIRESTORE_COLLECTION_TX_CHUNK_SIZE);
+    const chunkWritten = await db.runTransaction(async (tx) => {
+      const refs = chunk.map((item) =>
+        db.collection('users').doc(userId).collection(collectionName).doc(getId(item)!)
+      );
+      const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
+      let countInChunk = 0;
+      for (let idx = 0; idx < chunk.length; idx++) {
+        const item = chunk[idx];
+        const snap = snaps[idx];
+        const existing = snap.exists ? (snap.data() as { version?: number } | undefined) : null;
+        const nextVersion = Number(item.version ?? 0);
+        const prevVersion = existing ? Number(existing.version ?? 0) : -Infinity;
+        if (existing && prevVersion > nextVersion) {
+          continue;
+        }
+        tx.set(refs[idx], { ...item, uid: userId });
+        countInChunk += 1;
+      }
+      return countInChunk;
+    });
+    writtenCount += chunkWritten;
+  }
+
+  return { ok: true, count: writtenCount };
+}
+
 export async function saveLifeOsObjectivesCloud(
   userId: string,
   objectives: LifeOsObjectiveDoc[]
 ): Promise<{ ok: boolean; count: number }> {
-  const check = validatePayloadSecurityAndSize(objectives);
-  if (!check.ok) throw new Error(check.reason);
-
-  if (!shouldUseFirestore(userId)) {
-    const b = getMemoryBucket(userId);
-    for (const obj of objectives) {
-      if (!obj.id) continue;
-      const prev = b.objectives[obj.id];
-      if (!prev || obj.version >= prev.version) {
-        b.objectives[obj.id] = { ...obj, uid: userId };
-      }
-    }
-    return { ok: true, count: objectives.length };
-  }
-
-  const db = getAdminFirestore();
-  const batch = db.batch();
-  for (const obj of objectives.slice(0, 100)) {
-    if (!obj.id) continue;
-    batch.set(
-      db.collection('users').doc(userId).collection('life_os_objectives').doc(obj.id),
-      { ...obj, uid: userId }
-    );
-  }
-  await batch.commit();
-  return { ok: true, count: objectives.length };
+  return saveVersionedCollectionCloud({
+    userId,
+    items: objectives,
+    collectionName: 'life_os_objectives',
+    memoryKey: 'objectives',
+    getId: (obj) => obj?.id,
+  });
 }
 
 export async function saveLifeOsTemplatesCloud(
   userId: string,
   templates: LifeOsTemplateDoc[]
 ): Promise<{ ok: boolean; count: number }> {
-  const check = validatePayloadSecurityAndSize(templates);
-  if (!check.ok) throw new Error(check.reason);
-
-  if (!shouldUseFirestore(userId)) {
-    const b = getMemoryBucket(userId);
-    for (const tpl of templates) {
-      if (!tpl.id) continue;
-      const prev = b.templates[tpl.id];
-      if (!prev || tpl.version >= prev.version) {
-        b.templates[tpl.id] = { ...tpl, uid: userId };
-      }
-    }
-    return { ok: true, count: templates.length };
-  }
-
-  const db = getAdminFirestore();
-  const batch = db.batch();
-  for (const tpl of templates.slice(0, 100)) {
-    if (!tpl.id) continue;
-    batch.set(
-      db.collection('users').doc(userId).collection('life_os_templates').doc(tpl.id),
-      { ...tpl, uid: userId }
-    );
-  }
-  await batch.commit();
-  return { ok: true, count: templates.length };
+  return saveVersionedCollectionCloud({
+    userId,
+    items: templates,
+    collectionName: 'life_os_templates',
+    memoryKey: 'templates',
+    getId: (tpl) => tpl?.id,
+  });
 }
 
 export async function saveLifeOsOverridesCloud(
   userId: string,
   overrides: LifeOsOverrideDoc[]
 ): Promise<{ ok: boolean; count: number }> {
-  const check = validatePayloadSecurityAndSize(overrides);
-  if (!check.ok) throw new Error(check.reason);
-
-  if (!shouldUseFirestore(userId)) {
-    const b = getMemoryBucket(userId);
-    for (const ov of overrides) {
-      if (!ov.missionId) continue;
-      const prev = b.overrides[ov.missionId];
-      if (!prev || ov.version >= prev.version) {
-        b.overrides[ov.missionId] = { ...ov, uid: userId };
-      }
-    }
-    return { ok: true, count: overrides.length };
-  }
-
-  const db = getAdminFirestore();
-  const batch = db.batch();
-  for (const ov of overrides.slice(0, 100)) {
-    if (!ov.missionId) continue;
-    batch.set(
-      db.collection('users').doc(userId).collection('life_os_overrides').doc(ov.missionId),
-      { ...ov, uid: userId }
-    );
-  }
-  await batch.commit();
-  return { ok: true, count: overrides.length };
+  return saveVersionedCollectionCloud({
+    userId,
+    items: overrides,
+    collectionName: 'life_os_overrides',
+    memoryKey: 'overrides',
+    getId: (ov) => ov?.missionId,
+  });
 }
 
 /* -------------------------------------------------------------------------- */
