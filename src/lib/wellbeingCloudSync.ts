@@ -154,10 +154,56 @@ function mergeDomainStats(
   return Array.from(map.values()).sort((a, b) => b.seconds - a.seconds);
 }
 
-async function executeQueueItem(uid: string, item: WellbeingSyncQueueItem): Promise<boolean> {
+/**
+ * Fetches the authoritative cloud deletionGeneration from `users/{uid}/digitalWellbeing/settings`
+ * and advances the local deletionGeneration if the cloud is ahead.
+ * Fails closed (`ok: false`) if the cloud check fails so stale offline items cannot resurrect deleted history.
+ */
+export async function syncAuthoritativeCloudDeletionGeneration(
+  uid: string,
+  readSettings: () => Promise<{ exists: () => boolean; data: () => Record<string, unknown> | undefined }> = () =>
+    getDoc(doc(db, 'users', uid, 'digitalWellbeing', 'settings')) as Promise<{
+      exists: () => boolean;
+      data: () => Record<string, unknown> | undefined;
+    }>
+): Promise<{ ok: boolean; deletionGeneration: number }> {
+  try {
+    const snap = await readSettings();
+    let localGen = getDeletionGeneration(uid);
+    if (snap.exists()) {
+      const data = snap.data();
+      const cloudGen =
+        typeof data?.deletionGeneration === 'number' && Number.isFinite(data.deletionGeneration)
+          ? data.deletionGeneration
+          : 0;
+      while (localGen < cloudGen) {
+        localGen = bumpDeletionGeneration(uid);
+      }
+      return { ok: true, deletionGeneration: Math.max(localGen, cloudGen) };
+    }
+    return { ok: true, deletionGeneration: localGen };
+  } catch {
+    return { ok: false, deletionGeneration: getDeletionGeneration(uid) };
+  }
+}
+
+async function executeQueueItem(
+  uid: string,
+  item: WellbeingSyncQueueItem,
+  authoritativeGen?: number
+): Promise<boolean> {
   if (!isCloudEligible(uid) || item.ownerUid !== uid) return false;
-  // Drop stale items created before the latest deletion generation
-  if (item.deletionGeneration < getDeletionGeneration(uid)) {
+  let effectiveGen = authoritativeGen;
+  if (effectiveGen === undefined) {
+    const genCheck = await syncAuthoritativeCloudDeletionGeneration(uid);
+    if (!genCheck.ok) {
+      // Fail-closed: cannot verify cloud deletionGeneration, keep item queued for retry
+      return false;
+    }
+    effectiveGen = genCheck.deletionGeneration;
+  }
+  // Drop stale items created before the latest authoritative deletion generation
+  if (item.deletionGeneration < effectiveGen) {
     return true;
   }
   const deviceId = getOrCreateWellbeingDeviceId();
@@ -261,9 +307,14 @@ export async function flushWellbeingSyncQueue(uid: string | null | undefined): P
   if (!isCloudEligible(uid)) {
     return { succeeded: 0, failed: 0, remaining: uid ? loadUserSyncQueue(uid).length : 0 };
   }
+  const genCheck = await syncAuthoritativeCloudDeletionGeneration(uid);
+  if (!genCheck.ok) {
+    // Fail-closed: do not upload queued items until authoritative cloud deletionGeneration is verified
+    return { succeeded: 0, failed: 0, remaining: loadUserSyncQueue(uid).length };
+  }
   const result = await processUserSyncQueue({
     activeUid: uid,
-    executor: (item) => executeQueueItem(uid, item),
+    executor: (item) => executeQueueItem(uid, item, genCheck.deletionGeneration),
   });
   return { succeeded: result.succeeded, failed: result.failed, remaining: result.remaining };
 }
@@ -502,21 +553,22 @@ export async function deleteCloudWellbeingHistory(
     ];
 
     for (const [root, ...rest] of subcollectionPaths) {
-      const snap = await getDocs(collection(db, root, ...rest)).catch(() => null);
-      if (snap && !snap.empty) {
+      const colRef = collection(db, root, ...rest);
+      const snap = await getDocs(colRef);
+      if (!snap.empty) {
         await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
         deletedDocs += snap.size;
       }
+      const verifySnap = await getDocs(colRef);
+      if (!verifySnap.empty) {
+        return {
+          confirmed: false,
+          deletedDocs,
+          deletionGeneration,
+          error: `Cloud deletion incomplete: ${verifySnap.size} record(s) remain in ${rest.join('/')}.`,
+        };
+      }
     }
-
-    // Fallback: also delete recent 30-day doc IDs directly in case listing was empty
-    const recentDates = Array.from({ length: 30 }, (_, i) => shiftWellbeingDateStr(todayStr, i - 29));
-    const fallbackResults = await Promise.allSettled(
-      recentDates.map((dStr) =>
-        deleteDoc(doc(db, 'users', uid, 'digitalWellbeing', 'dailySummaries', 'days', dStr))
-      )
-    );
-    const fallbackSucceeded = fallbackResults.filter((r) => r.status === 'fulfilled').length;
 
     // Record durable deletionGeneration in settings with schemaVersion: 2 so rules allow it
     await setDoc(
@@ -531,7 +583,7 @@ export async function deleteCloudWellbeingHistory(
       { merge: true }
     );
 
-    return { confirmed: true, deletedDocs: Math.max(deletedDocs, fallbackSucceeded > 0 ? deletedDocs : 0), deletionGeneration };
+    return { confirmed: true, deletedDocs, deletionGeneration };
   } catch (err) {
     return {
       confirmed: false,

@@ -410,5 +410,128 @@ describe('Google Calendar OAuth, Crypto & Route Security Suite', () => {
         (googleCalendarService as any).setFirestoreForTesting(origFirestore);
       }
     });
+
+    it('respects autoSyncTasks/autoSyncTimeBlocks OFF and syncs studyExams/studyRevisions when autoSyncStudySchedule is ON', async () => {
+      const { dbService } = await import('../server/db.ts');
+      const userId = `usr_cal_prefs_${Date.now()}`;
+      const rawDb = dbService.getRaw() as any;
+      rawDb.tasks.push({
+        id: 't_pref_off',
+        userId,
+        title: 'Task Should Not Sync',
+        description: '',
+        priority: 'high',
+        status: 'todo',
+        estimatedPomodoros: 1,
+        completedPomodoros: 0,
+        dueDate: '2027-01-15',
+        createdAt: '2027-01-01T00:00:00.000Z',
+        updatedAt: '2027-01-01T00:00:00.000Z',
+      });
+      rawDb.studyExams = rawDb.studyExams || [];
+      rawDb.studyExams.push({
+        id: 'exam_cal_1',
+        userId,
+        subjectCode: 'CS101',
+        title: 'Algorithms Midterm',
+        examDate: '2027-01-20',
+      } as any);
+      rawDb.studyRevisions = rawDb.studyRevisions || [];
+      rawDb.studyRevisions.push({
+        id: 'rev_cal_1',
+        userId,
+        topicTitle: 'Dynamic Programming',
+        dueDate: '2027-01-18',
+        status: 'pending',
+      } as any);
+
+      const createdSummaries: string[] = [];
+      const mockLinkSet = new Map<string, any>();
+      const mockFs = {
+        collection: () => ({
+          doc: () => ({
+            collection: (col: string) => {
+              if (col === 'calendar_event_links') {
+                return {
+                  get: async () => ({ docs: [] }),
+                  doc: (id: string) => ({
+                    set: async (data: any) => mockLinkSet.set(id, data),
+                  }),
+                };
+              }
+              if (col === 'study_exams') {
+                return {
+                  get: async () => ({
+                    docs: [
+                      {
+                        id: 'exam_cal_1',
+                        data: () => ({
+                          id: 'exam_cal_1',
+                          userId,
+                          subjectCode: 'CS101',
+                          title: 'Algorithms Midterm',
+                          examDate: '2027-01-20',
+                        }),
+                      },
+                    ],
+                  }),
+                };
+              }
+              if (col === 'study_revisions') {
+                return {
+                  get: async () => ({
+                    docs: [
+                      {
+                        id: 'rev_cal_1',
+                        data: () => ({
+                          id: 'rev_cal_1',
+                          userId,
+                          topicTitle: 'Dynamic Programming',
+                          dueDate: '2027-01-18',
+                          status: 'pending',
+                        }),
+                      },
+                    ],
+                  }),
+                };
+              }
+              return {
+                get: async () => ({ docs: [] }),
+                doc: () => ({
+                  get: async () => ({ exists: false }),
+                  update: async () => undefined,
+                }),
+              };
+            },
+          }),
+        }),
+      };
+
+      const origFirestore = (googleCalendarService as any).customFirestore;
+      const origGetAccessToken = (googleCalendarService as any).getValidAccessToken;
+      const origCreateEvent = (googleCalendarService as any).createEvent;
+      (googleCalendarService as any).setFirestoreForTesting(mockFs);
+      (googleCalendarService as any).getValidAccessToken = async () => 'mock_access_token';
+      (googleCalendarService as any).createEvent = async (_uid: string, ev: any) => {
+        createdSummaries.push(ev.summary);
+        return { id: `gcal_${createdSummaries.length}` };
+      };
+
+      try {
+        const res = await googleCalendarService.syncTasks(userId, {
+          autoSyncTasks: false,
+          autoSyncTimeBlocks: false,
+          autoSyncStudySchedule: true,
+        });
+        assert.equal(res.synced, 2);
+        assert.ok(createdSummaries.some((s) => s.includes('[Exam] Algorithms Midterm')));
+        assert.ok(createdSummaries.some((s) => s.includes('[Revision] Dynamic Programming')));
+        assert.equal(createdSummaries.some((s) => s.includes('[Task]')), false);
+      } finally {
+        (googleCalendarService as any).createEvent = origCreateEvent;
+        (googleCalendarService as any).getValidAccessToken = origGetAccessToken;
+        (googleCalendarService as any).setFirestoreForTesting(origFirestore);
+      }
+    });
   });
 });

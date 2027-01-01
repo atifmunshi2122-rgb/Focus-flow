@@ -195,7 +195,20 @@ export function evaluateDynamicQuests(params: {
   ).length;
   const focusMinutesToday = Math.round(
     params.focusSessions
-      .filter((s) => s.completed && s.mode === 'work' && s.startedAt.slice(0, 10) === params.todayStr)
+      .filter((s) => {
+        const sf = s as FocusSession & { deletedAt?: unknown };
+        return (
+          Boolean(sf.completed) &&
+          sf.mode === 'work' &&
+          !sf.deletedAt &&
+          sf.source !== 'manual_log' &&
+          sf.source !== 'import' &&
+          sf.source !== 'unverified_direct' &&
+          sf.serverVerified !== false &&
+          Boolean(sf.startedAt) &&
+          sf.startedAt.slice(0, 10) === params.todayStr
+        );
+      })
       .reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
   );
   const waterMlToday = dailyLog?.waterMl || 0;

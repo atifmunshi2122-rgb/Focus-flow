@@ -1537,3 +1537,125 @@ test('21. Passport Redesign FIX 1–7 + Section 12: Lifetime XP vs Level XP, 21-
   assert.ok(showcaseSrc.includes('canonical-21-stage-ladder'));
   assert.ok(showcaseSrc.includes('UNIFIED_RANK_STAGES'));
 });
+
+test('P2 Fix: Achievement Passport QR links support configurable expiry and reject expired tokens with 404', async () => {
+  const { createAchievementPassportRouters } = await import(
+    '../server/routes/achievementPassport.routes.ts'
+  );
+  const { default: express } = await import('express');
+  const { createServer } = await import('node:http');
+
+  const docs = new Map<string, any>();
+  const makeDocRef = (pathKey: string) => ({
+    path: pathKey,
+    async get() {
+      const data = docs.get(pathKey);
+      return { exists: data !== undefined, data: () => data };
+    },
+    async set(data: any) {
+      docs.set(pathKey, data);
+    },
+    async delete() {
+      docs.delete(pathKey);
+    },
+  });
+  const mockFs = {
+    collection(colName: string) {
+      return {
+        doc(docId: string) {
+          const base = `${colName}/${docId}`;
+          return {
+            ...makeDocRef(base),
+            collection(subCol: string) {
+              return {
+                doc(subId: string) {
+                  return makeDocRef(`${base}/${subCol}/${subId}`);
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    async runTransaction(fn: any) {
+      return fn({
+        get: (ref: any) => ref.get(),
+        set: (ref: any, data: any) => ref.set(data),
+        delete: (ref: any) => ref.delete(),
+      });
+    },
+  };
+
+  const { publicRouter, ownerRouter } = createAchievementPassportRouters({
+    getFirestore: () => mockFs as any,
+    isStorageAvailable: () => true,
+    publicRateLimitMiddleware: (_req, _res, next) => next(),
+    buildOwnerSnapshot: async (_uid, visibility, _rawSource, fallbackName) =>
+      buildPublicPassportProjection(
+        {
+          displayName: fallbackName ?? 'Tester',
+        },
+        visibility,
+        '2027-01-01T10:00:00.000Z',
+        'owner-published'
+      ),
+    ownerAuthMiddleware: (req: any, _res, next) => {
+      req.auth = { userId: 'usr_passport_exp_1', displayName: 'Tester' };
+      next();
+    },
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', publicRouter);
+  app.use('/api', ownerRouter);
+
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as any).port;
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+
+  try {
+    // 1. Publish with 30-day expiry -> readable now
+    const pubRes = await fetch(`${baseUrl}/achievement-passport/publish`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'localhost:3000',
+        Origin: 'http://localhost:3000',
+      },
+      body: JSON.stringify({ visibility: DEFAULT_PASSPORT_VISIBILITY, expiresInDays: 30 }),
+    });
+    assert.equal(pubRes.status, 201);
+    const pubData = (await pubRes.json()) as any;
+    assert.ok(typeof pubData.expiresAt === 'string');
+
+    const getValid = await fetch(`${baseUrl}/public/achievement-passport/${pubData.token}`);
+    assert.equal(getValid.status, 200);
+
+    // 2. Backdate expiresAt in storage -> public GET returns 404
+    for (const [k, v] of docs.entries()) {
+      if (k.startsWith('publicAchievementPassports/')) {
+        docs.set(k, { ...v, expiresAt: '2020-01-01T00:00:00.000Z' });
+      }
+    }
+    const getExpired = await fetch(`${baseUrl}/public/achievement-passport/${pubData.token}`);
+    assert.equal(getExpired.status, 404);
+
+    // 3. Publish with 'never' -> expiresAt is null
+    const neverRes = await fetch(`${baseUrl}/achievement-passport/publish`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'localhost:3000',
+        Origin: 'http://localhost:3000',
+      },
+      body: JSON.stringify({ visibility: DEFAULT_PASSPORT_VISIBILITY, expiresInDays: 'never' }),
+    });
+    assert.equal(neverRes.status, 201);
+    const neverData = (await neverRes.json()) as any;
+    assert.equal(neverData.expiresAt, null);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

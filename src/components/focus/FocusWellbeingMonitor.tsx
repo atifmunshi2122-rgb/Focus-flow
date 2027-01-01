@@ -157,8 +157,9 @@ export const FocusWellbeingMonitor: React.FC = () => {
     }, 60_000);
 
     const onOnline = () => {
-      void flushWellbeingSyncQueue(activeUid);
-      void pullSummaryFallback();
+      void pullWellbeingFromCloud(activeUid, todayStr)
+        .then(() => flushWellbeingSyncQueue(activeUid))
+        .then(() => pullSummaryFallback());
     };
     const onRemoteReset = (ev: Event) => {
       const dateStr = (ev as CustomEvent<{ dateStr?: string }>).detail?.dateStr;

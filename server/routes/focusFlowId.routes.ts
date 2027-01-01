@@ -110,11 +110,13 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
     maxRequests: number
   ): Promise<{
     allowed: boolean;
+    unavailable?: boolean;
     remaining: number;
     retryAfterSeconds: number;
     limit: number;
-    storeMode: 'shared' | 'local_fallback_strict';
+    storeMode: 'shared' | 'local_fallback_strict' | 'unavailable';
   }> {
+    const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
     const store =
       options.rateLimitStore !== undefined
         ? options.rateLimitStore
@@ -136,11 +138,32 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
           storeMode: 'shared',
         };
       } catch {
-        // Fall through to strict local fallback when shared store fails
+        if (isProd) {
+          return {
+            allowed: false,
+            unavailable: true,
+            remaining: 0,
+            retryAfterSeconds: 60,
+            limit: maxRequests,
+            storeMode: 'unavailable',
+          };
+        }
+        // In non-production, fall through to strict local fallback when shared store fails
       }
     }
 
-    // Strict local fallback: halve configured threshold when distributed store is unavailable
+    if (isProd) {
+      return {
+        allowed: false,
+        unavailable: true,
+        remaining: 0,
+        retryAfterSeconds: 60,
+        limit: maxRequests,
+        storeMode: 'unavailable',
+      };
+    }
+
+    // Strict local fallback (non-production only): halve configured threshold when distributed store is unavailable
     // (unless caller explicitly provided custom rateLimitConfig for deterministic tests)
     const strictLimit =
       options.rateLimitConfig !== undefined
@@ -266,6 +289,12 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
         ipWindowMs,
         ipMaxRequests
       );
+      if (ipLimit.unavailable) {
+        res.setHeader('X-RateLimit-Store', ipLimit.storeMode);
+        logAbuseEvent('rate_limit_store_unavailable', { ip: clientIp, idHash });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+        return;
+      }
       res.setHeader('X-RateLimit-Limit', String(ipLimit.limit));
       res.setHeader('X-RateLimit-Remaining', String(ipLimit.remaining));
       res.setHeader('X-RateLimit-Reset', String(ipLimit.retryAfterSeconds));
@@ -291,6 +320,12 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
         idHashWindowMs,
         idHashMaxRequests
       );
+      if (idLimit.unavailable) {
+        res.setHeader('X-RateLimit-Store', idLimit.storeMode);
+        logAbuseEvent('rate_limit_store_unavailable', { ip: clientIp, idHash });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+        return;
+      }
       if (!idLimit.allowed) {
         res.setHeader('Retry-After', String(idLimit.retryAfterSeconds));
         logAbuseEvent('rate_limit_id_exceeded', {

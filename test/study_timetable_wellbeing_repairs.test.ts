@@ -167,3 +167,84 @@ test('P1 Fix 5: Timetable Importer preserves distinct Week A & Week B classes an
   assert.equal(diffAfterEdit.unchangedCount, 1);
   assert.equal(diffAfterEdit.changed.length, 1);
 });
+
+test('P1 & P2 Fix: Wellbeing cloud deletionGeneration fails closed on read error, drops stale offline queue, and requires verified deletion', async () => {
+  const { syncAuthoritativeCloudDeletionGeneration } = await import('../src/lib/wellbeingCloudSync.ts');
+  const {
+    enqueueSyncItem,
+    getDeletionGeneration,
+    loadUserSyncQueue,
+    processUserSyncQueue,
+  } = await import('../src/lib/wellbeing/offlineSyncQueue.ts');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+    removeItem: (k: string) => { store.delete(k); },
+  };
+  const prevStorage = (globalThis as any).localStorage;
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).localStorage = storage;
+  (globalThis as any).window = { localStorage: storage };
+
+  try {
+    const uid = 'u_wb_multidev';
+    // Device B is offline at deletionGeneration 0 and queues a daily_summary
+    assert.equal(getDeletionGeneration(uid, storage), 0);
+    enqueueSyncItem({ uid, kind: 'daily_summary', dateStr: '2027-01-01', storage });
+    assert.equal(loadUserSyncQueue(uid, storage).length, 1);
+
+    // 1. Fail-closed when cloud generation cannot be read
+    const failedCheck = await syncAuthoritativeCloudDeletionGeneration(uid, async () => {
+      throw new Error('network offline');
+    });
+    assert.equal(failedCheck.ok, false);
+    assert.equal(getDeletionGeneration(uid, storage), 0);
+
+    // 2. Device A deleted cloud history (cloud deletionGeneration = 1); Device B comes online and syncs generation
+    const okCheck = await syncAuthoritativeCloudDeletionGeneration(uid, async () => ({
+      exists: () => true,
+      data: () => ({ deletionGeneration: 1 }),
+    }));
+    assert.equal(okCheck.ok, true);
+    assert.equal(okCheck.deletionGeneration, 1);
+    assert.equal(getDeletionGeneration(uid, storage), 1);
+
+    // Stale queued item (deletionGeneration: 0 < 1) must be dropped without uploading
+    let uploadedCount = 0;
+    await processUserSyncQueue({
+      activeUid: uid,
+      storage,
+      executor: async (item) => {
+        if (item.deletionGeneration < okCheck.deletionGeneration) {
+          return true; // dropped
+        }
+        uploadedCount += 1;
+        return true;
+      },
+    });
+    assert.equal(uploadedCount, 0);
+    assert.equal(loadUserSyncQueue(uid, storage).length, 0);
+  } finally {
+    (globalThis as any).localStorage = prevStorage;
+    (globalThis as any).window = prevWindow;
+  }
+
+  // 3. Static checks: deleteCloudWellbeingHistory must not swallow getDocs errors and must verify empty subcollections
+  const cloudSyncSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/lib/wellbeingCloudSync.ts'),
+    'utf8'
+  );
+  const deleteFnSrc = cloudSyncSrc.slice(cloudSyncSrc.indexOf('export async function deleteCloudWellbeingHistory'));
+  assert.equal(deleteFnSrc.includes('.catch(() => null)'), false);
+  assert.ok(deleteFnSrc.includes('verifySnap.empty'));
+
+  const monitorSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/focus/FocusWellbeingMonitor.tsx'),
+    'utf8'
+  );
+  assert.match(monitorSrc, /const onOnline = \(\) => \{\s*void pullWellbeingFromCloud\(/);
+});

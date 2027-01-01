@@ -223,8 +223,19 @@ googleCalendarRouter.post('/integrations/google-calendar/sync/tasks', async (req
   try {
     const authReq = req as AuthenticatedRequest;
     const calendarId = req.body?.calendarId as string | undefined;
+    const autoSyncTasks =
+      typeof req.body?.autoSyncTasks === 'boolean' ? req.body.autoSyncTasks : undefined;
+    const autoSyncTimeBlocks =
+      typeof req.body?.autoSyncTimeBlocks === 'boolean' ? req.body.autoSyncTimeBlocks : undefined;
+    const autoSyncStudySchedule =
+      typeof req.body?.autoSyncStudySchedule === 'boolean' ? req.body.autoSyncStudySchedule : undefined;
 
-    const result = await googleCalendarService.syncTasks(authReq.auth.userId, { calendarId });
+    const result = await googleCalendarService.syncTasks(authReq.auth.userId, {
+      calendarId,
+      autoSyncTasks,
+      autoSyncTimeBlocks,
+      autoSyncStudySchedule,
+    });
     res.json({ success: true, ...result });
   } catch (err) {
     handleCalendarError(res, err, 'Failed to sync tasks to calendar');

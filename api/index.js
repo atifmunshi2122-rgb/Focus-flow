@@ -10080,7 +10080,7 @@ function awardAuthoritativeXP(db, userId, req) {
       (s) => s.id === sourceId && s.userId === userId
     );
     const sf = session;
-    if (!sf || sf.deletedAt || !sf.completed || sf.mode !== "work" || sf.source === "manual_log" || (sf.durationMinutes || 0) < 5) {
+    if (!sf || sf.deletedAt || !sf.completed || sf.mode !== "work" || sf.source === "manual_log" || sf.source === "import" || sf.source === "unverified_direct" || sf.serverVerified === false || (sf.durationMinutes || 0) < 5) {
       return {
         awarded: false,
         alreadyAwarded: false,
@@ -17514,17 +17514,93 @@ var GoogleCalendarService = class {
     if (!accessToken) {
       throw new Error("Google Calendar is not connected or authorization expired");
     }
-    const calendarId = options?.calendarId || "primary";
-    let tasks = dbService.getRaw().tasks.filter((t) => t.userId === userId && !t.deletedAt);
-    let timeBlocks = dbService.getTimeBlocks ? dbService.getTimeBlocks(userId).filter((b) => !b.deletedAt) : [];
+    const savedStatus = await this.getConnectionStatus(userId).catch(() => null);
+    const syncTasksEnabled = options?.autoSyncTasks ?? savedStatus?.autoSyncTasks ?? true;
+    const syncTimeBlocksEnabled = options?.autoSyncTimeBlocks ?? savedStatus?.autoSyncTimeBlocks ?? true;
+    const syncStudyEnabled = options?.autoSyncStudySchedule ?? savedStatus?.autoSyncStudySchedule ?? false;
+    const calendarId = options?.calendarId || savedStatus?.calendarId || "primary";
+    let tasks = syncTasksEnabled ? dbService.getRaw().tasks.filter((t) => t.userId === userId && !t.deletedAt) : [];
+    let timeBlocks = syncTimeBlocksEnabled && dbService.getTimeBlocks ? dbService.getTimeBlocks(userId).filter((b) => !b.deletedAt) : [];
+    let studyDeadlines = [];
+    if (syncStudyEnabled) {
+      const rawDb = dbService.getRaw();
+      const localExams = (rawDb.studyExams || []).filter((e) => e.userId === userId && !e.deletedAt);
+      const localRevs = (rawDb.studyRevisions || []).filter(
+        (r) => r.userId === userId && !r.deletedAt && r.status !== "completed"
+      );
+      for (const exam of localExams) {
+        const ymd = String(exam.examDate || exam.date || "").slice(0, 10);
+        if (parseDateString(ymd)) {
+          studyDeadlines.push({
+            sourceId: `exam_${exam.id}`,
+            title: `[Exam] ${exam.title || exam.subjectCode || "Study Exam"}`,
+            dateYmd: ymd,
+            description: `FocusFlow Study Exam
+Subject: ${exam.subjectCode || "General"}
+ID: ${exam.id}`
+          });
+        }
+      }
+      for (const rev of localRevs) {
+        const ymd = String(rev.nextReviewDate || rev.dueDate || rev.scheduledDate || "").slice(0, 10);
+        if (parseDateString(ymd)) {
+          studyDeadlines.push({
+            sourceId: `rev_${rev.id}`,
+            title: `[Revision] ${rev.topicTitle || rev.title || "Spaced Repetition Due"}`,
+            dateYmd: ymd,
+            description: `FocusFlow Spaced Repetition Deadline
+ID: ${rev.id}`
+          });
+        }
+      }
+    }
     if (hasServiceAccountCredentials() || this.customFirestore) {
       try {
-        const [tasksSnap, blocksSnap] = await Promise.all([
-          this.firestore.collection("users").doc(userId).collection("tasks").get(),
-          this.firestore.collection("users").doc(userId).collection("time_blocks").get()
+        const [tasksSnap, blocksSnap, examsSnap, revsSnap] = await Promise.all([
+          syncTasksEnabled ? this.firestore.collection("users").doc(userId).collection("tasks").get() : Promise.resolve(null),
+          syncTimeBlocksEnabled ? this.firestore.collection("users").doc(userId).collection("time_blocks").get() : Promise.resolve(null),
+          syncStudyEnabled ? this.firestore.collection("users").doc(userId).collection("study_exams").get() : Promise.resolve(null),
+          syncStudyEnabled ? this.firestore.collection("users").doc(userId).collection("study_revisions").get() : Promise.resolve(null)
         ]);
-        tasks = tasksSnap.docs.map((d) => d.data()).filter((t) => !t.deletedAt);
-        timeBlocks = blocksSnap.docs.map((d) => d.data()).filter((b) => !b.deletedAt);
+        if (tasksSnap) {
+          tasks = tasksSnap.docs.map((d) => d.data()).filter((t) => !t.deletedAt);
+        }
+        if (blocksSnap) {
+          timeBlocks = blocksSnap.docs.map((d) => d.data()).filter((b) => !b.deletedAt);
+        }
+        if (syncStudyEnabled && (examsSnap || revsSnap)) {
+          const nextDeadlines = [];
+          for (const d of examsSnap?.docs || []) {
+            const exam = d.data();
+            if (exam?.deletedAt) continue;
+            const ymd = String(exam.examDate || exam.date || "").slice(0, 10);
+            if (parseDateString(ymd)) {
+              nextDeadlines.push({
+                sourceId: `exam_${exam.id || d.id}`,
+                title: `[Exam] ${exam.title || exam.subjectCode || "Study Exam"}`,
+                dateYmd: ymd,
+                description: `FocusFlow Study Exam
+Subject: ${exam.subjectCode || "General"}
+ID: ${exam.id || d.id}`
+              });
+            }
+          }
+          for (const d of revsSnap?.docs || []) {
+            const rev = d.data();
+            if (rev?.deletedAt || rev?.status === "completed") continue;
+            const ymd = String(rev.dueDate || rev.scheduledDate || "").slice(0, 10);
+            if (parseDateString(ymd)) {
+              nextDeadlines.push({
+                sourceId: `rev_${rev.id || d.id}`,
+                title: `[Revision] ${rev.topicTitle || rev.title || "Spaced Repetition Due"}`,
+                dateYmd: ymd,
+                description: `FocusFlow Spaced Repetition Deadline
+ID: ${rev.id || d.id}`
+              });
+            }
+          }
+          studyDeadlines = nextDeadlines;
+        }
       } catch (err) {
         console.warn(`[GoogleCalendar] Falling back to local tasks for user ${userId}:`, err);
       }
@@ -17693,8 +17769,53 @@ FocusFlow TimeBlock ID: ${block.id}`;
         }
       }
     }
+    for (const item of studyDeadlines) {
+      const endDateYmd = addDays(item.dateYmd, 1);
+      const checksum = crypto8.createHash("sha256").update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`).digest("hex");
+      const existingLink = linkMap.get(item.sourceId);
+      if (!existingLink) {
+        try {
+          const created = await this.createEvent(userId, {
+            summary: item.title,
+            description: item.description,
+            start: { date: item.dateYmd },
+            end: { date: endDateYmd },
+            calendarId
+          });
+          await linksRef.doc(item.sourceId).set({
+            sourceId: item.sourceId,
+            sourceType: "study_plan",
+            googleEventId: created.id,
+            calendarId,
+            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString(),
+            checksum,
+            managePolicy: "focusflow_managed"
+          });
+          synced++;
+        } catch (err) {
+          console.warn(`[GoogleCalendarSync] Failed to create study deadline event ${item.sourceId}:`, err);
+        }
+      } else if (existingLink.checksum !== checksum) {
+        try {
+          await this.updateEvent(userId, existingLink.googleEventId, {
+            summary: item.title,
+            description: item.description,
+            start: { date: item.dateYmd },
+            end: { date: endDateYmd },
+            calendarId
+          });
+          await linksRef.doc(existingLink.sourceId).update({
+            checksum,
+            lastSyncedAt: (/* @__PURE__ */ new Date()).toISOString()
+          });
+          updated++;
+        } catch (err) {
+          console.warn(`[GoogleCalendarSync] Failed to update study deadline event ${item.sourceId}:`, err);
+        }
+      }
+    }
     for (const [sourceId, link] of linkMap.entries()) {
-      if (link.sourceType === "task") {
+      if (link.sourceType === "task" && syncTasksEnabled) {
         const stillActive = tasks.some((t) => t.id === sourceId);
         if (!stillActive) {
           try {
@@ -17703,9 +17824,18 @@ FocusFlow TimeBlock ID: ${block.id}`;
           } catch {
           }
         }
-      } else if (link.sourceType === "timeblock") {
+      } else if (link.sourceType === "timeblock" && syncTimeBlocksEnabled) {
         const rawBlockId = sourceId.startsWith("tb_") ? sourceId.slice(3) : sourceId;
         const stillActive = timeBlocks.some((b) => b.id === rawBlockId);
+        if (!stillActive) {
+          try {
+            await this.deleteEvent(userId, link.googleEventId, link.calendarId);
+            removed++;
+          } catch {
+          }
+        }
+      } else if (link.sourceType === "study_plan" && syncStudyEnabled) {
+        const stillActive = studyDeadlines.some((s) => s.sourceId === sourceId);
         if (!stillActive) {
           try {
             await this.deleteEvent(userId, link.googleEventId, link.calendarId);
@@ -17990,7 +18120,15 @@ googleCalendarRouter.post("/integrations/google-calendar/sync/tasks", async (req
   try {
     const authReq = req;
     const calendarId = req.body?.calendarId;
-    const result = await googleCalendarService.syncTasks(authReq.auth.userId, { calendarId });
+    const autoSyncTasks = typeof req.body?.autoSyncTasks === "boolean" ? req.body.autoSyncTasks : void 0;
+    const autoSyncTimeBlocks = typeof req.body?.autoSyncTimeBlocks === "boolean" ? req.body.autoSyncTimeBlocks : void 0;
+    const autoSyncStudySchedule = typeof req.body?.autoSyncStudySchedule === "boolean" ? req.body.autoSyncStudySchedule : void 0;
+    const result = await googleCalendarService.syncTasks(authReq.auth.userId, {
+      calendarId,
+      autoSyncTasks,
+      autoSyncTimeBlocks,
+      autoSyncStudySchedule
+    });
     res.json({ success: true, ...result });
   } catch (err) {
     handleCalendarError(res, err, "Failed to sync tasks to calendar");
@@ -20863,7 +21001,30 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
   const resolvedTopicId = typeof topicId === "string" && topicId.trim() ? topicId.trim() : null;
   const resolvedPresetId = typeof presetId === "string" && presetId.trim() ? presetId.trim() : null;
   const resolvedActivityType = typeof activityType === "string" && ["study", "practice", "theory", "revision"].includes(activityType) ? activityType : null;
-  const resolvedSource = typeof source === "string" && ["live_timer", "expired_recovery", "stopwatch", "manual_log", "import"].includes(source) ? source : existing?.source ?? void 0;
+  const nowServerIso = (/* @__PURE__ */ new Date()).toISOString();
+  const serverStartedAt = existing?.serverStartedAt || nowServerIso;
+  const clientSource = typeof source === "string" ? source : void 0;
+  let resolvedSource;
+  let serverVerified = Boolean(existing?.serverVerified);
+  let resolvedActualSeconds = parsedActualDurationSeconds;
+  if (!existing) {
+    if (isCompleted) {
+      resolvedSource = clientSource === "manual_log" || clientSource === "import" ? clientSource : "unverified_direct";
+      serverVerified = false;
+    } else {
+      resolvedSource = clientSource === "stopwatch" ? "stopwatch" : "live_timer";
+      serverVerified = false;
+    }
+  } else {
+    resolvedSource = existing.source || "unverified_direct";
+    if (!wasCompleted && isCompleted) {
+      const startMs = Date.parse(serverStartedAt);
+      const elapsedSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 1e3)) : 0;
+      resolvedActualSeconds = Math.min(parsedActualDurationSeconds, elapsedSeconds + 15);
+      const requiredSeconds = Math.max(300, Math.floor(Math.max(300, resolvedActualSeconds) * 0.8) - 15);
+      serverVerified = parsedMode === "work" && Boolean(existing.serverStartedAt) && resolvedSource !== "manual_log" && resolvedSource !== "import" && resolvedSource !== "unverified_direct" && elapsedSeconds >= requiredSeconds;
+    }
+  }
   const sessionPayload = {
     id: resolvedSessionId,
     userId,
@@ -20875,10 +21036,12 @@ focusRouter.post("/focus/sessions", asyncHandler(async (req, res, _next) => {
     activityType: resolvedActivityType,
     mode: parsedMode,
     presetId: resolvedPresetId,
-    ...resolvedSource ? { source: resolvedSource } : {},
+    source: resolvedSource,
+    serverStartedAt,
+    serverVerified,
     durationMinutes: parsedMinutes,
     durationSeconds: parsedSeconds,
-    actualDurationSeconds: parsedActualDurationSeconds,
+    actualDurationSeconds: resolvedActualSeconds,
     completed: isCompleted,
     status: resolvedStatus,
     interrupted: typeof interrupted === "boolean" ? interrupted : resolvedStatus === "interrupted",
@@ -20984,6 +21147,17 @@ focusRouter.patch("/focus/sessions/:id", asyncHandler(async (req, res) => {
   }
   if (typeof body.interruptionReason === "string") {
     session.interruptionReason = body.interruptionReason.trim();
+  }
+  if (!wasCompleted && session.completed) {
+    const startMs = session.serverStartedAt ? Date.parse(session.serverStartedAt) : NaN;
+    const elapsedSeconds = Number.isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 1e3)) : 0;
+    const requestedActual = typeof session.actualDurationSeconds === "number" ? session.actualDurationSeconds : session.durationSeconds;
+    if (session.serverStartedAt) {
+      session.actualDurationSeconds = Math.min(requestedActual, elapsedSeconds + 15);
+    }
+    const effectiveActual = session.actualDurationSeconds ?? session.durationSeconds ?? 0;
+    const requiredSeconds = Math.max(300, Math.floor(Math.max(300, effectiveActual) * 0.8) - 15);
+    session.serverVerified = session.mode === "work" && Boolean(session.serverStartedAt) && session.source !== "manual_log" && session.source !== "import" && session.source !== "unverified_direct" && elapsedSeconds >= requiredSeconds;
   }
   if (!wasCompleted && session.completed && session.mode === "work" && session.taskId) {
     const task = db.tasks.find((t) => t.id === session.taskId && t.userId === userId && !t.deletedAt);
@@ -23753,9 +23927,14 @@ var StudentBudgetService = class {
         throw new StudentBudgetApiError(409, "COMMITMENT_ALREADY_PAID", "This fixed commitment has already been paid.");
       }
       const monthKey = input.paidDate.slice(0, 7);
-      const [existingPeriod, existingPeriods] = await Promise.all([
+      const nextMonthKey = commitment.kind === "recurring" ? addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1) : "";
+      const dayPart = commitment.kind === "recurring" ? Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1)) : 1;
+      const nextDueDate = commitment.kind === "recurring" ? `${nextMonthKey}-${String(dayPart).padStart(2, "0")}` : "";
+      const nextCommitmentId = commitment.kind === "recurring" ? `cmt_rec_${commitment.id}_${nextMonthKey}` : "";
+      const [existingPeriod, existingPeriods, existingNext] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
-        tx.listPeriods(ownerUid, studentId)
+        tx.listPeriods(ownerUid, studentId),
+        commitment.kind === "recurring" ? tx.getFixedCommitment(ownerUid, studentId, nextCommitmentId) : Promise.resolve(null)
       ]);
       if (existingPeriod && existingPeriod.status === "closed") {
         throw new StudentBudgetApiError(422, "PERIOD_CLOSED", `Period ${monthKey} is closed.`);
@@ -23795,28 +23974,21 @@ var StudentBudgetService = class {
         updatedAt: now
       };
       await tx.saveFixedCommitment(paidCommitment);
-      if (commitment.kind === "recurring") {
-        const nextMonthKey = addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1);
-        const dayPart = Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1));
-        const nextDueDate = `${nextMonthKey}-${String(dayPart).padStart(2, "0")}`;
-        const nextCommitmentId = `cmt_rec_${commitment.id}_${nextMonthKey}`;
-        const existingNext = await tx.getFixedCommitment(ownerUid, studentId, nextCommitmentId);
-        if (!existingNext) {
-          await tx.saveFixedCommitment({
-            id: nextCommitmentId,
-            studentId,
-            ownerUid,
-            title: commitment.title,
-            categoryName: commitment.categoryName,
-            amountMinor: commitment.amountMinor,
-            currencyCode: commitment.currencyCode,
-            kind: "recurring",
-            dueDate: nextDueDate,
-            status: "unpaid",
-            createdAt: now,
-            updatedAt: now
-          });
-        }
+      if (commitment.kind === "recurring" && !existingNext) {
+        await tx.saveFixedCommitment({
+          id: nextCommitmentId,
+          studentId,
+          ownerUid,
+          title: commitment.title,
+          categoryName: commitment.categoryName,
+          amountMinor: commitment.amountMinor,
+          currencyCode: commitment.currencyCode,
+          kind: "recurring",
+          dueDate: nextDueDate,
+          status: "unpaid",
+          createdAt: now,
+          updatedAt: now
+        });
       }
       await this.syncPeriodsCarryForward(tx, existingPeriods, [nextPeriod]);
       await this.appendAudit(
@@ -26126,10 +26298,16 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/savings-movemen
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body);
-    rejectUnknownFields(body, /* @__PURE__ */ new Set(["periodId", "goalId", "type", "amountMinorUnits", "date", "note", "idempotencyKey"]));
+    rejectUnknownFields(
+      body,
+      /* @__PURE__ */ new Set(["periodId", "goalId", "type", "amountMinorUnits", "date", "note", "idempotencyKey", "creditToMonthlyAllowance"])
+    );
     const idemp = extractIdempotencyKey(req.headers["idempotency-key"], body.idempotencyKey);
     if (body.type !== "deposit" && body.type !== "withdrawal") {
       throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "type must be deposit or withdrawal.");
+    }
+    if (body.creditToMonthlyAllowance !== void 0 && typeof body.creditToMonthlyAllowance !== "boolean") {
+      throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "creditToMonthlyAllowance must be a boolean.");
     }
     const { result, statusCode } = await studentBudgetService.recordSavingsMovement(
       userId,
@@ -28663,7 +28841,7 @@ function getVerifiedTopics(db, userId) {
 function getVerifiedFocusSessions(db, userId) {
   return (db.focusSessions || []).filter((s) => {
     const sf = s;
-    return sf.userId === userId && !sf.deletedAt && sf.mode === "work" && (sf.status === "completed" || sf.completed === true) && sf.source !== "manual_log";
+    return sf.userId === userId && !sf.deletedAt && sf.mode === "work" && (sf.status === "completed" || sf.completed === true) && sf.source !== "manual_log" && sf.source !== "import" && sf.source !== "unverified_direct" && sf.serverVerified !== false;
   });
 }
 function getVerifiedTasks(db, userId) {
@@ -29304,7 +29482,7 @@ async function verifyUnifiedEventAgainstDatabase(db, userId, event) {
       (s) => s.id === sourceId && s.userId === userId
     );
     const sf = session;
-    if (!sf || sf.deletedAt || sf.mode !== "work" || !(sf.status === "completed" || sf.completed === true) || sf.source === "manual_log") {
+    if (!sf || sf.deletedAt || sf.mode !== "work" || !(sf.status === "completed" || sf.completed === true) || sf.source === "manual_log" || sf.source === "import" || sf.source === "unverified_direct" || sf.serverVerified === false) {
       return { ok: false, reason: "unverified_source_record" };
     }
     const mins = extractVerifiedFocusMinutes(sf);
@@ -29728,7 +29906,7 @@ async function syncLegacyAwardIntoUnifiedState(db, userId, params) {
     const dbSession = (db.focusSessions || []).find(
       (s) => s.id === params.sourceId && s.userId === userId
     );
-    if (!dbSession || dbSession.deletedAt || !dbSession.completed || dbSession.mode !== "work" || dbSession.source === "manual_log") {
+    if (!dbSession || dbSession.deletedAt || !dbSession.completed || dbSession.mode !== "work" || dbSession.source === "manual_log" || dbSession.source === "import" || dbSession.source === "unverified_direct" || dbSession.serverVerified === false) {
       return;
     }
   }
@@ -30718,19 +30896,80 @@ async function transitionGlobalActiveSessionLock(db, userId, input) {
     };
   });
 }
-async function recordServerDynamicHabitDailyPool(db, userId, localDate, completedHabitCount, progressionEpoch) {
-  const H = Math.max(0, Math.floor(Number.isFinite(completedHabitCount) ? completedHabitCount : 0));
-  const dailyXp = Math.min(5 * H, 100);
+async function recordServerDynamicHabitDailyPool(db, userId, localDate, _clientCompletedHabitCount, progressionEpoch) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  const dbWithHabits = db;
+  let userHabits = (dbWithHabits.habits || []).filter((h) => h.userId === userId && !h.deletedAt);
+  if (userHabits.length === 0 && hasServiceAccountCredentials()) {
+    try {
+      const snap = await getAdminFirestore().collection("users").doc(userId).collection("habits").get();
+      userHabits = snap.docs.map((d) => d.data()).filter((h) => !h.deletedAt);
+    } catch {
+    }
+  }
+  const verifiedHabitCount = userHabits.filter(
+    (h) => Array.isArray(h.completedDates) && h.completedDates.includes(localDate)
+  ).length;
+  if (verifiedHabitCount <= 0) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  const dailyXp = Math.min(5 * verifiedHabitCount, 100);
   return recordServerXpLedgerEvent(db, userId, {
     eventId: `habit_daily_pool:${localDate}`,
     source: "habit_daily_pool",
     baseXp: dailyXp,
     progressionEpoch,
-    metadata: { localDate, completedHabits: H }
+    metadata: { localDate, completedHabits: verifiedHabitCount }
   });
 }
-async function recordServerPomodoroDailyBonus(db, userId, localDate, qualifyingSessionsCount, progressionEpoch) {
-  if (qualifyingSessionsCount < 4) {
+async function hydrateUserFocusSessionsIfNeeded(db, userId) {
+  const hasLocal = (db.focusSessions || []).some((s) => s.userId === userId);
+  if (hasLocal || !hasServiceAccountCredentials()) return;
+  try {
+    const snap = await getAdminFirestore().collection("users").doc(userId).collection("focus_sessions").get();
+    for (const d of snap.docs) {
+      const data = d.data();
+      if (data && data.id && !(db.focusSessions || []).some((s) => s.id === data.id && s.userId === userId)) {
+        db.focusSessions.push({ ...data, userId });
+      }
+    }
+  } catch {
+  }
+}
+async function recordServerPomodoroDailyBonus(db, userId, localDate, _clientQualifyingSessionsCount, progressionEpoch) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  await hydrateUserFocusSessionsIfNeeded(db, userId);
+  const tz = getUserTimezone(db, userId);
+  const verifiedSessionsCount = getVerifiedFocusSessions(db, userId).filter((s) => {
+    const sf = s;
+    const ts = sf.startedAt || sf.endedAt;
+    if (!ts) return false;
+    const d = formatDateInTimezone(ts, tz);
+    return d === localDate && extractVerifiedFocusMinutes(sf) >= MIN_VERIFIED_FOCUS_MINUTES;
+  }).length;
+  if (verifiedSessionsCount < 4) {
     const current = await loadUnifiedServerState(db, userId);
     return {
       status: "invalid",
@@ -30744,17 +30983,46 @@ async function recordServerPomodoroDailyBonus(db, userId, localDate, qualifyingS
     source: "pomodoro_daily_bonus",
     baseXp: 25,
     progressionEpoch,
-    metadata: { localDate, qualifyingSessionsCount }
+    metadata: { localDate, qualifyingSessionsCount: verifiedSessionsCount }
   });
 }
 async function recordServerWeeklyDungeonXp(db, userId, weekStart, difficulty, progressionEpoch) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
+  await hydrateUserFocusSessionsIfNeeded(db, userId);
+  const tz = getUserTimezone(db, userId);
+  const weekEnd = addDays(weekStart, 6);
+  const verifiedFocusMinutes = getVerifiedFocusSessions(db, userId).filter((s) => {
+    const sf = s;
+    const ts = sf.startedAt || sf.endedAt;
+    if (!ts) return false;
+    const d = formatDateInTimezone(ts, tz);
+    return d >= weekStart && d <= weekEnd;
+  }).reduce((sum, s) => sum + extractVerifiedFocusMinutes(s), 0);
+  const requiredFocusByDiff = { NORMAL: 60, HARD: 120, ELITE: 180 };
+  if (verifiedFocusMinutes < requiredFocusByDiff[difficulty]) {
+    const current = await loadUnifiedServerState(db, userId);
+    return {
+      status: "invalid",
+      xpAwarded: 0,
+      overallXp: current.character.overallXp,
+      overallLevel: current.character.overallLevel
+    };
+  }
   const xpByDiff = { NORMAL: 25, HARD: 50, ELITE: 75 };
   return recordServerXpLedgerEvent(db, userId, {
     eventId: `weekly_dungeon:${weekStart}`,
     source: "weekly_dungeon",
     baseXp: xpByDiff[difficulty],
     progressionEpoch,
-    metadata: { weekStart, difficulty }
+    metadata: { weekStart, difficulty, verifiedFocusMinutes }
   });
 }
 var DAILY_HEALTH_QUEST_BONUS_XP = {
@@ -30799,11 +31067,34 @@ async function recordServerWorkoutXp(db, userId, input) {
   }
   const workoutId = typeof input.workoutId === "string" ? input.workoutId.trim() : "";
   const localDate = typeof input.localDate === "string" ? input.localDate.trim() : "";
-  if (!workoutId || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(workoutId) || !/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  if (input.mode === "preset" && !input.allRequiredExercisesCompleted) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
+  if (input.mode === "custom") {
+    const units = Array.isArray(input.customUnits) ? input.customUnits : [];
+    const validUnits = units.filter(
+      (u) => u && typeof u.units === "number" && Number.isFinite(u.units) && u.units > 0 && u.units <= 500
+    );
+    if (validUnits.length === 0 || validUnits.length > 10) {
+      const cur = await loadUnifiedServerState(db, userId);
+      return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+    }
+  }
+  const activeMinsCheck = input.eligibleActiveMinutes ?? 15;
+  if (typeof activeMinsCheck !== "number" || !Number.isFinite(activeMinsCheck) || activeMinsCheck < 5 || activeMinsCheck > 240) {
     const cur = await loadUnifiedServerState(db, userId);
     return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
   }
   const baseXp = input.mode === "preset" ? computePresetWorkoutXp(input.presetCategory || "home", Boolean(input.allRequiredExercisesCompleted)) : computeCustomWorkoutXp(Array.isArray(input.customUnits) ? input.customUnits : []);
+  if (baseXp <= 0) {
+    const cur = await loadUnifiedServerState(db, userId);
+    return { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: cur.character.overallXp, overallLevel: cur.character.overallLevel };
+  }
   const eventId = `workout:${workoutId}`;
   return runUnifiedStateMutation(
     db,
@@ -30823,6 +31114,16 @@ async function recordServerWorkoutXp(db, userId, input) {
           next: current,
           changed: false,
           result: { status: "duplicate", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      const workoutsTodayCount = (ledger.recentEntries || []).filter(
+        (e) => (e.source === "workout_preset" || e.source === "workout_custom") && e.metadata?.localDate === localDate
+      ).length;
+      if (workoutsTodayCount >= 3) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
         };
       }
       let boost = current.doubleXpBoost || { status: "IDLE", remainingActiveMinutes: 0 };
@@ -30918,6 +31219,28 @@ async function recordServerDailyHealthQuestXp(db, userId, localDate, questKey, p
           changed: false,
           result: { status: "duplicate", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
         };
+      }
+      const questsTodayCount = (ledger.recentEntries || []).filter(
+        (e) => e.source === "health_quest" && e.metadata?.localDate === localDate
+      ).length;
+      if (questsTodayCount >= 4) {
+        return {
+          next: current,
+          changed: false,
+          result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+        };
+      }
+      if (questKey === "workout") {
+        const hasWorkoutToday = (ledger.recentEntries || []).some(
+          (e) => (e.source === "workout_preset" || e.source === "workout_custom") && e.metadata?.localDate === localDate
+        );
+        if (!hasWorkoutToday) {
+          return {
+            next: current,
+            changed: false,
+            result: { status: "invalid", xpAwarded: 0, capDeduction: 0, overallXp: current.character.overallXp, overallLevel: current.character.overallLevel }
+          };
+        }
       }
       const healthMap = { ...current.healthXpByDate || {} };
       const usedToday = healthMap[localDate] || 0;
@@ -32517,6 +32840,10 @@ gamificationRouter.post("/gamification/habits/daily-pool", asyncHandler(async (r
       res.status(409).json(result);
       return;
     }
+    if (result.status === "invalid") {
+      res.status(400).json(result);
+      return;
+    }
     res.json(result);
   } catch (err) {
     if (err instanceof GamificationPersistenceError) {
@@ -32586,6 +32913,10 @@ gamificationRouter.post("/gamification/weekly-dungeon", asyncHandler(async (req,
     res.setHeader("Cache-Control", "no-store");
     if (result.status === "stale_epoch") {
       res.status(409).json(result);
+      return;
+    }
+    if (result.status === "invalid") {
+      res.status(400).json(result);
       return;
     }
     res.json(result);
@@ -42307,7 +42638,8 @@ function createAchievementPassportRouters(deps) {
         const tokenHash = hashPassportToken(token);
         const docSnap = await db.collection(PUBLIC_COLLECTION).doc(tokenHash).get();
         const data = docSnap.data();
-        if (!docSnap.exists || data?.active !== true || !data.snapshot || data.snapshot.schemaVersion !== 1) {
+        const isExpired = typeof data?.expiresAt === "string" && !Number.isNaN(Date.parse(data.expiresAt)) && Date.parse(data.expiresAt) <= Date.now();
+        if (!docSnap.exists || data?.active !== true || isExpired || !data.snapshot || data.snapshot.schemaVersion !== 1) {
           res.status(404).json({ error: "Achievement Passport unavailable." });
           return;
         }
@@ -42356,7 +42688,11 @@ function createAchievementPassportRouters(deps) {
     try {
       const token = createPassportToken();
       const tokenHash = hashPassportToken(token);
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const rawExpiry = req.body?.expiresInDays;
+      const expiresInDays = rawExpiry === null || rawExpiry === "never" || rawExpiry === 0 ? null : typeof rawExpiry === "number" && Number.isFinite(rawExpiry) && rawExpiry > 0 ? Math.min(365, Math.floor(rawExpiry)) : 90;
+      const expiresAt = expiresInDays === null ? null : new Date(nowMs + expiresInDays * 864e5).toISOString();
       const ownerRef = db.collection("users").doc(owner.uid).collection("privateSettings").doc("achievementPassport");
       const publicRef = db.collection(PUBLIC_COLLECTION).doc(tokenHash);
       await db.runTransaction(async (tx) => {
@@ -42370,13 +42706,15 @@ function createAchievementPassportRouters(deps) {
           active: true,
           snapshot,
           publishedAt: snapshot.publishedAt,
-          updatedAt: nowIso
+          updatedAt: nowIso,
+          expiresAt
         });
         tx.set(ownerRef, {
           active: true,
           tokenHash,
           publishedAt: snapshot.publishedAt,
-          updatedAt: nowIso
+          updatedAt: nowIso,
+          expiresAt
         });
       });
       const shareUrl = `${shareOrigin}/passport/${token}`;
@@ -42384,6 +42722,7 @@ function createAchievementPassportRouters(deps) {
         token,
         shareUrl,
         snapshot,
+        expiresAt,
         ...isRotate ? { rotated: true } : {}
       });
     } catch {
@@ -42407,7 +42746,8 @@ function createAchievementPassportRouters(deps) {
         res.status(200).json({
           active,
           ...typeof data?.publishedAt === "string" ? { publishedAt: data.publishedAt } : {},
-          ...typeof data?.updatedAt === "string" ? { updatedAt: data.updatedAt } : {}
+          ...typeof data?.updatedAt === "string" ? { updatedAt: data.updatedAt } : {},
+          ...data?.expiresAt !== void 0 ? { expiresAt: data.expiresAt } : {}
         });
       } catch {
         res.status(503).json({ error: "Could not check Achievement Passport status." });
@@ -42874,6 +43214,7 @@ function createFocusFlowIdRouters(options = {}) {
     return { count: rec.count, resetAt: rec.resetAt };
   }
   async function checkWindowLimit(key, windowMs, maxRequests) {
+    const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
     const store = options.rateLimitStore !== void 0 ? options.rateLimitStore : getSharedRateLimitStore();
     if (store) {
       try {
@@ -42891,7 +43232,27 @@ function createFocusFlowIdRouters(options = {}) {
           storeMode: "shared"
         };
       } catch {
+        if (isProd) {
+          return {
+            allowed: false,
+            unavailable: true,
+            remaining: 0,
+            retryAfterSeconds: 60,
+            limit: maxRequests,
+            storeMode: "unavailable"
+          };
+        }
       }
+    }
+    if (isProd) {
+      return {
+        allowed: false,
+        unavailable: true,
+        remaining: 0,
+        retryAfterSeconds: 60,
+        limit: maxRequests,
+        storeMode: "unavailable"
+      };
     }
     const strictLimit = options.rateLimitConfig !== void 0 ? maxRequests : Math.max(1, Math.floor(maxRequests / 2));
     const result = incrementLocalWindow(key, windowMs);
@@ -42986,6 +43347,12 @@ function createFocusFlowIdRouters(options = {}) {
         ipWindowMs,
         ipMaxRequests
       );
+      if (ipLimit.unavailable) {
+        res.setHeader("X-RateLimit-Store", ipLimit.storeMode);
+        logAbuseEvent("rate_limit_store_unavailable", { ip: clientIp, idHash });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+        return;
+      }
       res.setHeader("X-RateLimit-Limit", String(ipLimit.limit));
       res.setHeader("X-RateLimit-Remaining", String(ipLimit.remaining));
       res.setHeader("X-RateLimit-Reset", String(ipLimit.retryAfterSeconds));
@@ -43009,6 +43376,12 @@ function createFocusFlowIdRouters(options = {}) {
         idHashWindowMs,
         idHashMaxRequests
       );
+      if (idLimit.unavailable) {
+        res.setHeader("X-RateLimit-Store", idLimit.storeMode);
+        logAbuseEvent("rate_limit_store_unavailable", { ip: clientIp, idHash });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+        return;
+      }
       if (!idLimit.allowed) {
         res.setHeader("Retry-After", String(idLimit.retryAfterSeconds));
         logAbuseEvent("rate_limit_id_exceeded", {
@@ -43349,8 +43722,7 @@ async function evaluateReadiness(options = {}) {
   }
   const isProd = isProductionDeployment();
   const firebaseMissingOrUnreachable = !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
-  const requireSharedRateLimit = process.env.REQUIRE_SHARED_RATE_LIMIT === "true";
-  const rateLimitUnavailable = rlStatus.status === "unavailable" || isProd && requireSharedRateLimit && !rlStatus.configured;
+  const rateLimitUnavailable = rlStatus.status === "unavailable" || isProd && (!rlStatus.configured || rlStatus.status !== "shared");
   const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
   const httpStatus = failingRequiredProd || rateLimitUnavailable ? 503 : 200;
   const status = failingRequiredProd ? "not_ready" : rateLimitUnavailable ? "degraded" : "ready";

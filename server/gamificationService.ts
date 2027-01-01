@@ -455,13 +455,18 @@ export function awardAuthoritativeXP(
     const session = db.focusSessions.find(
       (s) => s.id === sourceId && s.userId === userId
     );
-    const sf = session as (typeof session & { deletedAt?: unknown; source?: string | null }) | undefined;
+    const sf = session as
+      | (typeof session & { deletedAt?: unknown; source?: string | null; serverVerified?: boolean })
+      | undefined;
     if (
       !sf ||
       sf.deletedAt ||
       !sf.completed ||
       sf.mode !== 'work' ||
       sf.source === 'manual_log' ||
+      sf.source === 'import' ||
+      sf.source === 'unverified_direct' ||
+      sf.serverVerified === false ||
       (sf.durationMinutes || 0) < 5
     ) {
       return {

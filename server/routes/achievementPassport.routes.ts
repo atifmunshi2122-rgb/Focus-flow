@@ -191,12 +191,23 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
         const tokenHash = hashPassportToken(token);
         const docSnap = await db.collection(PUBLIC_COLLECTION).doc(tokenHash).get();
         const data = docSnap.data() as
-          | { active?: boolean; schemaVersion?: number; snapshot?: AchievementPassportSnapshot }
+          | {
+              active?: boolean;
+              schemaVersion?: number;
+              snapshot?: AchievementPassportSnapshot;
+              expiresAt?: string | null;
+            }
           | undefined;
+
+        const isExpired =
+          typeof data?.expiresAt === 'string' &&
+          !Number.isNaN(Date.parse(data.expiresAt)) &&
+          Date.parse(data.expiresAt) <= Date.now();
 
         if (
           !docSnap.exists ||
           data?.active !== true ||
+          isExpired ||
           !data.snapshot ||
           data.snapshot.schemaVersion !== 1
         ) {
@@ -258,7 +269,17 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
     try {
       const token = createPassportToken();
       const tokenHash = hashPassportToken(token);
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const rawExpiry = req.body?.expiresInDays;
+      const expiresInDays =
+        rawExpiry === null || rawExpiry === 'never' || rawExpiry === 0
+          ? null
+          : typeof rawExpiry === 'number' && Number.isFinite(rawExpiry) && rawExpiry > 0
+          ? Math.min(365, Math.floor(rawExpiry))
+          : 90;
+      const expiresAt =
+        expiresInDays === null ? null : new Date(nowMs + expiresInDays * 86400_000).toISOString();
       const ownerRef = db
         .collection('users')
         .doc(owner.uid)
@@ -278,12 +299,14 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
           snapshot,
           publishedAt: snapshot.publishedAt,
           updatedAt: nowIso,
+          expiresAt,
         });
         tx.set(ownerRef, {
           active: true,
           tokenHash,
           publishedAt: snapshot.publishedAt,
           updatedAt: nowIso,
+          expiresAt,
         });
       });
 
@@ -292,6 +315,7 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
         token,
         shareUrl,
         snapshot,
+        expiresAt,
         ...(isRotate ? { rotated: true } : {}),
       });
     } catch {
@@ -318,7 +342,13 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
           .doc('achievementPassport');
         const snap = await ownerRef.get();
         const data = snap.data() as
-          | { active?: boolean; tokenHash?: string | null; publishedAt?: string; updatedAt?: string }
+          | {
+              active?: boolean;
+              tokenHash?: string | null;
+              publishedAt?: string;
+              updatedAt?: string;
+              expiresAt?: string | null;
+            }
           | undefined;
         const active = Boolean(snap.exists && data?.active === true && isValidPassportTokenHash(data?.tokenHash));
 
@@ -326,6 +356,7 @@ export function createAchievementPassportRouters(deps: AchievementPassportRouter
           active,
           ...(typeof data?.publishedAt === 'string' ? { publishedAt: data.publishedAt } : {}),
           ...(typeof data?.updatedAt === 'string' ? { updatedAt: data.updatedAt } : {}),
+          ...(data?.expiresAt !== undefined ? { expiresAt: data.expiresAt } : {}),
         });
       } catch {
         res.status(503).json({ error: 'Could not check Achievement Passport status.' });

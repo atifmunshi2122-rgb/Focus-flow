@@ -183,10 +183,10 @@ export async function evaluateReadiness(
   const isProd = isProductionDeployment();
   const firebaseMissingOrUnreachable =
     !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
-  const requireSharedRateLimit = process.env.REQUIRE_SHARED_RATE_LIMIT === 'true';
+  // Shared Redis rate-limit store is mandatory in production deployments
   const rateLimitUnavailable =
     rlStatus.status === 'unavailable' ||
-    (isProd && requireSharedRateLimit && !rlStatus.configured);
+    (isProd && (!rlStatus.configured || rlStatus.status !== 'shared'));
 
   const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
   const httpStatus: 200 | 503 = failingRequiredProd || rateLimitUnavailable ? 503 : 200;

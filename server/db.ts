@@ -167,7 +167,9 @@ export interface FocusSession {
   activityType?: 'study' | 'practice' | 'theory' | 'revision' | null;
   mode: 'work' | 'short_break' | 'long_break';
   presetId?: string | null;
-  source?: 'live_timer' | 'expired_recovery' | 'stopwatch' | 'manual_log' | 'import' | string | null;
+  source?: 'live_timer' | 'expired_recovery' | 'stopwatch' | 'manual_log' | 'import' | 'unverified_direct' | string | null;
+  serverStartedAt?: string | null;
+  serverVerified?: boolean;
   durationMinutes: number;
   durationSeconds: number;
   actualDurationSeconds?: number;

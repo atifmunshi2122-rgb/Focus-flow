@@ -121,4 +121,25 @@ test('Firestore Emulator: Student Budget rules, backend transactions, and concur
     owner1
   );
   assert.equal(clientReadIdemp.status, 403);
+
+  // 6. Recurring fixed commitment payment succeeds in real Firestore transaction (all reads before writes)
+  const recCmt = (
+    await svc.createFixedCommitment(owner1, stuA.id, 'emu_cmt_rec_1', {
+      title: 'Hostel Mess',
+      categoryName: 'Food',
+      amountMinor: 300_000,
+      currencyCode: 'INR',
+      kind: 'recurring',
+      dueDate: '2027-01-10',
+    })
+  ).result;
+  const paidRec = await svc.payFixedCommitment(owner1, stuA.id, recCmt.id, 'emu_pay_rec_1', {
+    paidDate: '2027-01-10',
+  });
+  assert.equal(paidRec.result.commitment.status, 'paid');
+  const afterRecReport = await svc.getStudentReport(owner1, stuA.id);
+  const febNext = afterRecReport.commitments.find(
+    (c) => c.title === 'Hostel Mess' && c.status === 'unpaid' && c.dueDate === '2027-02-10'
+  );
+  assert.ok(febNext, 'Recurring commitment payment must create next-month unpaid installment in Firestore');
 });

@@ -294,6 +294,38 @@ test('Stage B–F: Dynamic Habit XP, Workout calculators, Health 260 cap, Double
   // Server ledger bridges + Reset dry-run / isolated execution
   const db = makeTestDb();
   const uid = 'stage_a_user_1';
+
+  // Negative check: fake claims without persisted habits / focus sessions are rejected
+  const fakeHabitRes = await recordServerDynamicHabitDailyPool(db, uid, '2026-12-30', 25);
+  assert.equal(fakeHabitRes.status, 'invalid');
+  assert.equal(fakeHabitRes.xpAwarded, 0);
+  const fakePomoRes = await recordServerPomodoroDailyBonus(db, uid, '2026-12-30', 4);
+  assert.equal(fakePomoRes.status, 'invalid');
+  assert.equal(fakePomoRes.xpAwarded, 0);
+  const fakeDungRes = await recordServerWeeklyDungeonXp(db, uid, '2026-12-28', 'HARD');
+  assert.equal(fakeDungRes.status, 'invalid');
+  assert.equal(fakeDungRes.xpAwarded, 0);
+
+  // Seed 25 real completed habits and 4 verified 30-min focus sessions (120m total) on 2026-12-30
+  (db as any).habits = Array.from({ length: 25 }, (_, i) => ({
+    id: `hab_${i}`,
+    userId: uid,
+    completedDates: ['2026-12-30'],
+  }));
+  for (let i = 1; i <= 4; i++) {
+    db.focusSessions.push({
+      id: `stage_a_foc_${i}`,
+      userId: uid,
+      taskId: null,
+      mode: 'work',
+      durationMinutes: 30,
+      durationSeconds: 1800,
+      completed: true,
+      startedAt: '2026-12-30T10:00:00.000Z',
+      endedAt: '2026-12-30T10:30:00.000Z',
+    });
+  }
+
   const habitRes = await recordServerDynamicHabitDailyPool(db, uid, '2026-12-30', 25);
   assert.equal(habitRes.xpAwarded, 100);
   const pBonus = await recordServerPomodoroDailyBonus(db, uid, '2026-12-30', 4);
