@@ -296,10 +296,21 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
   };
 
   const [moreFinanceOpen, setMoreFinanceOpen] = useState(false);
+  const [moreMenuAlign, setMoreMenuAlign] = useState<'left' | 'right'>('left');
   const moreFinanceRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!moreFinanceOpen) return;
+    const triggerRect = moreFinanceRef.current?.getBoundingClientRect();
+    if (triggerRect) {
+      const menuWidth = 192; // w-48
+      const viewportWidth = window.innerWidth;
+      const overflowsRight = triggerRect.left + menuWidth > viewportWidth - 12;
+      const fitsOnLeft = triggerRect.right - menuWidth >= 12;
+      setMoreMenuAlign(overflowsRight && fitsOnLeft ? 'right' : 'left');
+    } else {
+      setMoreMenuAlign('left');
+    }
     const onPointerDown = (e: PointerEvent) => {
       if (moreFinanceRef.current && !moreFinanceRef.current.contains(e.target as Node)) {
         setMoreFinanceOpen(false);
@@ -350,7 +361,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
               <span>More</span>
             </ThemeButton>
             {moreFinanceOpen && (
-              <div className="absolute right-0 sm:right-auto sm:left-0 top-full mt-1.5 w-48 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1">
+              <div
+                className={`absolute ${
+                  moreMenuAlign === 'right' ? 'right-0 left-auto' : 'left-0 right-auto'
+                } top-full mt-1.5 w-48 max-w-[calc(100vw-24px)] rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] shadow-xl p-1.5 z-40 space-y-1`}
+              >
                 {(
                   [
                     { id: 'calendar', label: 'Calendar' },

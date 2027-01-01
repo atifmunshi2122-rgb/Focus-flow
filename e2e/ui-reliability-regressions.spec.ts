@@ -120,4 +120,20 @@ test.describe('UI Reliability Regressions (BUG 01–09)', () => {
     await expect(moreLabsBtn).toHaveAttribute('aria-expanded', 'false');
     await expect(moreLabsBtn).toBeFocused();
   });
+
+  test('BUG 23: Finance More dropdown stays within mobile viewport without clipping off-screen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await enterGuestMode(page, '/#finance');
+
+    const moreBtn = page.locator('main').getByRole('button', { name: /^More$/i }).first();
+    await moreBtn.click();
+
+    const menuOption = page.locator('main').getByRole('button', { name: 'Student Budget Manager' });
+    await expect(menuOption).toBeVisible();
+
+    const menuBox = await menuOption.locator('..').boundingBox();
+    expect(menuBox).not.toBeNull();
+    expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(390);
+  });
 });
