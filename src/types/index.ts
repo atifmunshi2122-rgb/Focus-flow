@@ -493,6 +493,8 @@ export interface FinanceSummaryData {
     studentBudgetExpensesIncluded: number;
     studentBudgetReceiptsIncluded: number;
     deduplicatedMaCount: number;
+    deduplicatedReceiptCount?: number;
+    potentialDuplicateReceiptsCount?: number;
     excludedMultiCurrencyProfiles: string[];
   };
 }

@@ -365,3 +365,69 @@ test('Scenario 9 & 12: Multi-currency profile isolation and custom reporting-win
   assert.equal(janSummary.ordinarySpendingPaise, 25000);
   assert.equal(febSummary.ordinarySpendingPaise, 35000);
 });
+
+test('Scenario 13: Funding receipt canonical deduplication and potential duplicate inflow detection', () => {
+  const linkedIncome: IncomeTransaction = {
+    id: 'inc_parent_1',
+    userId: 'u1',
+    source: 'Parents',
+    amountPaise: 5000000,
+    date: '2027-01-01',
+    category: 'Student Funding',
+    notes: '',
+    createdAt: '2027-01-01T00:00:00.000Z',
+    sourceModule: 'student_budget',
+    sourceRecordId: 'rcpt_linked',
+  };
+
+  const linkedReceipt: FundingReceipt = {
+    id: 'rcpt_linked',
+    studentId: 'stu_1',
+    ownerUid: 'u1',
+    receivedAmountMinor: 5000000,
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 3,
+    allocationMode: 'equal',
+    sourceLabel: 'Parents',
+    oneTimeExpensesMinor: 0,
+    oneTimeItems: [],
+    availableBudgetMinor: 5000000,
+    unallocatedAmountMinor: 0,
+    allocations: [],
+    idempotencyKey: 'idem_linked',
+    createdAt: '2027-01-01T00:00:00.000Z',
+    reversedAt: null,
+  };
+
+  const manualMatchingIncome: IncomeTransaction = {
+    id: 'inc_manual_1',
+    userId: 'u1',
+    source: 'Scholarship',
+    amountPaise: 2000000,
+    date: '2027-01-02',
+    category: 'Scholarship',
+    notes: '',
+    createdAt: '2027-01-02T00:00:00.000Z',
+  };
+
+  const separateReceipt: FundingReceipt = {
+    ...linkedReceipt,
+    id: 'rcpt_separate',
+    receivedAmountMinor: 2000000,
+    receivedDate: '2027-01-02',
+    sourceLabel: 'Scholarship',
+    idempotencyKey: 'idem_sep',
+  };
+
+  const ledger = buildUnifiedFinanceLedger({
+    financeExpenses: [],
+    financeIncomes: [linkedIncome, manualMatchingIncome],
+    studentReports: [makeStudentSlice({ receipts: [linkedReceipt, separateReceipt] })],
+  });
+
+  assert.equal(ledger.integrationMeta.deduplicatedReceiptCount, 1);
+  assert.equal(ledger.integrationMeta.potentialDuplicateReceiptsCount, 1);
+  assert.equal(ledger.incomes.length, 3); // linkedIncome + manualMatchingIncome + separateReceipt (not 4)
+});
