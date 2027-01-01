@@ -7,13 +7,14 @@ import {
   evaluateBudgetThreshold,
 } from '../../lib/studentBudgetEngine.ts';
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
+import { api } from '../../lib/api.ts';
 import {
   flushAllowanceSyncQueue,
   loadAllowanceSyncQueue,
   runIntegrationConsistencyCheck,
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
-import type { CurrencyCode } from '../../types/index.ts';
+import type { CurrencyCode, ExpenseTransaction } from '../../types/index.ts';
 import type { StudentAllowanceLink, StudentBudgetMode, StudentDashboardSummary } from '../../types/studentBudget.ts';
 import { FundingAndReceiptsPanel } from './student-budget/FundingAndReceiptsPanel.tsx';
 import { PeriodsAndExpensesPanel } from './student-budget/PeriodsAndExpensesPanel.tsx';
@@ -31,6 +32,7 @@ export const StudentBudgetManagerView: React.FC = () => {
   const selectedIdRef = React.useRef<string | null>(null);
   selectedIdRef.current = selectedId;
   const [report, setReport] = useState<StudentFullReport | null>(null);
+  const [maExpenses, setMaExpenses] = useState<ExpenseTransaction[]>([]);
   const [detailTab, setDetailTab] = useState<DetailTab>('overview');
   const [allowanceLink, setAllowanceLink] = useState<StudentAllowanceLink | null>(null);
   const [linkingAllowance, setLinkingAllowance] = useState(false);
@@ -76,9 +78,13 @@ export const StudentBudgetManagerView: React.FC = () => {
     }
     setReport((prev) => (prev?.summary.student.id === studentId ? prev : null));
     try {
-      const r = await studentBudgetApi.getReport(studentId);
+      const [r, maRes] = await Promise.all([
+        studentBudgetApi.getReport(studentId),
+        api.getExpenses().catch(() => [] as ExpenseTransaction[]),
+      ]);
       if (selectedIdRef.current === studentId) {
         setReport(r);
+        setMaExpenses(Array.isArray(maRes) ? maRes : []);
       }
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to load student report');
@@ -153,28 +159,105 @@ export const StudentBudgetManagerView: React.FC = () => {
 
   const handleExportCsv = () => {
     if (!report) return;
-    const rows = [
-      ['Student', 'Currency', 'Type', 'Date', 'Period', 'Description', 'AmountMinor'],
+    const studentName = report.summary.student.displayName;
+    const rows: string[][] = [
+      ['RecordType', 'Id', 'Student', 'Currency', 'Date', 'Period', 'Category', 'Status', 'Description', 'AmountMinor', 'Notes'],
       ...report.receipts.map((r) => [
-        report.summary.student.displayName,
+        r.reversedAt ? 'RECEIPT_REVERSED' : 'RECEIPT',
+        r.id,
+        studentName,
         r.currencyCode,
-        'RECEIPT',
         r.receivedDate,
         r.coverageStartMonth,
+        'Funding',
+        r.reversedAt ? 'reversed' : 'active',
         r.sourceLabel || 'Receipt',
         String(r.receivedAmountMinor),
+        r.note || '',
       ]),
+      ...report.receipts
+        .filter((r) => !r.reversedAt && (r.oneTimeExpensesMinor ?? 0) > 0)
+        .map((r) => [
+          'ONE_TIME_EXPENSE',
+          `${r.id}:one_time`,
+          studentName,
+          r.currencyCode,
+          r.receivedDate,
+          r.coverageStartMonth,
+          'One-Time Deduction',
+          'deducted',
+          r.sourceLabel ? `${r.sourceLabel} (One-Time)` : 'One-Time Expense',
+          String(r.oneTimeExpensesMinor ?? 0),
+          r.oneTimeItems?.map((i) => `${i.description}: ${i.amountMinor}`).join('; ') || '',
+        ]),
       ...report.expenses.map((e) => [
-        report.summary.student.displayName,
-        e.currencyCode,
         e.reversedAt ? 'EXPENSE_REVERSED' : 'EXPENSE',
+        e.id,
+        studentName,
+        e.currencyCode,
         e.date,
         e.periodId,
+        e.categoryName || 'General',
+        e.reversedAt ? 'reversed' : (e.expenseKind || 'variable'),
         e.description,
         String(e.amountMinorUnits),
+        e.notes || '',
+      ]),
+      ...report.savingsMovements.map((m) => [
+        m.reversedAt ? 'SAVINGS_REVERSED' : `SAVINGS_${m.type.toUpperCase()}`,
+        m.id,
+        studentName,
+        m.currencyCode,
+        m.date,
+        m.periodId || m.date.slice(0, 7),
+        m.goalName || 'Personal Savings',
+        m.reversedAt ? 'reversed' : m.type,
+        m.creditToMonthlyAllowance ? 'Added to Monthly Allowance' : m.type,
+        String(m.amountMinorUnits),
+        m.note || '',
+      ]),
+      ...report.transfers.map((t) => [
+        t.reversedAt ? 'TRANSFER_REVERSED' : 'PERIOD_TRANSFER',
+        t.id,
+        studentName,
+        t.currencyCode,
+        t.createdAt.slice(0, 10),
+        `${t.fromMonthKey}->${t.toMonthKey}`,
+        'Budget Transfer',
+        t.reversedAt ? 'reversed' : 'approved',
+        t.reason || 'Period Transfer',
+        String(t.amountMinorUnits),
+        '',
+      ]),
+      ...report.commitments.map((c) => [
+        'FIXED_COMMITMENT',
+        c.id,
+        studentName,
+        c.currencyCode,
+        c.paidDate || c.dueDate,
+        (c.paidDate || c.dueDate).slice(0, 7),
+        c.categoryName,
+        c.status,
+        c.title,
+        String(c.amountMinor),
+        c.kind,
+      ]),
+      ...report.recurringRules.map((rr) => [
+        'RECURRING_RULE',
+        rr.id,
+        studentName,
+        rr.currencyCode,
+        rr.nextDueDate,
+        rr.nextDueDate.slice(0, 7),
+        rr.categoryName,
+        rr.status,
+        rr.title,
+        String(rr.amountMinor),
+        rr.frequency,
       ]),
     ];
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const escapeCsvCell = (val: unknown) => `"${String(val ?? '').replace(/\r?\n/g, ' ').replace(/"/g, '""')}"`;
+    const csv = rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -370,7 +453,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                   link: allowanceLink,
                   summary: report.summary,
                   studentExpenses: report.expenses,
-                  maExpenses: [],
+                  maExpenses,
                   pendingQueueCount,
                 });
                 return (
@@ -385,7 +468,11 @@ export const StudentBudgetManagerView: React.FC = () => {
                             : 'Mode B — Monthly Allocation'}
                         </ThemeBadge>
                         <span className="text-[var(--ff-text-secondary)]">
-                          {report.planningMetrics.planningDurationMonths}m · Ends {report.planningMetrics.planningEndDate} ({report.planningMetrics.remainingDaysInPlan} days left)
+                          {report.planningMetrics.planningDurationMonths}m · Ends {report.planningMetrics.planningEndDate} (
+                          {report.planningMetrics.planStatus === 'expired'
+                            ? 'Period ended — historical summary preserved'
+                            : `${report.planningMetrics.remainingDaysInPlan} days left`}
+                          )
                         </span>
                       </div>
                       <ThemeButton
