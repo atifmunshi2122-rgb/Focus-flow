@@ -1901,7 +1901,11 @@ financeRouter.delete('/subscriptions/:id', asyncHandler(async (req: Request, res
 // ----------------------------------------------------
 const handleStudentBudgetError = (res: Response, err: unknown): void => {
   if (err instanceof StudentBudgetApiError) {
-    res.status(err.status).json({ error: err.message, code: err.code });
+    res.status(err.status).json({
+      error: err.message,
+      code: err.code,
+      ...(err.details ? { details: err.details } : {}),
+    });
     return;
   }
   const msg = err instanceof Error ? err.message : 'Student budget operation failed';
@@ -2169,13 +2173,15 @@ financeRouter.patch('/finance/student-budgets/profiles/:studentId/expenses/:expe
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body);
-    rejectUnknownFields(body, new Set(['amountMinorUnits', 'categoryName', 'description', 'date', 'notes']));
+    rejectUnknownFields(body, new Set(['amountMinorUnits', 'categoryName', 'description', 'date', 'periodId', 'useEmergencyReserve', 'notes']));
     res.json(
       await studentBudgetService.updateExpense(userId, req.params.studentId, req.params.expenseId, {
         ...(body.amountMinorUnits !== undefined ? { amountMinorUnits: requirePositiveMinor(body.amountMinorUnits, 'amountMinorUnits') } : {}),
         ...(body.categoryName !== undefined ? { categoryName: requireNonEmptyStr(body.categoryName, 'categoryName', 80) } : {}),
         ...(body.description !== undefined ? { description: requireNonEmptyStr(body.description, 'description', 200) } : {}),
         ...(body.date !== undefined ? { date: requireCalendarDate(body.date, 'date') } : {}),
+        ...(body.periodId !== undefined ? { periodId: requireMonthKey(body.periodId, 'periodId') } : {}),
+        ...(typeof body.useEmergencyReserve === 'boolean' ? { useEmergencyReserve: body.useEmergencyReserve } : {}),
         ...(body.notes !== undefined ? { notes: optionalStr(body.notes, 'notes', 500) } : {}),
       })
     );
@@ -2470,14 +2476,17 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/commitments/:co
   try {
     const { userId } = getAuth(req);
     const body = assertPlainObject(req.body ?? {});
-    rejectUnknownFields(body, new Set(['paidDate', 'idempotencyKey']));
+    rejectUnknownFields(body, new Set(['paidDate', 'useEmergencyReserve', 'idempotencyKey']));
     const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
     const { result, statusCode } = await studentBudgetService.payFixedCommitment(
       userId,
       req.params.studentId,
       req.params.commitmentId,
       idemp,
-      { paidDate: requireCalendarDate(body.paidDate, 'paidDate') }
+      {
+        paidDate: requireCalendarDate(body.paidDate, 'paidDate'),
+        ...(typeof body.useEmergencyReserve === 'boolean' ? { useEmergencyReserve: body.useEmergencyReserve } : {}),
+      }
     );
     res.status(statusCode).json(result);
   } catch (err) {
@@ -2548,15 +2557,22 @@ financeRouter.post('/finance/student-budgets/allowance-sync/expense', asyncHandl
     const body = assertPlainObject(req.body);
     rejectUnknownFields(
       body,
-      new Set(['externalExpenseId', 'action', 'date', 'amountMinorUnits', 'currencyCode', 'categoryName', 'description', 'expectedUpdatedAt', 'notes', 'idempotencyKey'])
+      new Set(['externalExpenseId', 'action', 'expectedStudentId', 'revision', 'date', 'amountMinorUnits', 'currencyCode', 'categoryName', 'description', 'expectedUpdatedAt', 'notes', 'idempotencyKey'])
     );
     if (body.action !== 'upsert' && body.action !== 'delete') {
       throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'action must be upsert or delete.');
+    }
+    if (body.revision !== undefined && (typeof body.revision !== 'number' || !Number.isSafeInteger(body.revision) || body.revision < 1)) {
+      throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'revision must be a positive integer.');
     }
     const idemp = extractIdempotencyKey(req.headers['idempotency-key'], body.idempotencyKey);
     const { result, statusCode } = await studentBudgetService.syncAllowanceExpense(userId, idemp, {
       externalExpenseId: requireNonEmptyStr(body.externalExpenseId, 'externalExpenseId', 128),
       action: body.action,
+      ...(body.expectedStudentId !== undefined && body.expectedStudentId !== null
+        ? { expectedStudentId: requireNonEmptyStr(body.expectedStudentId, 'expectedStudentId', 128) }
+        : {}),
+      ...(body.revision !== undefined ? { revision: body.revision } : {}),
       ...(body.date !== undefined && body.date !== null ? { date: requireCalendarDate(body.date, 'date') } : {}),
       ...(body.amountMinorUnits !== undefined && body.amountMinorUnits !== null
         ? {

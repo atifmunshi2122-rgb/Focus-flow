@@ -64,6 +64,7 @@ export interface StudentPlanningMetrics {
   planningDurationMonths: number;
   planningStartMonth: string;
   planningEndDate: string; // YYYY-MM-DD
+  planStatus?: 'upcoming' | 'active' | 'ending_today' | 'expired';
   remainingDaysInPlan: number;
   unpaidCommitmentsMinor: number;
   availableDiscretionaryMinor: number;
@@ -225,6 +226,7 @@ export interface StudentExpense {
   isEmergencyUse?: boolean;
   externalSourceId?: string | null;
   sourceModule?: 'student_budget' | 'monthly_allowance';
+  syncRevision?: number;
   notes?: string;
   idempotencyKey: string;
   createdAt: string;

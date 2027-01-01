@@ -332,7 +332,7 @@ export function computeStudentSummary(params: {
   };
 }
 
-export type BudgetAlertLevel = 'ok' | 'warning_80' | 'overspent_100';
+export type BudgetAlertLevel = 'ok' | 'warning_80' | 'budget_100' | 'overspent_100';
 
 export interface YearlyStudentReportRow {
   year: string;
@@ -353,10 +353,14 @@ export function evaluateBudgetThreshold(
       usagePercent: expensesMinor > 0 ? 100 : 0,
     };
   }
-  const usagePercent = Math.round((expensesMinor / spendableMinor) * 100);
+  const rawPct = Math.round((expensesMinor / spendableMinor) * 100);
   if (expensesMinor > spendableMinor) {
-    return { level: 'overspent_100', usagePercent };
+    return { level: 'overspent_100', usagePercent: Math.max(101, rawPct) };
   }
+  if (expensesMinor === spendableMinor) {
+    return { level: 'budget_100', usagePercent: 100 };
+  }
+  const usagePercent = Math.min(99, rawPct);
   if (expensesMinor * 100 >= spendableMinor * 80) {
     return { level: 'warning_80', usagePercent };
   }
@@ -480,16 +484,23 @@ export function computeStudentForecast(params: {
         ? `Insufficient spending history (${historyDaysCount} of ${MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST} days). A single day or short burst is not extrapolated across future months.`
         : `Based on a ${historyDaysCount}-day rolling window (${activeSpendDaysCount} active spend day${activeSpendDaysCount === 1 ? '' : 's'}).`;
 
-  const averageDailySpendingMinor =
+  const variableDailyMinor =
     historyDaysCount > 0 ? Math.round(variableSpendingWindowMinor / historyDaysCount) : 0;
 
   const activeMonthsInWindow = Math.max(
     1,
     new Set(windowExpenses.map((e) => e.periodId)).size
   );
+  // Overall daily burn includes variable spending + amortized fixed/recurring obligations (without double-counting)
+  const fixedAndRecurringDailyMinor =
+    historyDaysCount > 0
+      ? Math.round(recurringAndFixedWindowMinor / Math.max(30, historyDaysCount))
+      : 0;
+  const averageDailySpendingMinor = variableDailyMinor + fixedAndRecurringDailyMinor;
+
   const averageMonthlySpendingMinor = hasSufficientHistory
     ? Math.round(
-        averageDailySpendingMinor * 30 +
+        variableDailyMinor * 30 +
           recurringAndFixedWindowMinor / activeMonthsInWindow
       )
     : variableSpendingWindowMinor + recurringAndFixedWindowMinor;
@@ -578,7 +589,7 @@ export function computeStudentAlerts(params: {
       title: 'Overspending Alert (100%+)',
       message: `${summary.currentMonthKey} spending reached ${threshold.usagePercent}% of available monthly budget. Future months remain protected.`,
     });
-  } else if (threshold.level === 'warning_80' && threshold.usagePercent >= 100) {
+  } else if (threshold.level === 'budget_100') {
     alerts.push({
       id: `alert_100_${summary.currentMonthKey}`,
       kind: 'budget_100',
@@ -683,8 +694,18 @@ export function computeStudentPlanningMetrics(params: {
       : sortedPeriods.length > 0 && sortedPeriods[sortedPeriods.length - 1].monthKey >= planningStartMonth
         ? sortedPeriods[sortedPeriods.length - 1].monthKey
         : addMonthsToMonthKey(planningStartMonth, planningDurationMonths - 1);
+  const planningStartDate = `${planningStartMonth}-01`;
   const planningEndDate = getMonthEndDate(endMonthKey);
-  const remainingDaysInPlan = Math.max(1, computeRemainingCalendarDays(todayDate, planningEndDate));
+  const rawRemainingDays = computeRemainingCalendarDays(todayDate, planningEndDate);
+  const planStatus: StudentPlanningMetrics['planStatus'] =
+    todayDate < planningStartDate
+      ? 'upcoming'
+      : rawRemainingDays === 0
+        ? 'expired'
+        : todayDate === planningEndDate
+          ? 'ending_today'
+          : 'active';
+  const remainingDaysInPlan = planStatus === 'expired' ? 0 : Math.max(1, rawRemainingDays);
 
   const unpaidCommitmentsMinor = commitments
     .filter((c) => c.status === 'unpaid')
@@ -696,29 +717,40 @@ export function computeStudentPlanningMetrics(params: {
   );
 
   // Count remaining active/upcoming months from currentMonthKey through endMonthKey
-  const remainingMonths = Math.max(
-    1,
-    periods.filter(
-      (p) => p.monthKey >= summary.currentMonthKey && p.monthKey <= endMonthKey && p.status !== 'closed'
-    ).length || planningDurationMonths
-  );
+  const remainingMonths =
+    planStatus === 'expired'
+      ? 0
+      : Math.max(
+          1,
+          periods.filter(
+            (p) => p.monthKey >= summary.currentMonthKey && p.monthKey <= endMonthKey && p.status !== 'closed'
+          ).length || planningDurationMonths
+        );
 
   const recommendedMonthlyMinor =
-    budgetMode === 'full_balance'
-      ? Math.floor(availableDiscretionaryMinor / remainingMonths)
-      : summary.currentMonthSpendableMinor > 0
-        ? summary.currentMonthSpendableMinor
-        : Math.floor(availableDiscretionaryMinor / remainingMonths);
+    planStatus === 'expired' || remainingMonths === 0
+      ? 0
+      : budgetMode === 'full_balance'
+        ? Math.floor(availableDiscretionaryMinor / remainingMonths)
+        : summary.currentMonthSpendableMinor > 0
+          ? summary.currentMonthSpendableMinor
+          : Math.floor(availableDiscretionaryMinor / remainingMonths);
 
-  const recommendedDailyMinor = Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
+  const recommendedDailyMinor =
+    planStatus === 'expired' || remainingDaysInPlan === 0
+      ? 0
+      : Math.floor(availableDiscretionaryMinor / remainingDaysInPlan);
   const finalMonthRoundingMinor =
-    availableDiscretionaryMinor - Math.floor(availableDiscretionaryMinor / remainingMonths) * (remainingMonths - 1);
+    planStatus === 'expired' || remainingMonths === 0
+      ? 0
+      : availableDiscretionaryMinor - Math.floor(availableDiscretionaryMinor / remainingMonths) * (remainingMonths - 1);
 
   return {
     budgetMode,
     planningDurationMonths,
     planningStartMonth,
     planningEndDate,
+    planStatus,
     remainingDaysInPlan,
     unpaidCommitmentsMinor,
     availableDiscretionaryMinor,

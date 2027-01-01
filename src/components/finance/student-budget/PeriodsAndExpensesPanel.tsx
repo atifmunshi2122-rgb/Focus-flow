@@ -427,6 +427,9 @@ export const PeriodsAndExpensesPanel: React.FC<Props> = ({
                           {threshold.level === 'overspent_100' && (
                             <ThemeBadge tone="danger">100%+ Overspent</ThemeBadge>
                           )}
+                          {threshold.level === 'budget_100' && (
+                            <ThemeBadge tone="warning">100% Used</ThemeBadge>
+                          )}
                           {threshold.level === 'warning_80' && (
                             <ThemeBadge tone="warning">80%+ Used</ThemeBadge>
                           )}

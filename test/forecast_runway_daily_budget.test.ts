@@ -234,7 +234,7 @@ test('Forecast: separates fixed commitments and recurring expenses from variable
     todayDate: '2027-01-10',
   });
 
-  assert.equal(forecast.averageDailySpendingMinor, 10_000); // Only ₹1,000 / 10 days = ₹100/day
+  assert.equal(forecast.averageDailySpendingMinor, 46_667); // Variable (₹100/day) + amortized fixed/recurring (₹366.67/day)
   assert.equal(forecast.variableSpendingWindowMinor, 100_000);
   assert.equal(forecast.recurringAndFixedWindowMinor, 1_100_000);
 });

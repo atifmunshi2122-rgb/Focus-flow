@@ -132,6 +132,68 @@ export class StudentBudgetService {
     return profile;
   }
 
+  private async requireMutableProfile(
+    tx: StudentBudgetTxContext,
+    ownerUid: string,
+    studentId: string
+  ): Promise<StudentProfile> {
+    const profile = await this.requireOwnedProfile(tx, ownerUid, studentId);
+    if (profile.status === 'archived') {
+      throw new StudentBudgetApiError(
+        422,
+        'PROFILE_ARCHIVED',
+        'Cannot modify an archived student profile. Restore the profile first.'
+      );
+    }
+    return profile;
+  }
+
+  private async assertEmergencyReserveSafe(
+    tx: StudentBudgetTxContext,
+    ownerUid: string,
+    student: StudentProfile,
+    proposedDeductionMinor: number,
+    useEmergencyReserve?: boolean
+  ): Promise<void> {
+    const reserveMinor = student.emergencyReserveMinor ?? 0;
+    if (reserveMinor <= 0 || proposedDeductionMinor <= 0) return;
+
+    const [receipts, expenses, savingsMovements] = await Promise.all([
+      tx.listReceipts(ownerUid, student.id),
+      tx.listExpenses(ownerUid, student.id),
+      tx.listSavingsMovements(ownerUid, student.id),
+    ]);
+    const totalReceived = receipts
+      .filter((r) => !r.reversedAt)
+      .reduce((s, r) => s + r.receivedAmountMinor, 0);
+    const totalOneTime = receipts
+      .filter((r) => !r.reversedAt)
+      .reduce((s, r) => s + (r.oneTimeExpensesMinor ?? 0), 0);
+    const totalRegular = expenses
+      .filter((e) => !e.reversedAt)
+      .reduce((s, e) => s + e.amountMinorUnits, 0);
+    const savingsBal = computeSavingsBalance(savingsMovements);
+    const availableBeforeDeductionMinor =
+      totalReceived - totalOneTime - totalRegular - savingsBal;
+    const resultingBalanceMinor = availableBeforeDeductionMinor - proposedDeductionMinor;
+
+    if (resultingBalanceMinor < reserveMinor && !useEmergencyReserve) {
+      const shortfallMinor = reserveMinor - resultingBalanceMinor;
+      throw new StudentBudgetApiError(
+        409,
+        'EMERGENCY_RESERVE_CONFIRMATION_REQUIRED',
+        'This operation dips into your Emergency Reserve. Confirm emergency reserve usage to proceed.',
+        {
+          availableBeforeDeductionMinor,
+          proposedDeductionMinor,
+          resultingBalanceMinor,
+          reserveMinor,
+          shortfallMinor,
+        }
+      );
+    }
+  }
+
   private buildEmptyPeriod(
     ownerUid: string,
     studentId: string,
@@ -254,7 +316,7 @@ export class StudentBudgetService {
     input: { displayName?: string; timezone?: string; notes?: string }
   ): Promise<StudentProfile> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      const existing = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await this.requireMutableProfile(tx, ownerUid, studentId);
       const updated: StudentProfile = {
         ...existing,
         ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
@@ -321,7 +383,7 @@ export class StudentBudgetService {
     }
   ) {
     return await this.runIdempotent(ownerUid, `create_plan:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'Plan currency must match student profile currency.');
       }
@@ -366,7 +428,7 @@ export class StudentBudgetService {
     }
   ): Promise<FundingPlan> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getPlan(ownerUid, studentId, planId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Funding plan not found.');
@@ -433,7 +495,7 @@ export class StudentBudgetService {
     }
   ) {
     return await this.runIdempotent(ownerUid, `receipt:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       if (student.status === 'archived') {
         throw new StudentBudgetApiError(422, 'PROFILE_ARCHIVED', 'Cannot record receipt for an archived student.');
       }
@@ -573,45 +635,24 @@ export class StudentBudgetService {
     }
   ) {
     return await this.runIdempotent(ownerUid, `expense:${studentId}:${monthKey}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
-      if (student.status === 'archived') {
-        throw new StudentBudgetApiError(422, 'PROFILE_ARCHIVED', 'Cannot log expense for an archived student.');
-      }
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'Expense currency must match student profile currency.');
       }
-      const [existingPeriod, existingPeriods, receipts, expenses, savingsMovements] = await Promise.all([
+      const [existingPeriod, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
         tx.listPeriods(ownerUid, studentId),
-        tx.listReceipts(ownerUid, studentId),
-        tx.listExpenses(ownerUid, studentId),
-        tx.listSavingsMovements(ownerUid, studentId),
       ]);
       if (existingPeriod && existingPeriod.status === 'closed') {
         throw new StudentBudgetApiError(422, 'PERIOD_CLOSED', `Period ${monthKey} is closed.`);
       }
-      const reserveMinor = student.emergencyReserveMinor ?? 0;
-      if (reserveMinor > 0) {
-        const totalReceived = receipts
-          .filter((r) => !r.reversedAt)
-          .reduce((s, r) => s + r.receivedAmountMinor, 0);
-        const totalOneTime = receipts
-          .filter((r) => !r.reversedAt)
-          .reduce((s, r) => s + (r.oneTimeExpensesMinor ?? 0), 0);
-        const totalRegular = expenses
-          .filter((e) => !e.reversedAt)
-          .reduce((s, e) => s + e.amountMinorUnits, 0);
-        const savingsBal = computeSavingsBalance(savingsMovements);
-        const remainingAfter =
-          totalReceived - totalOneTime - totalRegular - savingsBal - input.amountMinorUnits;
-        if (remainingAfter < reserveMinor && !input.useEmergencyReserve) {
-          throw new StudentBudgetApiError(
-            409,
-            'EMERGENCY_RESERVE_CONFIRMATION_REQUIRED',
-            'This expense dips into your Emergency Reserve. Confirm emergency reserve usage to proceed.'
-          );
-        }
-      }
+      await this.assertEmergencyReserveSafe(
+        tx,
+        ownerUid,
+        student,
+        input.amountMinorUnits,
+        input.useEmergencyReserve
+      );
       const base =
         existingPeriod ??
         this.buildEmptyPeriod(
@@ -707,11 +748,13 @@ export class StudentBudgetService {
       categoryName?: string;
       description?: string;
       date?: string;
+      periodId?: string;
+      useEmergencyReserve?: boolean;
       notes?: string;
     }
   ): Promise<StudentExpense> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getExpense(ownerUid, studentId, expenseId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Expense not found.');
@@ -719,33 +762,87 @@ export class StudentBudgetService {
       if (existing.reversedAt) {
         throw new StudentBudgetApiError(422, 'EXPENSE_REVERSED', 'Cannot edit a reversed expense.');
       }
-      const [period, existingPeriods] = await Promise.all([
+      const nextDate = input.date ?? existing.date;
+      const targetPeriodId =
+        input.periodId ??
+        (input.date !== undefined ? input.date.slice(0, 7) : existing.periodId);
+
+      const [sourcePeriod, destPeriod, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, existing.periodId),
+        targetPeriodId !== existing.periodId
+          ? tx.getPeriod(ownerUid, studentId, targetPeriodId)
+          : Promise.resolve(null),
         tx.listPeriods(ownerUid, studentId),
       ]);
-      if (period && period.status === 'closed') {
+      if (sourcePeriod && sourcePeriod.status === 'closed') {
         throw new StudentBudgetApiError(422, 'PERIOD_CLOSED', `Period ${existing.periodId} is closed.`);
+      }
+      if (targetPeriodId !== existing.periodId && destPeriod && destPeriod.status === 'closed') {
+        throw new StudentBudgetApiError(422, 'PERIOD_CLOSED', `Period ${targetPeriodId} is closed.`);
       }
       const now = new Date().toISOString();
       const nextAmount = input.amountMinorUnits ?? existing.amountMinorUnits;
       const delta = nextAmount - existing.amountMinorUnits;
 
+      if (delta > 0) {
+        await this.assertEmergencyReserveSafe(
+          tx,
+          ownerUid,
+          student,
+          delta,
+          input.useEmergencyReserve
+        );
+      }
+
       const updated: StudentExpense = {
         ...existing,
+        periodId: targetPeriodId,
         amountMinorUnits: nextAmount,
         ...(input.categoryName !== undefined ? { categoryName: input.categoryName } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
-        ...(input.date !== undefined ? { date: input.date } : {}),
+        ...(input.date !== undefined ? { date: nextDate } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         updatedAt: now,
       };
       await tx.saveExpense(updated);
 
-      if (period && delta !== 0) {
+      if (targetPeriodId !== existing.periodId) {
+        const changedPeriods: StudentBudgetPeriod[] = [];
+        if (sourcePeriod) {
+          const nextSource: StudentBudgetPeriod = {
+            ...sourcePeriod,
+            expensesTotalMinor: Math.max(0, sourcePeriod.expensesTotalMinor - existing.amountMinorUnits),
+            version: sourcePeriod.version + 1,
+            updatedAt: now,
+          };
+          nextSource.endingUnspentMinor = computePeriodUnspent(nextSource);
+          await tx.savePeriod(nextSource);
+          changedPeriods.push(nextSource);
+        }
+        const destBase =
+          destPeriod ??
+          this.buildEmptyPeriod(
+            ownerUid,
+            studentId,
+            targetPeriodId,
+            student.currencyCode,
+            getCurrentMonthKey(student.timezone)
+          );
+        const nextDest: StudentBudgetPeriod = {
+          ...destBase,
+          expensesTotalMinor: destBase.expensesTotalMinor + nextAmount,
+          version: destBase.version + 1,
+          updatedAt: now,
+        };
+        nextDest.endingUnspentMinor = computePeriodUnspent(nextDest);
+        await tx.savePeriod(nextDest);
+        changedPeriods.push(nextDest);
+        await this.syncPeriodsCarryForward(tx, existingPeriods, changedPeriods);
+      } else if (sourcePeriod && delta !== 0) {
         const nextPeriod: StudentBudgetPeriod = {
-          ...period,
-          expensesTotalMinor: Math.max(0, period.expensesTotalMinor + delta),
-          version: period.version + 1,
+          ...sourcePeriod,
+          expensesTotalMinor: Math.max(0, sourcePeriod.expensesTotalMinor + delta),
+          version: sourcePeriod.version + 1,
           updatedAt: now,
         };
         nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
@@ -772,7 +869,7 @@ export class StudentBudgetService {
     reason: string
   ) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getExpense(ownerUid, studentId, expenseId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Expense not found.');
@@ -818,7 +915,7 @@ export class StudentBudgetService {
     reason: string
   ): Promise<FundingReceipt> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const [receipts, existingPeriods] = await Promise.all([
         tx.listReceipts(ownerUid, studentId),
         tx.listPeriods(ownerUid, studentId),
@@ -889,7 +986,7 @@ export class StudentBudgetService {
       throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'Source and destination months must differ.');
     }
     return await this.runIdempotent(ownerUid, `transfer:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const [fromPeriod, toPeriod, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, input.fromMonthKey),
         tx.getPeriod(ownerUid, studentId, input.toMonthKey),
@@ -982,7 +1079,7 @@ export class StudentBudgetService {
     }
   ) {
     return await this.runIdempotent(ownerUid, `savings:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const needsPeriod = Boolean(
         input.periodId && (input.type === 'deposit' || (input.type === 'withdrawal' && input.creditToMonthlyAllowance))
       );
@@ -1133,7 +1230,7 @@ export class StudentBudgetService {
     }
   ) {
     return await this.runIdempotent(ownerUid, `create_recurring:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'Currency must match student profile currency.');
       }
@@ -1177,7 +1274,7 @@ export class StudentBudgetService {
     }
   ): Promise<RecurringExpenseRule> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getRecurringRule(ownerUid, studentId, ruleId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Recurring rule not found.');
@@ -1207,7 +1304,7 @@ export class StudentBudgetService {
     input?: { dueDate?: string; useEmergencyReserve?: boolean }
   ) {
     return await this.runIdempotent(ownerUid, `confirm_recurring:${studentId}:${ruleId}`, idempotencyKey, input ?? {}, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const rule = await tx.getRecurringRule(ownerUid, studentId, ruleId);
       if (!rule) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Recurring rule not found.');
@@ -1227,32 +1324,21 @@ export class StudentBudgetService {
       }
 
       const monthKey = dueDate.slice(0, 7);
-      const [existingPeriod, existingPeriods, receipts, expenses, savingsMovements] = await Promise.all([
+      const [existingPeriod, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
         tx.listPeriods(ownerUid, studentId),
-        tx.listReceipts(ownerUid, studentId),
-        tx.listExpenses(ownerUid, studentId),
-        tx.listSavingsMovements(ownerUid, studentId),
       ]);
       if (existingPeriod && existingPeriod.status === 'closed') {
         throw new StudentBudgetApiError(422, 'PERIOD_CLOSED', `Period ${monthKey} is closed.`);
       }
 
-      const reserveMinor = student.emergencyReserveMinor ?? 0;
-      if (reserveMinor > 0) {
-        const totalReceived = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + r.receivedAmountMinor, 0);
-        const totalOneTime = receipts.filter((r) => !r.reversedAt).reduce((s, r) => s + (r.oneTimeExpensesMinor ?? 0), 0);
-        const totalRegular = expenses.filter((e) => !e.reversedAt).reduce((s, e) => s + e.amountMinorUnits, 0);
-        const savingsBal = computeSavingsBalance(savingsMovements);
-        const remainingAfter = totalReceived - totalOneTime - totalRegular - savingsBal - rule.amountMinor;
-        if (remainingAfter < reserveMinor && !input?.useEmergencyReserve) {
-          throw new StudentBudgetApiError(
-            409,
-            'EMERGENCY_RESERVE_CONFIRMATION_REQUIRED',
-            'Confirming this recurring bill dips into your Emergency Reserve.'
-          );
-        }
-      }
+      await this.assertEmergencyReserveSafe(
+        tx,
+        ownerUid,
+        student,
+        rule.amountMinor,
+        input?.useEmergencyReserve
+      );
 
       const now = new Date().toISOString();
       const base =
@@ -1315,7 +1401,7 @@ export class StudentBudgetService {
     input: { name: string; targetAmountMinor: number; currencyCode: CurrencyCode }
   ) {
     return await this.runIdempotent(ownerUid, `create_goal:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'Goal currency must match student profile currency.');
       }
@@ -1346,7 +1432,7 @@ export class StudentBudgetService {
     input: { name?: string; targetAmountMinor?: number }
   ): Promise<StudentSavingsGoal> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getSavingsGoal(ownerUid, studentId, goalId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Savings goal not found.');
@@ -1365,7 +1451,7 @@ export class StudentBudgetService {
 
   async archiveSavingsGoal(ownerUid: string, studentId: string, goalId: string): Promise<StudentSavingsGoal> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getSavingsGoal(ownerUid, studentId, goalId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Savings goal not found.');
@@ -1393,7 +1479,7 @@ export class StudentBudgetService {
     }
   ): Promise<StudentProfile> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      const existing = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await this.requireMutableProfile(tx, ownerUid, studentId);
       const updated: StudentProfile = {
         ...existing,
         budgetMode: input.budgetMode,
@@ -1428,7 +1514,7 @@ export class StudentBudgetService {
     }
   ) {
     return await this.runIdempotent(ownerUid, `create_commitment:${studentId}`, idempotencyKey, input, 201, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       if (input.currencyCode !== student.currencyCode) {
         throw new StudentBudgetApiError(400, 'VALIDATION_ERROR', 'Commitment currency must match student profile currency.');
       }
@@ -1467,10 +1553,10 @@ export class StudentBudgetService {
     studentId: string,
     commitmentId: string,
     idempotencyKey: string,
-    input: { paidDate: string }
+    input: { paidDate: string; useEmergencyReserve?: boolean }
   ) {
     return await this.runIdempotent(ownerUid, `pay_commitment:${studentId}:${commitmentId}`, idempotencyKey, input, 200, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const commitment = await tx.getFixedCommitment(ownerUid, studentId, commitmentId);
       if (!commitment) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Fixed commitment not found.');
@@ -1478,6 +1564,13 @@ export class StudentBudgetService {
       if (commitment.status === 'paid') {
         throw new StudentBudgetApiError(409, 'COMMITMENT_ALREADY_PAID', 'This fixed commitment has already been paid.');
       }
+      await this.assertEmergencyReserveSafe(
+        tx,
+        ownerUid,
+        student,
+        commitment.amountMinor,
+        input.useEmergencyReserve
+      );
       const monthKey = input.paidDate.slice(0, 7);
       const nextMonthKey =
         commitment.kind === 'recurring' ? addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1) : '';
@@ -1572,7 +1665,7 @@ export class StudentBudgetService {
 
   async deleteFixedCommitment(ownerUid: string, studentId: string, commitmentId: string): Promise<void> {
     await this.repo.runTransaction(ownerUid, async (tx) => {
-      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getFixedCommitment(ownerUid, studentId, commitmentId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Fixed commitment not found.');
@@ -1591,7 +1684,7 @@ export class StudentBudgetService {
     input: { coverageMonths: number; startMonth?: string }
   ): Promise<StudentBudgetPeriod[]> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const existingPeriods = await tx.listPeriods(ownerUid, studentId);
       const currentMonthKey = getCurrentMonthKey(student.timezone);
       const anchorMonth = input.startMonth || currentMonthKey;
@@ -1681,7 +1774,7 @@ export class StudentBudgetService {
     amountMinor: number
   ): Promise<StudentProfile> {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      const existing = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const existing = await this.requireMutableProfile(tx, ownerUid, studentId);
       const updated: StudentProfile = {
         ...existing,
         emergencyReserveMinor: amountMinor,
@@ -1773,6 +1866,8 @@ export class StudentBudgetService {
     input: {
       externalExpenseId: string;
       action: 'upsert' | 'delete';
+      expectedStudentId?: string;
+      revision?: number;
       date?: string;
       amountMinorUnits?: number;
       currencyCode: CurrencyCode;
@@ -1787,7 +1882,14 @@ export class StudentBudgetService {
       if (!link || !link.connected) {
         return { synced: false as const, reason: 'NOT_CONNECTED' as const };
       }
-      const student = await this.requireOwnedProfile(tx, ownerUid, link.studentId);
+      if (input.expectedStudentId && input.expectedStudentId !== link.studentId) {
+        throw new StudentBudgetApiError(
+          409,
+          'STUDENT_PROFILE_MISMATCH',
+          `Queued sync belongs to student ${input.expectedStudentId}, but ${link.studentId} is currently connected.`
+        );
+      }
+      const student = await this.requireMutableProfile(tx, ownerUid, link.studentId);
       if (input.currencyCode !== student.currencyCode) {
         await tx.saveAllowanceLink({
           ...link,
@@ -1847,6 +1949,17 @@ export class StudentBudgetService {
 
       // action === 'upsert'
       if (match && !match.reversedAt) {
+        if (
+          typeof input.revision === 'number' &&
+          typeof match.syncRevision === 'number' &&
+          input.revision < match.syncRevision
+        ) {
+          throw new StudentBudgetApiError(
+            409,
+            'STALE_SYNC_REVISION',
+            `Stale sync revision ${input.revision} (current is ${match.syncRevision}).`
+          );
+        }
         if (input.expectedUpdatedAt && match.updatedAt > input.expectedUpdatedAt) {
           await tx.saveAllowanceLink({
             ...link,
@@ -1917,6 +2030,10 @@ export class StudentBudgetService {
           amountMinorUnits: nextAmount,
           categoryName: input.categoryName ?? match.categoryName,
           description: input.description ?? match.description,
+          syncRevision:
+            typeof input.revision === 'number'
+              ? input.revision
+              : (match.syncRevision ?? 1) + 1,
           ...(input.notes !== undefined ? { notes: input.notes } : {}),
           updatedAt: now,
         };
@@ -1959,6 +2076,7 @@ export class StudentBudgetService {
         description: input.description || 'Monthly Allowance Expense',
         externalSourceId: canonicalExtId,
         sourceModule: 'monthly_allowance',
+        syncRevision: typeof input.revision === 'number' ? input.revision : 1,
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         idempotencyKey,
         createdAt: now,
@@ -1988,7 +2106,7 @@ export class StudentBudgetService {
     carryForwardUnspent: boolean
   ) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const [period, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
         tx.listPeriods(ownerUid, studentId),
@@ -2059,7 +2177,7 @@ export class StudentBudgetService {
 
   async reopenPeriod(ownerUid: string, studentId: string, monthKey: string, reason: string) {
     return await this.repo.runTransaction(ownerUid, async (tx) => {
-      const student = await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const student = await this.requireMutableProfile(tx, ownerUid, studentId);
       const [period, existingPeriods] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
         tx.listPeriods(ownerUid, studentId),

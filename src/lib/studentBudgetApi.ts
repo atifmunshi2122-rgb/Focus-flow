@@ -400,6 +400,8 @@ export const studentBudgetApi = {
     payload: {
       externalExpenseId: string;
       action: 'upsert' | 'delete';
+      expectedStudentId?: string;
+      revision?: number;
       date?: string;
       amountMinorUnits?: number;
       currencyCode: CurrencyCode;

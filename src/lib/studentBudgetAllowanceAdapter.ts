@@ -83,6 +83,8 @@ export interface QueuedAllowanceSyncOp {
   studentId?: string;
   externalExpenseId: string;
   action: 'upsert' | 'delete';
+  revision?: number;
+  quarantinedReason?: string;
   date?: string;
   amountMinorUnits?: number;
   currencyCode: CurrencyCode;
@@ -171,10 +173,11 @@ export async function enqueueAndSyncAllowanceExpense(
   const resolvedCurrency = op.currencyCode || getLocalAllowanceLinkCurrency(ownerScope);
   if (!resolvedCurrency) return;
   const resolvedStudentId = op.studentId || getLocalAllowanceLinkStudentId(ownerScope) || undefined;
+  const revSuffix = typeof op.revision === 'number' ? `_r${op.revision}` : '';
   const idempotencyKey =
     op.amountMinorUnits !== undefined
-      ? `ma_sync_${op.action}_${op.externalExpenseId}_${op.amountMinorUnits}_${op.date ?? ''}`
-      : `ma_sync_${op.action}_${op.externalExpenseId}_meta_${op.date ?? ''}_${op.categoryName ?? ''}_${op.description ?? ''}`;
+      ? `ma_sync_${op.action}_${op.externalExpenseId}_${op.amountMinorUnits}_${op.date ?? ''}${revSuffix}`
+      : `ma_sync_${op.action}_${op.externalExpenseId}_meta_${op.date ?? ''}_${op.categoryName ?? ''}_${op.description ?? ''}${revSuffix}`;
   const fullOp: QueuedAllowanceSyncOp = {
     ...op,
     ownerUid: ownerScope,
@@ -187,6 +190,8 @@ export async function enqueueAndSyncAllowanceExpense(
       {
         externalExpenseId: fullOp.externalExpenseId,
         action: fullOp.action,
+        ...(resolvedStudentId ? { expectedStudentId: resolvedStudentId } : {}),
+        ...(typeof fullOp.revision === 'number' ? { revision: fullOp.revision } : {}),
         ...(fullOp.date !== undefined ? { date: fullOp.date } : {}),
         ...(fullOp.amountMinorUnits !== undefined ? { amountMinorUnits: fullOp.amountMinorUnits } : {}),
         currencyCode: fullOp.currencyCode,
@@ -210,20 +215,25 @@ export async function enqueueAndSyncAllowanceExpense(
   }
 }
 
-export async function flushAllowanceSyncQueue(
+export async function flushAllowanceSyncQueueDetailed(
   ownerUid?: string | null,
   expectedStudentId?: string | null
-): Promise<number> {
-  if (expectedStudentId === null) return 0;
+): Promise<{ flushed: number; quarantined: number; remaining: number }> {
+  if (!expectedStudentId) {
+    const q = loadAllowanceSyncQueue(resolveOwnerScope(ownerUid));
+    return { flushed: 0, quarantined: 0, remaining: q.length };
+  }
   const ownerScope = resolveOwnerScope(ownerUid);
   const q = loadAllowanceSyncQueue(ownerScope);
-  if (q.length === 0) return 0;
+  if (q.length === 0) return { flushed: 0, quarantined: 0, remaining: 0 };
   const remaining: QueuedAllowanceSyncOp[] = [];
   let flushed = 0;
+  let quarantined = 0;
   for (const op of q) {
-    if (expectedStudentId && op.studentId && op.studentId !== expectedStudentId) {
-      // Belongs to a different student profile; keep isolated instead of corrupting current profile
-      remaining.push(op);
+    if (op.studentId && op.studentId !== expectedStudentId) {
+      // Belongs to a different student profile; quarantine instead of corrupting current profile
+      quarantined += 1;
+      remaining.push({ ...op, quarantinedReason: 'STUDENT_PROFILE_MISMATCH' });
       continue;
     }
     try {
@@ -231,6 +241,8 @@ export async function flushAllowanceSyncQueue(
         {
           externalExpenseId: op.externalExpenseId,
           action: op.action,
+          expectedStudentId: op.studentId || expectedStudentId,
+          ...(typeof op.revision === 'number' ? { revision: op.revision } : {}),
           ...(op.date !== undefined ? { date: op.date } : {}),
           ...(op.amountMinorUnits !== undefined ? { amountMinorUnits: op.amountMinorUnits } : {}),
           currencyCode: op.currencyCode,
@@ -250,7 +262,15 @@ export async function flushAllowanceSyncQueue(
     }
   }
   saveAllowanceSyncQueue(remaining, ownerScope);
-  return flushed;
+  return { flushed, quarantined, remaining: remaining.length };
+}
+
+export async function flushAllowanceSyncQueue(
+  ownerUid?: string | null,
+  expectedStudentId?: string | null
+): Promise<number> {
+  const res = await flushAllowanceSyncQueueDetailed(ownerUid, expectedStudentId);
+  return res.flushed;
 }
 
 export interface SyncedAllowanceContext {
@@ -277,6 +297,7 @@ export interface IntegrationConsistencyResult {
   syncedCount: number;
   missingInStudentBudgetCount: number;
   duplicateCount: number;
+  conflictingCount: number;
   studentBudgetReconciliationDiffMinor: number;
   pendingQueueCount: number;
   issues: string[];
@@ -298,6 +319,7 @@ export function runIntegrationConsistencyCheck(params: {
       syncedCount: 0,
       missingInStudentBudgetCount: 0,
       duplicateCount: 0,
+      conflictingCount: 0,
       studentBudgetReconciliationDiffMinor: 0,
       pendingQueueCount,
       issues: [],
@@ -306,31 +328,64 @@ export function runIntegrationConsistencyCheck(params: {
 
   // Detect duplicate externalSourceId entries among active synced expenses
   const seenExtIds = new Map<string, number>();
+  const activeByExtId = new Map<string, StudentExpense>();
   let syncedCount = 0;
   for (const se of studentExpenses) {
     if (se.reversedAt || !se.externalSourceId) continue;
     syncedCount += 1;
     seenExtIds.set(se.externalSourceId, (seenExtIds.get(se.externalSourceId) ?? 0) + 1);
+    if (!activeByExtId.has(se.externalSourceId)) {
+      activeByExtId.set(se.externalSourceId, se);
+    }
   }
   const duplicateCount = Array.from(seenExtIds.values()).filter((c) => c > 1).length;
   if (duplicateCount > 0) {
     issues.push(`Detected ${duplicateCount} duplicate synced transaction(s).`);
   }
 
-  // Detect MA expenses missing from Student Budget when connected
+  // Detect MA expenses missing or conflicting in Student Budget when connected
   let missingInStudentBudgetCount = 0;
+  let conflictingCount = 0;
   if (link?.connected && link.studentId === summary.student.id) {
     for (const ma of maExpenses) {
-      if (ma.deletedAt || ma.id.startsWith('sb_exp_')) continue;
-      if (!seenExtIds.has(`ma_exp:${ma.id}`)) {
+      if (ma.id.startsWith('sb_exp_')) continue;
+      const extKey = `ma_exp:${ma.id}`;
+      const matched = activeByExtId.get(extKey);
+      if (ma.deletedAt) {
+        if (matched && !matched.reversedAt) {
+          conflictingCount += 1;
+        }
+        continue;
+      }
+      if (!matched) {
         missingInStudentBudgetCount += 1;
+        continue;
+      }
+      const maMonth = (ma.date || '').slice(0, 7);
+      const maCategory = (ma.categoryName || 'General').trim();
+      const sbCategory = (matched.categoryName || 'General').trim();
+      const maCurrency = (ma as { currencyCode?: CurrencyCode }).currencyCode || summary.student.currencyCode;
+      if (
+        matched.amountMinorUnits !== ma.amountPaise ||
+        matched.date !== ma.date ||
+        matched.periodId !== maMonth ||
+        sbCategory !== maCategory ||
+        matched.currencyCode !== maCurrency
+      ) {
+        conflictingCount += 1;
       }
     }
     if (missingInStudentBudgetCount > 0) {
       issues.push(`${missingInStudentBudgetCount} Monthly Allowance expense(s) pending sync.`);
     }
+    if (conflictingCount > 0) {
+      issues.push(`${conflictingCount} synced transaction(s) have conflicting amount/date/category/status values.`);
+    }
     if (link.currencyCode !== summary.student.currencyCode) {
       issues.push(`Currency mismatch: link ${link.currencyCode} vs student ${summary.student.currencyCode}.`);
+    }
+    if (link.lastSyncError) {
+      issues.push(`Last sync error: ${link.lastSyncError}`);
     }
   }
 
@@ -346,6 +401,7 @@ export function runIntegrationConsistencyCheck(params: {
     syncedCount,
     missingInStudentBudgetCount,
     duplicateCount,
+    conflictingCount,
     studentBudgetReconciliationDiffMinor: summary.reconciliationDiffMinor,
     pendingQueueCount,
     issues,

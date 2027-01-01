@@ -438,7 +438,7 @@ test('Auto carry-forward clamps negative overspend to 0 and rejects one-time > r
 test('Budget threshold alerts (80% warning & 100% overspending) and yearly financial report aggregation', () => {
   assert.deepEqual(evaluateBudgetThreshold(1_000_000, 790_000), { level: 'ok', usagePercent: 79 });
   assert.deepEqual(evaluateBudgetThreshold(1_000_000, 800_000), { level: 'warning_80', usagePercent: 80 });
-  assert.deepEqual(evaluateBudgetThreshold(1_000_000, 1_000_000), { level: 'warning_80', usagePercent: 100 });
+  assert.deepEqual(evaluateBudgetThreshold(1_000_000, 1_000_000), { level: 'budget_100', usagePercent: 100 });
   assert.deepEqual(evaluateBudgetThreshold(1_000_000, 1_050_000), { level: 'overspent_100', usagePercent: 105 });
 
   const yearly = buildYearlyStudentReport([
