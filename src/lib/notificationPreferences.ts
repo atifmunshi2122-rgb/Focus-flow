@@ -188,3 +188,31 @@ export function buildNotificationDeepLink(
   }
   return `/?tab=${encodeURIComponent(cleanTab)}#${cleanTab}`;
 }
+
+export function mapLegacyCategoryToSmart(
+  legacyCategory: string | undefined
+): SmartNotificationCategory {
+  switch ((legacyCategory || '').toLowerCase()) {
+    case 'task':
+    case 'study':
+    case 'opportunity':
+    case 'sync':
+      return 'study';
+    case 'habit':
+    case 'focus':
+      return 'focus';
+    case 'bill':
+    case 'budget':
+    case 'finance':
+      return 'finance';
+    case 'recovery':
+    case 'fitness':
+      return 'fitness';
+    case 'rpg':
+      return 'rpg';
+    case 'social':
+      return 'social';
+    default:
+      return 'study';
+  }
+}

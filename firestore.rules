@@ -2189,6 +2189,14 @@ service cloud.firestore {
         allow read, write: if false;
       }
 
+      match /notification_claims/{claimId} {
+        allow read, write: if false;
+      }
+
+      match /notification_rate_limits/{bucketId} {
+        allow read, write: if false;
+      }
+
       // Smart Notifications — Clients can read/delete their own and update ONLY read/readAt;
       // creation and delivery metadata are strictly server-authoritative via Admin SDK.
       match /notifications/{notificationId} {

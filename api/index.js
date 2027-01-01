@@ -5929,6 +5929,176 @@ var init_notificationsEngine = __esm({
   }
 });
 
+// src/lib/notificationPreferences.ts
+function createDefaultSmartNotificationPreferences(timezone = "Asia/Kolkata") {
+  return {
+    schemaVersion: 1,
+    masterPushEnabled: false,
+    inAppEnabled: true,
+    soundEnabled: true,
+    reminderLeadMinutes: 30,
+    quietHours: {
+      enabled: false,
+      startHour: 22,
+      endHour: 7,
+      timezone
+    },
+    privacyMode: "full",
+    digest: {
+      dailySummary: false,
+      weeklySummary: false,
+      missedReminders: false,
+      studyRevisionSummary: false,
+      rpgAchievementsSummary: false
+    },
+    antiSpam: {
+      maxPerHour: 12,
+      groupLowPriority: true
+    },
+    categories: {
+      study: { inApp: true, push: false },
+      focus: { inApp: true, push: false },
+      rpg: { inApp: true, push: false },
+      fitness: { inApp: true, push: false },
+      finance: { inApp: true, push: false },
+      social: { inApp: true, push: false }
+    },
+    updatedAt: (/* @__PURE__ */ new Date(0)).toISOString()
+  };
+}
+function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
+  const base = createDefaultSmartNotificationPreferences(timezone);
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw;
+  const categories = { ...base.categories };
+  if (r.categories && typeof r.categories === "object") {
+    for (const cat of SMART_NOTIFICATION_CATEGORIES) {
+      const entry = r.categories[cat];
+      if (entry && typeof entry === "object") {
+        categories[cat] = {
+          inApp: typeof entry.inApp === "boolean" ? entry.inApp : base.categories[cat].inApp,
+          push: typeof entry.push === "boolean" ? entry.push : base.categories[cat].push
+        };
+      }
+    }
+  }
+  const qh = r.quietHours;
+  const startHour = qh && typeof qh.startHour === "number" && Number.isInteger(qh.startHour) && qh.startHour >= 0 && qh.startHour <= 23 ? qh.startHour : base.quietHours.startHour;
+  const endHour = qh && typeof qh.endHour === "number" && Number.isInteger(qh.endHour) && qh.endHour >= 0 && qh.endHour <= 23 ? qh.endHour : base.quietHours.endHour;
+  return {
+    schemaVersion: 1,
+    masterPushEnabled: typeof r.masterPushEnabled === "boolean" ? r.masterPushEnabled : base.masterPushEnabled,
+    inAppEnabled: typeof r.inAppEnabled === "boolean" ? r.inAppEnabled : base.inAppEnabled,
+    soundEnabled: typeof r.soundEnabled === "boolean" ? r.soundEnabled : base.soundEnabled,
+    reminderLeadMinutes: typeof r.reminderLeadMinutes === "number" && r.reminderLeadMinutes >= 5 && r.reminderLeadMinutes <= 1440 ? Math.round(r.reminderLeadMinutes) : base.reminderLeadMinutes,
+    quietHours: {
+      enabled: Boolean(qh?.enabled),
+      startHour,
+      endHour,
+      timezone: typeof qh?.timezone === "string" && qh.timezone.trim() ? qh.timezone.trim() : timezone
+    },
+    privacyMode: r.privacyMode === "generic" ? "generic" : base.privacyMode,
+    digest: {
+      dailySummary: Boolean(r.digest?.dailySummary),
+      weeklySummary: Boolean(r.digest?.weeklySummary),
+      missedReminders: Boolean(r.digest?.missedReminders),
+      studyRevisionSummary: Boolean(r.digest?.studyRevisionSummary),
+      rpgAchievementsSummary: Boolean(r.digest?.rpgAchievementsSummary)
+    },
+    antiSpam: {
+      maxPerHour: typeof r.antiSpam?.maxPerHour === "number" && r.antiSpam.maxPerHour >= 1 && r.antiSpam.maxPerHour <= 100 ? Math.round(r.antiSpam.maxPerHour) : base.antiSpam.maxPerHour,
+      groupLowPriority: typeof r.antiSpam?.groupLowPriority === "boolean" ? r.antiSpam.groupLowPriority : base.antiSpam.groupLowPriority
+    },
+    categories,
+    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function getHourInTimezone(date, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric",
+      hour12: false,
+      timeZone: timezone || "UTC"
+    }).formatToParts(date);
+    const hourPart = parts.find((p) => p.type === "hour")?.value;
+    const parsed = Number(hourPart);
+    if (Number.isFinite(parsed)) {
+      return parsed === 24 ? 0 : parsed;
+    }
+  } catch {
+  }
+  return date.getUTCHours();
+}
+function isWithinQuietHours2(prefs, now = /* @__PURE__ */ new Date()) {
+  if (!prefs.quietHours.enabled) return false;
+  const { startHour, endHour, timezone } = prefs.quietHours;
+  if (startHour === endHour) return false;
+  const hour = getHourInTimezone(now, timezone);
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
+function evaluateNotificationDelivery(prefs, category, now = /* @__PURE__ */ new Date()) {
+  const catPref = prefs.categories[category] ?? { inApp: true, push: false };
+  const allowInApp = prefs.inAppEnabled && catPref.inApp;
+  if (!prefs.masterPushEnabled) {
+    return { allowInApp, allowPush: false, reason: "master_push_disabled" };
+  }
+  if (!catPref.push) {
+    return { allowInApp, allowPush: false, reason: "category_push_disabled" };
+  }
+  if (isWithinQuietHours2(prefs, now)) {
+    return { allowInApp, allowPush: false, reason: "quiet_hours" };
+  }
+  return { allowInApp, allowPush: true };
+}
+function buildNotificationDeepLink(targetTab, targetSubId) {
+  const cleanTab = (targetTab || "dashboard").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (targetSubId && targetSubId.trim()) {
+    return `/?tab=${encodeURIComponent(cleanTab)}&ref=${encodeURIComponent(targetSubId.trim())}#${cleanTab}`;
+  }
+  return `/?tab=${encodeURIComponent(cleanTab)}#${cleanTab}`;
+}
+function mapLegacyCategoryToSmart(legacyCategory) {
+  switch ((legacyCategory || "").toLowerCase()) {
+    case "task":
+    case "study":
+    case "opportunity":
+    case "sync":
+      return "study";
+    case "habit":
+    case "focus":
+      return "focus";
+    case "bill":
+    case "budget":
+    case "finance":
+      return "finance";
+    case "recovery":
+    case "fitness":
+      return "fitness";
+    case "rpg":
+      return "rpg";
+    case "social":
+      return "social";
+    default:
+      return "study";
+  }
+}
+var SMART_NOTIFICATION_CATEGORIES;
+var init_notificationPreferences = __esm({
+  "src/lib/notificationPreferences.ts"() {
+    SMART_NOTIFICATION_CATEGORIES = [
+      "study",
+      "focus",
+      "rpg",
+      "fitness",
+      "finance",
+      "social"
+    ];
+  }
+});
+
 // server/integrations/pushNotificationService.ts
 import crypto5 from "crypto";
 var PushNotificationService, pushNotificationService;
@@ -5938,6 +6108,7 @@ var init_pushNotificationService = __esm({
     init_db();
     init_dateTime2();
     init_notificationsEngine();
+    init_notificationPreferences();
     init_smartNotificationService();
     PushNotificationService = class {
       constructor(customFirestore) {
@@ -6058,6 +6229,12 @@ var init_pushNotificationService = __esm({
         }
         const bypassPrefs = notification.bypassPreferences === true || notification.category === "test";
         if (!bypassPrefs) {
+          const smartPrefs = await smartNotificationService.getPreferences(userId);
+          const mappedCategory = mapLegacyCategoryToSmart(notification.category);
+          const smartDecision = evaluateNotificationDelivery(smartPrefs, mappedCategory, /* @__PURE__ */ new Date());
+          if (!smartDecision.allowPush) {
+            return { delivered: 0, failed: 0, skipped: true };
+          }
           let settings = dbService.getUserSettings(userId);
           if (hasServiceAccountCredentials() || this.customFirestore) {
             try {
@@ -6461,153 +6638,41 @@ var init_pushNotificationService = __esm({
         }
         return { processedUsers, dispatchedCount };
       }
+      /**
+       * Lightweight sweep for due snoozed reminders (invoked by /api/cron/notifications/snooze).
+       */
+      async processDueSnoozedSweep() {
+        if (!hasServiceAccountCredentials() && !this.customFirestore) {
+          return { processedUsers: 0, dispatchedCount: 0 };
+        }
+        const now = /* @__PURE__ */ new Date();
+        let processedUsers = 0;
+        let dispatchedCount = 0;
+        const PAGE_SIZE = 250;
+        let lastDoc = null;
+        while (true) {
+          const baseCol = this.firestore.collection("users");
+          const query = lastDoc && typeof baseCol.startAfter === "function" ? baseCol.startAfter(lastDoc).limit(PAGE_SIZE) : baseCol.limit(PAGE_SIZE);
+          const usersSnap = await query.get();
+          if (!usersSnap || usersSnap.empty || !(usersSnap.docs || []).length) {
+            break;
+          }
+          for (const userDoc of usersSnap.docs) {
+            const userId = userDoc.id;
+            if (!userId || userId.startsWith("gst_")) continue;
+            processedUsers += 1;
+            const count = await smartNotificationService.dispatchDueSnoozedNotifications(userId, now).catch(() => 0);
+            dispatchedCount += count;
+          }
+          if (usersSnap.docs.length < PAGE_SIZE || typeof baseCol.startAfter !== "function") {
+            break;
+          }
+          lastDoc = usersSnap.docs[usersSnap.docs.length - 1];
+        }
+        return { processedUsers, dispatchedCount };
+      }
     };
     pushNotificationService = new PushNotificationService();
-  }
-});
-
-// src/lib/notificationPreferences.ts
-function createDefaultSmartNotificationPreferences(timezone = "Asia/Kolkata") {
-  return {
-    schemaVersion: 1,
-    masterPushEnabled: false,
-    inAppEnabled: true,
-    soundEnabled: true,
-    reminderLeadMinutes: 30,
-    quietHours: {
-      enabled: false,
-      startHour: 22,
-      endHour: 7,
-      timezone
-    },
-    privacyMode: "full",
-    digest: {
-      dailySummary: false,
-      weeklySummary: false,
-      missedReminders: false,
-      studyRevisionSummary: false,
-      rpgAchievementsSummary: false
-    },
-    antiSpam: {
-      maxPerHour: 12,
-      groupLowPriority: true
-    },
-    categories: {
-      study: { inApp: true, push: false },
-      focus: { inApp: true, push: false },
-      rpg: { inApp: true, push: false },
-      fitness: { inApp: true, push: false },
-      finance: { inApp: true, push: false },
-      social: { inApp: true, push: false }
-    },
-    updatedAt: (/* @__PURE__ */ new Date(0)).toISOString()
-  };
-}
-function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
-  const base = createDefaultSmartNotificationPreferences(timezone);
-  if (!raw || typeof raw !== "object") return base;
-  const r = raw;
-  const categories = { ...base.categories };
-  if (r.categories && typeof r.categories === "object") {
-    for (const cat of SMART_NOTIFICATION_CATEGORIES) {
-      const entry = r.categories[cat];
-      if (entry && typeof entry === "object") {
-        categories[cat] = {
-          inApp: typeof entry.inApp === "boolean" ? entry.inApp : base.categories[cat].inApp,
-          push: typeof entry.push === "boolean" ? entry.push : base.categories[cat].push
-        };
-      }
-    }
-  }
-  const qh = r.quietHours;
-  const startHour = qh && typeof qh.startHour === "number" && Number.isInteger(qh.startHour) && qh.startHour >= 0 && qh.startHour <= 23 ? qh.startHour : base.quietHours.startHour;
-  const endHour = qh && typeof qh.endHour === "number" && Number.isInteger(qh.endHour) && qh.endHour >= 0 && qh.endHour <= 23 ? qh.endHour : base.quietHours.endHour;
-  return {
-    schemaVersion: 1,
-    masterPushEnabled: typeof r.masterPushEnabled === "boolean" ? r.masterPushEnabled : base.masterPushEnabled,
-    inAppEnabled: typeof r.inAppEnabled === "boolean" ? r.inAppEnabled : base.inAppEnabled,
-    soundEnabled: typeof r.soundEnabled === "boolean" ? r.soundEnabled : base.soundEnabled,
-    reminderLeadMinutes: typeof r.reminderLeadMinutes === "number" && r.reminderLeadMinutes >= 5 && r.reminderLeadMinutes <= 1440 ? Math.round(r.reminderLeadMinutes) : base.reminderLeadMinutes,
-    quietHours: {
-      enabled: Boolean(qh?.enabled),
-      startHour,
-      endHour,
-      timezone: typeof qh?.timezone === "string" && qh.timezone.trim() ? qh.timezone.trim() : timezone
-    },
-    privacyMode: r.privacyMode === "generic" ? "generic" : base.privacyMode,
-    digest: {
-      dailySummary: Boolean(r.digest?.dailySummary),
-      weeklySummary: Boolean(r.digest?.weeklySummary),
-      missedReminders: Boolean(r.digest?.missedReminders),
-      studyRevisionSummary: Boolean(r.digest?.studyRevisionSummary),
-      rpgAchievementsSummary: Boolean(r.digest?.rpgAchievementsSummary)
-    },
-    antiSpam: {
-      maxPerHour: typeof r.antiSpam?.maxPerHour === "number" && r.antiSpam.maxPerHour >= 1 && r.antiSpam.maxPerHour <= 100 ? Math.round(r.antiSpam.maxPerHour) : base.antiSpam.maxPerHour,
-      groupLowPriority: typeof r.antiSpam?.groupLowPriority === "boolean" ? r.antiSpam.groupLowPriority : base.antiSpam.groupLowPriority
-    },
-    categories,
-    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
-  };
-}
-function getHourInTimezone(date, timezone) {
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      hour: "numeric",
-      hour12: false,
-      timeZone: timezone || "UTC"
-    }).formatToParts(date);
-    const hourPart = parts.find((p) => p.type === "hour")?.value;
-    const parsed = Number(hourPart);
-    if (Number.isFinite(parsed)) {
-      return parsed === 24 ? 0 : parsed;
-    }
-  } catch {
-  }
-  return date.getUTCHours();
-}
-function isWithinQuietHours2(prefs, now = /* @__PURE__ */ new Date()) {
-  if (!prefs.quietHours.enabled) return false;
-  const { startHour, endHour, timezone } = prefs.quietHours;
-  if (startHour === endHour) return false;
-  const hour = getHourInTimezone(now, timezone);
-  if (startHour < endHour) {
-    return hour >= startHour && hour < endHour;
-  }
-  return hour >= startHour || hour < endHour;
-}
-function evaluateNotificationDelivery(prefs, category, now = /* @__PURE__ */ new Date()) {
-  const catPref = prefs.categories[category] ?? { inApp: true, push: false };
-  const allowInApp = prefs.inAppEnabled && catPref.inApp;
-  if (!prefs.masterPushEnabled) {
-    return { allowInApp, allowPush: false, reason: "master_push_disabled" };
-  }
-  if (!catPref.push) {
-    return { allowInApp, allowPush: false, reason: "category_push_disabled" };
-  }
-  if (isWithinQuietHours2(prefs, now)) {
-    return { allowInApp, allowPush: false, reason: "quiet_hours" };
-  }
-  return { allowInApp, allowPush: true };
-}
-function buildNotificationDeepLink(targetTab, targetSubId) {
-  const cleanTab = (targetTab || "dashboard").replace(/[^a-zA-Z0-9_-]/g, "");
-  if (targetSubId && targetSubId.trim()) {
-    return `/?tab=${encodeURIComponent(cleanTab)}&ref=${encodeURIComponent(targetSubId.trim())}#${cleanTab}`;
-  }
-  return `/?tab=${encodeURIComponent(cleanTab)}#${cleanTab}`;
-}
-var SMART_NOTIFICATION_CATEGORIES;
-var init_notificationPreferences = __esm({
-  "src/lib/notificationPreferences.ts"() {
-    SMART_NOTIFICATION_CATEGORIES = [
-      "study",
-      "focus",
-      "rpg",
-      "fitness",
-      "finance",
-      "social"
-    ];
   }
 });
 
@@ -6652,12 +6717,44 @@ function isNotificationExpired(record, now = /* @__PURE__ */ new Date()) {
   const expMs = Date.parse(record.expiresAt);
   return Number.isFinite(expMs) && expMs <= now.getTime();
 }
-function computeSnoozeUntilIso(option, now = /* @__PURE__ */ new Date()) {
+function formatYmdInTimezone(date, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      timeZone: timezone || "UTC"
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+  }
+  return date.toISOString().slice(0, 10);
+}
+function getTimezoneOffsetMs(date, timezone) {
+  try {
+    const utcStr = date.toLocaleString("en-US", { timeZone: "UTC" });
+    const tzStr = date.toLocaleString("en-US", { timeZone: timezone || "UTC" });
+    return Date.parse(tzStr) - Date.parse(utcStr);
+  } catch {
+    return 0;
+  }
+}
+function computeSnoozeUntilIso(option, now = /* @__PURE__ */ new Date(), timezone = "Asia/Kolkata") {
   if (option === "10m") {
     return new Date(now.getTime() + 10 * 6e4).toISOString();
   }
   if (option === "30m") {
     return new Date(now.getTime() + 30 * 6e4).toISOString();
+  }
+  const todayLocal = formatYmdInTimezone(now, timezone);
+  const [y, m, d] = todayLocal.split("-").map(Number);
+  if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)) {
+    const nextDayUtc = new Date(Date.UTC(y, m - 1, d + 1, 9, 0, 0));
+    const offsetMs = getTimezoneOffsetMs(nextDayUtc, timezone);
+    return new Date(nextDayUtc.getTime() - offsetMs).toISOString();
   }
   return new Date(now.getTime() + 24 * 60 * 6e4).toISOString();
 }
@@ -6707,7 +6804,7 @@ var init_notificationIntelligence = __esm({
 
 // server/services/smartNotificationService.ts
 import crypto6 from "crypto";
-var memoryPreferences, memoryNotifications, memoryDuplicatesPrevented, memoryHourlyPushBuckets, SmartNotificationService, smartNotificationService;
+var memoryPreferences, memoryNotifications, memoryDuplicatesPrevented, memoryHourlyPushBuckets, memoryNotificationClaims, CLAIM_LEASE_MS, SmartNotificationService, smartNotificationService;
 var init_smartNotificationService = __esm({
   "server/services/smartNotificationService.ts"() {
     init_firebaseAdmin();
@@ -6719,6 +6816,8 @@ var init_smartNotificationService = __esm({
     memoryNotifications = /* @__PURE__ */ new Map();
     memoryDuplicatesPrevented = /* @__PURE__ */ new Map();
     memoryHourlyPushBuckets = /* @__PURE__ */ new Map();
+    memoryNotificationClaims = /* @__PURE__ */ new Map();
+    CLAIM_LEASE_MS = 6e4;
     SmartNotificationService = class {
       constructor() {
         this.customFirestore = null;
@@ -6808,23 +6907,32 @@ var init_smartNotificationService = __esm({
             return { sent: false, skippedReason: "target_no_longer_valid" };
           }
         }
-        if (this.useFirestore) {
-          const existingSnap = await this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notifId).get();
-          if (existingSnap.exists) {
-            memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
-            return { sent: false, duplicate: true, record: existingSnap.data() };
-          }
-        } else {
-          const existingMem = this.getMemoryUserMap(ownerUid).get(notifId);
-          if (existingMem) {
-            memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
-            return { sent: false, duplicate: true, record: existingMem };
-          }
+        const claimRes = await this.claimEventForDispatch(ownerUid, notifId, idempotencyKey.trim(), now);
+        if (!claimRes.claimed) {
+          memoryDuplicatesPrevented.set(ownerUid, (memoryDuplicatesPrevented.get(ownerUid) || 0) + 1);
+          const existingRecord = this.useFirestore ? (await this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notifId).get()).data() : this.getMemoryUserMap(ownerUid).get(notifId);
+          return { sent: false, duplicate: true, skippedReason: claimRes.reason, record: existingRecord };
         }
+        const claimAttempt = claimRes.attemptCount ?? 1;
         const prefs = await this.getPreferences(ownerUid);
         const decision = evaluateNotificationDelivery(prefs, category, now);
         if (!decision.allowInApp && !decision.allowPush) {
+          await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt);
           return { sent: false, skippedReason: decision.reason || "disabled_by_preferences" };
+        }
+        if (prefs.antiSpam.groupLowPriority && priority === "low" && eventType === "rpg_xp_earned" && decision.allowInApp) {
+          const grouped = await this.upsertLowPriorityGroupRecord({
+            ownerUid,
+            category,
+            eventType,
+            idempotencyKey: idempotencyKey.trim(),
+            xpAmount: Math.max(0, Math.round(input.xpAmount ?? 0)),
+            targetTab,
+            prefs,
+            now
+          });
+          await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt);
+          return { sent: true, record: grouped, pushDelivered: 0 };
         }
         let suppressPushForSpam = false;
         if (priority !== "critical" && decision.allowPush) {
@@ -6841,6 +6949,7 @@ var init_smartNotificationService = __esm({
         let lifecycleState = "queued";
         let pushDelivered = 0;
         if (decision.allowPush && !suppressPushForSpam) {
+          await this.transitionClaimState(ownerUid, notifId, "sending", now, claimAttempt);
           const pushPreview = applyNotificationPrivacyPreview({
             category,
             title,
@@ -6870,19 +6979,24 @@ var init_smartNotificationService = __esm({
             if (pushRes.delivered > 0) {
               deliveryStatus = "push_sent";
               lifecycleState = "sent_to_fcm";
+              await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt);
             } else if (pushRes.failed > 0) {
               deliveryStatus = "push_failed";
               lifecycleState = "failed";
+              await this.transitionClaimState(ownerUid, notifId, "failed", now, claimAttempt);
             } else {
               deliveryStatus = "push_skipped";
               lifecycleState = "queued";
+              await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt);
             }
           } catch {
             deliveryStatus = "push_failed";
             lifecycleState = "failed";
+            await this.transitionClaimState(ownerUid, notifId, "unknown", now, claimAttempt);
           }
         } else {
           deliveryStatus = decision.reason || suppressPushForSpam ? "push_skipped" : "in_app_only";
+          await this.transitionClaimState(ownerUid, notifId, "sent", now, claimAttempt);
         }
         if (!decision.allowInApp) {
           return { sent: pushDelivered > 0, pushDelivered };
@@ -7043,7 +7157,8 @@ var init_smartNotificationService = __esm({
       }
       async snoozeNotification(ownerUid, notificationId, option, now = /* @__PURE__ */ new Date()) {
         if (!ownerUid || ownerUid.startsWith("gst_") || !notificationId) return null;
-        const snoozedUntil = computeSnoozeUntilIso(option, now);
+        const prefs = await this.getPreferences(ownerUid);
+        const snoozedUntil = computeSnoozeUntilIso(option, now, prefs.quietHours.timezone);
         if (this.useFirestore) {
           const ref = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(notificationId);
           const snap = await ref.get();
@@ -7202,6 +7317,161 @@ var init_smartNotificationService = __esm({
           }
         }
         return { dailySent, weeklySent };
+      }
+      async claimEventForDispatch(ownerUid, notifId, idempotencyKey, now = /* @__PURE__ */ new Date()) {
+        const nowIso = now.toISOString();
+        const leaseExpiresAt = new Date(now.getTime() + CLAIM_LEASE_MS).toISOString();
+        if (this.useFirestore && typeof this.firestore.runTransaction === "function") {
+          const claimRef = this.firestore.collection("users").doc(ownerUid).collection("notification_claims").doc(notifId);
+          return await this.firestore.runTransaction(async (tx) => {
+            const snap = await tx.get(claimRef);
+            if (snap.exists) {
+              const existing2 = snap.data();
+              if (existing2.state === "sent" || existing2.state === "unknown") {
+                return { claimed: false, reason: `already_${existing2.state}` };
+              }
+              if ((existing2.state === "claimed" || existing2.state === "sending") && existing2.leaseExpiresAt > nowIso) {
+                return { claimed: false, reason: "active_lease_held" };
+              }
+              const nextAttempt = (existing2.attemptCount || 1) + 1;
+              tx.set(
+                claimRef,
+                {
+                  ...existing2,
+                  state: "claimed",
+                  leaseExpiresAt,
+                  attemptCount: nextAttempt,
+                  updatedAt: nowIso
+                },
+                { merge: true }
+              );
+              return { claimed: true, attemptCount: nextAttempt };
+            }
+            tx.set(claimRef, {
+              id: notifId,
+              ownerUid,
+              idempotencyKey,
+              state: "claimed",
+              leaseExpiresAt,
+              attemptCount: 1,
+              updatedAt: nowIso
+            });
+            return { claimed: true, attemptCount: 1 };
+          });
+        }
+        const memKey = `${ownerUid}:${notifId}`;
+        const existing = memoryNotificationClaims.get(memKey);
+        if (existing) {
+          if (existing.state === "sent" || existing.state === "unknown") {
+            return { claimed: false, reason: `already_${existing.state}` };
+          }
+          if ((existing.state === "claimed" || existing.state === "sending") && existing.leaseExpiresAt > nowIso) {
+            return { claimed: false, reason: "active_lease_held" };
+          }
+          const nextAttempt = existing.attemptCount + 1;
+          memoryNotificationClaims.set(memKey, {
+            ...existing,
+            state: "claimed",
+            leaseExpiresAt,
+            attemptCount: nextAttempt,
+            updatedAt: nowIso
+          });
+          return { claimed: true, attemptCount: nextAttempt };
+        }
+        memoryNotificationClaims.set(memKey, {
+          id: notifId,
+          ownerUid,
+          idempotencyKey,
+          state: "claimed",
+          leaseExpiresAt,
+          attemptCount: 1,
+          updatedAt: nowIso
+        });
+        return { claimed: true, attemptCount: 1 };
+      }
+      async transitionClaimState(ownerUid, notifId, state, now = /* @__PURE__ */ new Date(), expectedAttemptCount) {
+        const nowIso = now.toISOString();
+        if (this.useFirestore && typeof this.firestore.runTransaction === "function") {
+          const claimRef = this.firestore.collection("users").doc(ownerUid).collection("notification_claims").doc(notifId);
+          return await this.firestore.runTransaction(async (tx) => {
+            const snap = await tx.get(claimRef);
+            if (!snap.exists) return false;
+            const existing2 = snap.data();
+            if (typeof expectedAttemptCount === "number" && existing2.attemptCount !== expectedAttemptCount) {
+              return false;
+            }
+            if (existing2.state === "sent" && state !== "sent") {
+              return false;
+            }
+            tx.set(claimRef, { state, updatedAt: nowIso }, { merge: true });
+            return true;
+          }).catch(() => false);
+        }
+        const memKey = `${ownerUid}:${notifId}`;
+        const existing = memoryNotificationClaims.get(memKey);
+        if (!existing) return false;
+        if (typeof expectedAttemptCount === "number" && existing.attemptCount !== expectedAttemptCount) {
+          return false;
+        }
+        if (existing.state === "sent" && state !== "sent") {
+          return false;
+        }
+        memoryNotificationClaims.set(memKey, { ...existing, state, updatedAt: nowIso });
+        return true;
+      }
+      async upsertLowPriorityGroupRecord(params) {
+        const { ownerUid, category, eventType, idempotencyKey, xpAmount, targetTab, prefs, now } = params;
+        const localDateKey = formatDateInTimezone(now, prefs.quietHours.timezone || "Asia/Kolkata");
+        const groupId = `ntf_grp_${category}_${localDateKey}`;
+        const nowIso = now.toISOString();
+        const expiresAt = new Date(now.getTime() + 7 * 86400 * 1e3).toISOString();
+        const mergeRecord = (existing) => {
+          const prevIds = existing?.groupedEventIds ?? [];
+          if (prevIds.includes(idempotencyKey)) {
+            return existing;
+          }
+          const nextCount = (existing?.groupCount ?? 0) + 1;
+          const nextXp = (existing?.groupXpTotal ?? 0) + xpAmount;
+          const nextIds = [...prevIds.slice(-99), idempotencyKey];
+          return {
+            id: groupId,
+            ownerUid,
+            category,
+            eventType: `${eventType}_grouped`,
+            priority: "low",
+            lifecycleState: "queued",
+            title: "RPG Activity Summary",
+            body: nextXp > 0 ? `You earned ${nextXp} verified XP from ${nextCount} ${nextCount === 1 ? "activity" : "activities"}.` : `${nextCount} low-priority ${category} updates today.`,
+            severity: "info",
+            read: false,
+            readAt: null,
+            openedAt: null,
+            expiresAt,
+            snoozedUntil: null,
+            targetTab,
+            deepLinkUrl: buildNotificationDeepLink(targetTab),
+            idempotencyKey: groupId,
+            deliveryStatus: "in_app_only",
+            groupCount: nextCount,
+            groupXpTotal: nextXp,
+            groupedEventIds: nextIds,
+            createdAt: existing?.createdAt || nowIso
+          };
+        };
+        if (this.useFirestore && typeof this.firestore.runTransaction === "function") {
+          const ref = this.firestore.collection("users").doc(ownerUid).collection("notifications").doc(groupId);
+          return await this.firestore.runTransaction(async (tx) => {
+            const snap = await tx.get(ref);
+            const existing = snap.exists ? snap.data() : void 0;
+            const next2 = mergeRecord(existing);
+            tx.set(ref, next2, { merge: true });
+            return next2;
+          });
+        }
+        const userMap = this.getMemoryUserMap(ownerUid);
+        const next = mergeRecord(userMap.get(groupId));
+        userMap.set(groupId, next);
+        return next;
       }
     };
     smartNotificationService = new SmartNotificationService();
@@ -20345,8 +20615,25 @@ var handleCron = async (req, res) => {
     res.status(500).json({ error: msg });
   }
 };
+var handleSnoozeCron = async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  try {
+    const result = await pushNotificationService.processDueSnoozedSweep();
+    res.status(200).json({
+      success: true,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      ...result
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Snooze cron dispatch failed";
+    console.error("[CronSnooze] Execution failed:", err);
+    res.status(500).json({ error: msg });
+  }
+};
 cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
+cronNotificationRouter.get("/cron/notifications/snooze", handleSnoozeCron);
+cronNotificationRouter.post("/cron/notifications/snooze", handleSnoozeCron);
 
 // server/routes/wellbeingConnect.ts
 init_firebaseAdmin();
@@ -24628,6 +24915,7 @@ async function recordServerUnifiedEvent(db, userId, event) {
           category: "rpg",
           eventType: "rpg_xp_earned",
           priority: "low",
+          xpAmount: res.xpAwarded,
           title: `+${res.xpAwarded} Verified XP`,
           body: `Earned ${res.xpAwarded} verified XP (${label}).`,
           severity: "info",
