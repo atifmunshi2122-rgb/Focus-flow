@@ -141,28 +141,41 @@ export const RecurringAndForecastPanel: React.FC<Props> = ({
           <div>
             <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Money Forecast (Estimate Only)</h4>
             <p className="text-xs text-[var(--ff-text-secondary)]">
-              Estimated from actual spending history and remaining spendable cash. Forecasts never modify balances.
+              {forecast.confidenceReason}
             </p>
           </div>
-          <ThemeBadge tone="info">Read-Only Estimate</ThemeBadge>
+          <ThemeBadge tone={forecast.hasSufficientHistory ? 'info' : 'warning'}>
+            {forecast.hasSufficientHistory
+              ? `${forecast.confidence.toUpperCase()} CONFIDENCE`
+              : 'Insufficient History'}
+          </ThemeBadge>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
           <div className="p-3 rounded-lg bg-[var(--ff-surface-elevated)]">
-            <div className="text-[var(--ff-text-secondary)]">Avg Daily Spending</div>
+            <div className="text-[var(--ff-text-secondary)]">Avg Daily Variable Spend</div>
             <div className="text-sm font-bold text-[var(--ff-text-primary)]">
               {formatCurrency(forecast.averageDailySpendingMinor, currencyCode)}
             </div>
           </div>
           <div className="p-3 rounded-lg bg-[var(--ff-surface-elevated)]">
-            <div className="text-[var(--ff-text-secondary)]">Avg Monthly Spending</div>
+            <div className="text-[var(--ff-text-secondary)]">
+              {forecast.hasSufficientHistory ? 'Projected Monthly Spend' : 'Spent So Far'}
+            </div>
             <div className="text-sm font-bold text-[var(--ff-text-primary)]">
               {formatCurrency(forecast.averageMonthlySpendingMinor, currencyCode)}
             </div>
           </div>
           <div className="p-3 rounded-lg bg-[var(--ff-surface-elevated)]">
-            <div className="text-[var(--ff-text-secondary)]">Est. Days Remaining</div>
+            <div className="text-[var(--ff-text-secondary)]">Overall Student Budget Runway</div>
             <div className="text-sm font-bold text-cyan-400">
-              {forecast.estimatedRemainingDays === null ? 'No spend yet' : `${forecast.estimatedRemainingDays} days`}
+              {!forecast.hasSufficientHistory
+                ? 'Insufficient history'
+                : forecast.estimatedRemainingDays === null
+                  ? 'No variable spend'
+                  : `${forecast.estimatedRemainingDays} days`}
+            </div>
+            <div className="text-[10px] text-[var(--ff-text-muted)] mt-0.5">
+              Uses overall spendable Student Budget ({formatCurrency(forecast.activeSpendableTotalMinor, currencyCode)}).
             </div>
           </div>
           <div className="p-3 rounded-lg bg-[var(--ff-surface-elevated)]">

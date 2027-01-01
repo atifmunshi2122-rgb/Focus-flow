@@ -107,6 +107,8 @@ export interface StudentSavingsGoal {
   archivedAt?: string | null;
 }
 
+export type ForecastConfidence = 'insufficient' | 'low' | 'medium' | 'high';
+
 export interface StudentForecast {
   averageDailySpendingMinor: number;
   averageMonthlySpendingMinor: number;
@@ -114,6 +116,14 @@ export interface StudentForecast {
   projectedEndOfMonthBalanceMinor: number;
   projectedFullDurationRemainingMinor: number;
   activeSpendableTotalMinor: number;
+  confidence: ForecastConfidence;
+  hasSufficientHistory: boolean;
+  historyDaysCount: number;
+  activeSpendDaysCount: number;
+  rollingWindowDays: number;
+  variableSpendingWindowMinor: number;
+  recurringAndFixedWindowMinor: number;
+  confidenceReason: string;
 }
 
 export interface BudgetAlertItem {
@@ -197,6 +207,8 @@ export interface StudentBudgetPeriod {
   closedAt?: string | null;
 }
 
+export type StudentExpenseKind = 'variable' | 'recurring' | 'fixed_commitment';
+
 export interface StudentExpense {
   id: string;
   studentId: string;
@@ -208,6 +220,7 @@ export interface StudentExpense {
   categoryId?: string | null;
   categoryName: string;
   description: string;
+  expenseKind?: StudentExpenseKind;
   paymentMethod?: StudentPaymentMethod;
   isEmergencyUse?: boolean;
   externalSourceId?: string | null;
@@ -265,6 +278,7 @@ export interface StudentAuditEvent {
     | 'plan_created'
     | 'plan_updated'
     | 'receipt_recorded'
+    | 'receipt_reversed'
     | 'expense_recorded'
     | 'expense_updated'
     | 'expense_reversed'

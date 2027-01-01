@@ -412,6 +412,9 @@ export function advanceRecurringDueDate(
   return addDaysToDate(currentDueDate, Math.max(1, intervalDays ?? 30));
 }
 
+const ROLLING_FORECAST_WINDOW_DAYS = 30;
+const MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST = 7;
+
 export function computeStudentForecast(params: {
   summary: StudentDashboardSummary;
   periods: readonly StudentBudgetPeriod[];
@@ -419,46 +422,101 @@ export function computeStudentForecast(params: {
   todayDate: string;
 }): StudentForecast {
   const { summary, periods, expenses, todayDate } = params;
-  const activeExpenses = expenses.filter((e) => !e.reversedAt);
-  const totalRegular = activeExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const windowStartDate = addDaysToDate(todayDate, -(ROLLING_FORECAST_WINDOW_DAYS - 1));
 
-  let daySpan = 1;
-  if (activeExpenses.length > 0) {
-    const earliest = activeExpenses.reduce(
+  // Exclude reversed, missing-date, and future-dated expenses from historical burn rate
+  const validHistorical = expenses.filter(
+    (e) =>
+      !e.reversedAt &&
+      typeof e.date === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(e.date) &&
+      e.date <= todayDate
+  );
+
+  const windowExpenses = validHistorical.filter((e) => e.date >= windowStartDate);
+  const variableWindowExpenses = windowExpenses.filter(
+    (e) => e.expenseKind !== 'fixed_commitment' && e.expenseKind !== 'recurring'
+  );
+  const recurringAndFixedWindowExpenses = windowExpenses.filter(
+    (e) => e.expenseKind === 'fixed_commitment' || e.expenseKind === 'recurring'
+  );
+
+  const variableSpendingWindowMinor = variableWindowExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const recurringAndFixedWindowMinor = recurringAndFixedWindowExpenses.reduce(
+    (s, e) => s + e.amountMinorUnits,
+    0
+  );
+
+  let historyDaysCount = 0;
+  if (windowExpenses.length > 0) {
+    const earliest = windowExpenses.reduce(
       (min, e) => (e.date < min ? e.date : min),
-      activeExpenses[0].date
+      windowExpenses[0].date
     );
     const msDiff = Date.parse(`${todayDate}T00:00:00Z`) - Date.parse(`${earliest}T00:00:00Z`);
     const days = Math.floor(msDiff / 86_400_000) + 1;
-    daySpan = Math.max(1, Number.isFinite(days) ? days : 1);
+    historyDaysCount = Math.max(1, Math.min(ROLLING_FORECAST_WINDOW_DAYS, Number.isFinite(days) ? days : 1));
   }
 
-  const activeMonths = Math.max(
+  const activeSpendDaysCount = new Set(
+    variableWindowExpenses.filter((e) => e.amountMinorUnits > 0).map((e) => e.date)
+  ).size;
+
+  const hasSufficientHistory =
+    windowExpenses.length > 0 && historyDaysCount >= MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST;
+
+  const confidence: StudentForecast['confidence'] = !hasSufficientHistory
+    ? 'insufficient'
+    : historyDaysCount >= 30
+      ? 'high'
+      : historyDaysCount >= 14
+        ? 'medium'
+        : 'low';
+
+  const confidenceReason =
+    windowExpenses.length === 0
+      ? 'No spending history yet. Add expenses to build a rolling forecast.'
+      : !hasSufficientHistory
+        ? `Insufficient spending history (${historyDaysCount} of ${MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST} days). A single day or short burst is not extrapolated across future months.`
+        : `Based on a ${historyDaysCount}-day rolling window (${activeSpendDaysCount} active spend day${activeSpendDaysCount === 1 ? '' : 's'}).`;
+
+  const averageDailySpendingMinor =
+    historyDaysCount > 0 ? Math.round(variableSpendingWindowMinor / historyDaysCount) : 0;
+
+  const activeMonthsInWindow = Math.max(
     1,
-    new Set(activeExpenses.map((e) => e.periodId)).size
+    new Set(windowExpenses.map((e) => e.periodId)).size
   );
-  const averageDailySpendingMinor = Math.round(totalRegular / daySpan);
-  const averageMonthlySpendingMinor = Math.round(totalRegular / activeMonths);
+  const averageMonthlySpendingMinor = hasSufficientHistory
+    ? Math.round(
+        averageDailySpendingMinor * 30 +
+          recurringAndFixedWindowMinor / activeMonthsInWindow
+      )
+    : variableSpendingWindowMinor + recurringAndFixedWindowMinor;
 
   const activeSpendableTotalMinor = Math.max(0, summary.spendableAfterReserveMinor);
-  const estimatedRemainingDays =
-    averageDailySpendingMinor > 0
+  const estimatedRemainingDays = !hasSufficientHistory
+    ? null
+    : averageDailySpendingMinor > 0
       ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor)
       : null;
 
   const [ty, tm, td] = todayDate.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
   const remainingDaysInMonth = Math.max(0, daysInMonth - td);
-  const projectedEndOfMonthBalanceMinor =
-    summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth;
+
+  const projectedEndOfMonthBalanceMinor = hasSufficientHistory
+    ? summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth
+    : summary.currentMonthUnspentMinor;
 
   const futureMonthsCount = periods.filter(
     (p) => p.monthKey > summary.currentMonthKey && p.status !== 'closed'
   ).length;
-  const projectedFullDurationRemainingMinor =
-    summary.totalRemainingMoneyMinor -
-    averageDailySpendingMinor * remainingDaysInMonth -
-    averageMonthlySpendingMinor * futureMonthsCount;
+  const projectedFullDurationRemainingMinor = hasSufficientHistory
+    ? summary.totalRemainingMoneyMinor -
+      averageDailySpendingMinor * remainingDaysInMonth -
+      averageMonthlySpendingMinor * futureMonthsCount
+    : summary.totalRemainingMoneyMinor;
 
   return {
     averageDailySpendingMinor,
@@ -467,6 +525,14 @@ export function computeStudentForecast(params: {
     projectedEndOfMonthBalanceMinor,
     projectedFullDurationRemainingMinor,
     activeSpendableTotalMinor,
+    confidence,
+    hasSufficientHistory,
+    historyDaysCount,
+    activeSpendDaysCount,
+    rollingWindowDays: ROLLING_FORECAST_WINDOW_DAYS,
+    variableSpendingWindowMinor,
+    recurringAndFixedWindowMinor,
+    confidenceReason,
   };
 }
 

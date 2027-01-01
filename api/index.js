@@ -26355,43 +26355,75 @@ function advanceRecurringDueDate(currentDueDate, frequency, intervalDays) {
   if (frequency === "quarterly") return addMonthsClampedDate(currentDueDate, 3);
   return addDaysToDate(currentDueDate, Math.max(1, intervalDays ?? 30));
 }
+var ROLLING_FORECAST_WINDOW_DAYS = 30;
+var MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST = 7;
 function computeStudentForecast(params) {
   const { summary, periods, expenses, todayDate } = params;
-  const activeExpenses = expenses.filter((e) => !e.reversedAt);
-  const totalRegular = activeExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
-  let daySpan = 1;
-  if (activeExpenses.length > 0) {
-    const earliest = activeExpenses.reduce(
+  const windowStartDate = addDaysToDate(todayDate, -(ROLLING_FORECAST_WINDOW_DAYS - 1));
+  const validHistorical = expenses.filter(
+    (e) => !e.reversedAt && typeof e.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.date <= todayDate
+  );
+  const windowExpenses = validHistorical.filter((e) => e.date >= windowStartDate);
+  const variableWindowExpenses = windowExpenses.filter(
+    (e) => e.expenseKind !== "fixed_commitment" && e.expenseKind !== "recurring"
+  );
+  const recurringAndFixedWindowExpenses = windowExpenses.filter(
+    (e) => e.expenseKind === "fixed_commitment" || e.expenseKind === "recurring"
+  );
+  const variableSpendingWindowMinor = variableWindowExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+  const recurringAndFixedWindowMinor = recurringAndFixedWindowExpenses.reduce(
+    (s, e) => s + e.amountMinorUnits,
+    0
+  );
+  let historyDaysCount = 0;
+  if (windowExpenses.length > 0) {
+    const earliest = windowExpenses.reduce(
       (min, e) => e.date < min ? e.date : min,
-      activeExpenses[0].date
+      windowExpenses[0].date
     );
     const msDiff = Date.parse(`${todayDate}T00:00:00Z`) - Date.parse(`${earliest}T00:00:00Z`);
     const days = Math.floor(msDiff / 864e5) + 1;
-    daySpan = Math.max(1, Number.isFinite(days) ? days : 1);
+    historyDaysCount = Math.max(1, Math.min(ROLLING_FORECAST_WINDOW_DAYS, Number.isFinite(days) ? days : 1));
   }
-  const activeMonths = Math.max(
+  const activeSpendDaysCount = new Set(
+    variableWindowExpenses.filter((e) => e.amountMinorUnits > 0).map((e) => e.date)
+  ).size;
+  const hasSufficientHistory = windowExpenses.length > 0 && historyDaysCount >= MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST;
+  const confidence = !hasSufficientHistory ? "insufficient" : historyDaysCount >= 30 ? "high" : historyDaysCount >= 14 ? "medium" : "low";
+  const confidenceReason = windowExpenses.length === 0 ? "No spending history yet. Add expenses to build a rolling forecast." : !hasSufficientHistory ? `Insufficient spending history (${historyDaysCount} of ${MIN_HISTORY_DAYS_FOR_RELIABLE_FORECAST} days). A single day or short burst is not extrapolated across future months.` : `Based on a ${historyDaysCount}-day rolling window (${activeSpendDaysCount} active spend day${activeSpendDaysCount === 1 ? "" : "s"}).`;
+  const averageDailySpendingMinor = historyDaysCount > 0 ? Math.round(variableSpendingWindowMinor / historyDaysCount) : 0;
+  const activeMonthsInWindow = Math.max(
     1,
-    new Set(activeExpenses.map((e) => e.periodId)).size
+    new Set(windowExpenses.map((e) => e.periodId)).size
   );
-  const averageDailySpendingMinor = Math.round(totalRegular / daySpan);
-  const averageMonthlySpendingMinor = Math.round(totalRegular / activeMonths);
+  const averageMonthlySpendingMinor = hasSufficientHistory ? Math.round(
+    averageDailySpendingMinor * 30 + recurringAndFixedWindowMinor / activeMonthsInWindow
+  ) : variableSpendingWindowMinor + recurringAndFixedWindowMinor;
   const activeSpendableTotalMinor = Math.max(0, summary.spendableAfterReserveMinor);
-  const estimatedRemainingDays = averageDailySpendingMinor > 0 ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor) : null;
+  const estimatedRemainingDays = !hasSufficientHistory ? null : averageDailySpendingMinor > 0 ? Math.floor(activeSpendableTotalMinor / averageDailySpendingMinor) : null;
   const [ty, tm, td] = todayDate.split("-").map(Number);
   const daysInMonth2 = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
   const remainingDaysInMonth = Math.max(0, daysInMonth2 - td);
-  const projectedEndOfMonthBalanceMinor = summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth;
+  const projectedEndOfMonthBalanceMinor = hasSufficientHistory ? summary.currentMonthUnspentMinor - averageDailySpendingMinor * remainingDaysInMonth : summary.currentMonthUnspentMinor;
   const futureMonthsCount = periods.filter(
     (p) => p.monthKey > summary.currentMonthKey && p.status !== "closed"
   ).length;
-  const projectedFullDurationRemainingMinor = summary.totalRemainingMoneyMinor - averageDailySpendingMinor * remainingDaysInMonth - averageMonthlySpendingMinor * futureMonthsCount;
+  const projectedFullDurationRemainingMinor = hasSufficientHistory ? summary.totalRemainingMoneyMinor - averageDailySpendingMinor * remainingDaysInMonth - averageMonthlySpendingMinor * futureMonthsCount : summary.totalRemainingMoneyMinor;
   return {
     averageDailySpendingMinor,
     averageMonthlySpendingMinor,
     estimatedRemainingDays,
     projectedEndOfMonthBalanceMinor,
     projectedFullDurationRemainingMinor,
-    activeSpendableTotalMinor
+    activeSpendableTotalMinor,
+    confidence,
+    hasSufficientHistory,
+    historyDaysCount,
+    activeSpendDaysCount,
+    rollingWindowDays: ROLLING_FORECAST_WINDOW_DAYS,
+    variableSpendingWindowMinor,
+    recurringAndFixedWindowMinor,
+    confidenceReason
   };
 }
 function computeCategoryBreakdown(expenses) {
@@ -27639,6 +27671,59 @@ var StudentBudgetService = class {
       return reversed;
     });
   }
+  async reverseReceipt(ownerUid, studentId, receiptId, reason) {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
+      await this.requireOwnedProfile(tx, ownerUid, studentId);
+      const [receipts, existingPeriods] = await Promise.all([
+        tx.listReceipts(ownerUid, studentId),
+        tx.listPeriods(ownerUid, studentId)
+      ]);
+      const existing = receipts.find((r) => r.id === receiptId);
+      if (!existing) {
+        throw new StudentBudgetApiError(404, "NOT_FOUND", "Funding receipt not found.");
+      }
+      if (existing.reversedAt) {
+        return existing;
+      }
+      const periodByMonth = new Map(existingPeriods.map((p) => [p.monthKey, p]));
+      for (const alloc of existing.allocations) {
+        const period = periodByMonth.get(alloc.monthKey);
+        if (period && period.status === "closed") {
+          throw new StudentBudgetApiError(
+            422,
+            "PERIOD_CLOSED",
+            `Period ${alloc.monthKey} is closed; reopen it before reversing this receipt.`
+          );
+        }
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const updatedPeriods = [];
+      for (const alloc of existing.allocations) {
+        const period = periodByMonth.get(alloc.monthKey);
+        if (!period) continue;
+        const nextPeriod = {
+          ...period,
+          fundedAllocationMinor: Math.max(0, period.fundedAllocationMinor - alloc.amountMinor),
+          version: period.version + 1,
+          updatedAt: now
+        };
+        nextPeriod.endingUnspentMinor = computePeriodUnspent(nextPeriod);
+        await tx.savePeriod(nextPeriod);
+        updatedPeriods.push(nextPeriod);
+      }
+      if (updatedPeriods.length > 0) {
+        await this.syncPeriodsCarryForward(tx, existingPeriods, updatedPeriods);
+      }
+      const reversed = {
+        ...existing,
+        reversedAt: now,
+        reversalReason: reason
+      };
+      await tx.saveReceipt(reversed);
+      await this.appendAudit(tx, ownerUid, studentId, "receipt_reversed", receiptId, `Reversed receipt: ${reason}`);
+      return reversed;
+    });
+  }
   async approveTransfer(ownerUid, studentId, idempotencyKey, input) {
     if (input.fromMonthKey === input.toMonthKey) {
       throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Source and destination months must differ.");
@@ -27954,6 +28039,7 @@ var StudentBudgetService = class {
         currencyCode: rule.currencyCode,
         categoryName: rule.categoryName,
         description: `${rule.title} (Recurring)`,
+        expenseKind: "recurring",
         ...input?.useEmergencyReserve ? { isEmergencyUse: true } : {},
         idempotencyKey,
         createdAt: now,
@@ -28144,6 +28230,7 @@ var StudentBudgetService = class {
         currencyCode: commitment.currencyCode,
         categoryName: commitment.categoryName,
         description: `${commitment.title} (Fixed Commitment)`,
+        expenseKind: "fixed_commitment",
         idempotencyKey,
         createdAt: now,
         updatedAt: now,
@@ -30364,6 +30451,18 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/receipts", asyn
       }
     );
     res.status(statusCode).json(result);
+  } catch (err) {
+    handleStudentBudgetError(res, err);
+  }
+}));
+financeRouter.post("/finance/student-budgets/profiles/:studentId/receipts/:receiptId/reverse", asyncHandler(async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const reason = optionalStr(body.reason, "reason", 240) ?? "Owner reversal";
+    res.json(
+      await studentBudgetService.reverseReceipt(userId, req.params.studentId, req.params.receiptId, reason)
+    );
   } catch (err) {
     handleStudentBudgetError(res, err);
   }
