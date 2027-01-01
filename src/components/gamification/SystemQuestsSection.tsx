@@ -221,15 +221,17 @@ export const SystemQuestsSection: React.FC<SystemQuestsSectionProps> = ({
   });
 
   useEffect(() => {
+    let cancelled = false;
     setState(loadSystemPopupState(uid));
     setServerSnap(loadUnifiedServerSnapshot(uid));
     setUnifiedQuestProgress(loadUnifiedServerSnapshot(uid)?.quests ?? {});
 
     void hydrateSystemPopupFromIndexedDb(uid).then((hydrated) => {
+      if (cancelled) return;
+      if (hydrated.uid && hydrated.uid !== (uid?.trim() || 'usr_guest')) return;
       setState(hydrated);
     });
 
-    let cancelled = false;
     if (uid && uid !== 'usr_guest' && !uid.startsWith('gst_')) {
       void api.getUnifiedQuests().then((res) => {
         if (cancelled || !res) return;

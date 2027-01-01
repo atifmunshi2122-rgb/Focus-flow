@@ -563,11 +563,73 @@ export function searchStudyWorkspace(
   return results.slice(0, 25);
 }
 
+const SUPPORTED_STUDY_EXPORT_VERSION = 1;
+
+function isRecordWithId(item: unknown): item is Record<string, unknown> & { id: string } {
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    !Array.isArray(item) &&
+    typeof (item as Record<string, unknown>).id === 'string' &&
+    ((item as Record<string, unknown>).id as string).trim().length > 0
+  );
+}
+
+function validateTypedArray<T>(
+  raw: unknown,
+  itemGuard: (item: Record<string, unknown> & { id: string }) => boolean
+): T[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return null;
+  for (const item of raw) {
+    if (!isRecordWithId(item) || !itemGuard(item)) {
+      return null;
+    }
+  }
+  return raw as T[];
+}
+
 export function validateStudyExportPayload(data: unknown): StudyExportPayload | null {
-  if (typeof data !== 'object' || data === null) return null;
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const obj = data as Record<string, unknown>;
 
-  if (typeof obj.version !== 'number' || typeof obj.userId !== 'string') {
+  if (
+    typeof obj.version !== 'number' ||
+    !Number.isInteger(obj.version) ||
+    obj.version !== SUPPORTED_STUDY_EXPORT_VERSION ||
+    typeof obj.userId !== 'string' ||
+    obj.userId.trim().length === 0
+  ) {
+    return null;
+  }
+
+  const subjects = validateTypedArray<StudySubject>(obj.subjects, (s) => typeof s.code === 'string' && s.code.trim().length > 0);
+  const topics = validateTypedArray<StudyTopic>(obj.topics, (t) => typeof t.subjectCode === 'string' && typeof t.topic === 'string');
+  const revisions = validateTypedArray<StudyRevision>(obj.revisions, (r) => typeof r.topicId === 'string' && typeof r.nextRevisionAt === 'string');
+  const mistakes = validateTypedArray<StudyMistake>(obj.mistakes, (m) => typeof m.subjectCode === 'string');
+  const goals = validateTypedArray<StudyGoal>(obj.goals, (g) => typeof g.title === 'string');
+  const plans = validateTypedArray<StudyPlan>(obj.plans, (p) => typeof p.title === 'string');
+  const planTasks = validateTypedArray<StudyPlanTask>(obj.planTasks, (pt) => typeof pt.title === 'string');
+  const resources = validateTypedArray<StudyResource>(obj.resources, (res) => typeof res.title === 'string');
+  const exams = validateTypedArray<StudyExam>(obj.exams, (ex) => typeof ex.title === 'string');
+  const notes = validateTypedArray<StudyNote>(obj.notes, (n) => typeof n.title === 'string');
+  const flashcards = validateTypedArray<StudyFlashcard>(obj.flashcards, (fc) => typeof fc.question === 'string' && typeof fc.answer === 'string');
+  const quizzes = validateTypedArray<StudyQuiz>(obj.quizzes, (q) => typeof q.title === 'string' && Array.isArray(q.questions));
+
+  if (
+    !subjects ||
+    !topics ||
+    !revisions ||
+    !mistakes ||
+    !goals ||
+    !plans ||
+    !planTasks ||
+    !resources ||
+    !exams ||
+    !notes ||
+    !flashcards ||
+    !quizzes
+  ) {
     return null;
   }
 
@@ -575,17 +637,17 @@ export function validateStudyExportPayload(data: unknown): StudyExportPayload | 
     version: obj.version,
     exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
     userId: obj.userId,
-    subjects: Array.isArray(obj.subjects) ? (obj.subjects as StudySubject[]) : [],
-    topics: Array.isArray(obj.topics) ? (obj.topics as StudyTopic[]) : [],
-    revisions: Array.isArray(obj.revisions) ? (obj.revisions as StudyRevision[]) : [],
-    mistakes: Array.isArray(obj.mistakes) ? (obj.mistakes as StudyMistake[]) : [],
-    goals: Array.isArray(obj.goals) ? (obj.goals as StudyGoal[]) : [],
-    plans: Array.isArray(obj.plans) ? (obj.plans as StudyPlan[]) : [],
-    planTasks: Array.isArray(obj.planTasks) ? (obj.planTasks as StudyPlanTask[]) : [],
-    resources: Array.isArray(obj.resources) ? (obj.resources as StudyResource[]) : [],
-    exams: Array.isArray(obj.exams) ? (obj.exams as StudyExam[]) : [],
-    notes: Array.isArray(obj.notes) ? (obj.notes as StudyNote[]) : [],
-    flashcards: Array.isArray(obj.flashcards) ? (obj.flashcards as StudyFlashcard[]) : [],
-    quizzes: Array.isArray(obj.quizzes) ? (obj.quizzes as StudyQuiz[]) : [],
+    subjects,
+    topics,
+    revisions,
+    mistakes,
+    goals,
+    plans,
+    planTasks,
+    resources,
+    exams,
+    notes,
+    flashcards,
+    quizzes,
   };
 }

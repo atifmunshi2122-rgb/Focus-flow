@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Code2, Copy, Plus, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { copyTextToClipboard } from '../../lib/clipboard.ts';
 import { loadSnippets, saveSnippets, type CodeSnippet } from '../../lib/snippetVaultEngine.ts';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 
@@ -8,7 +9,11 @@ export const SnippetVaultCard: React.FC = () => {
   const { user, firebaseUser, showToast } = useApp();
   const uid = firebaseUser?.uid || user?.id || 'usr_guest';
 
-  const [snippets, setSnippets] = useState<CodeSnippet[]>(() => loadSnippets(uid));
+  const [snippetsState, setSnippetsState] = useState<{ uid: string; items: CodeSnippet[] }>(() => ({
+    uid,
+    items: loadSnippets(uid),
+  }));
+  const snippets = snippetsState.uid === uid ? snippetsState.items : loadSnippets(uid);
   const [query, setQuery] = useState('');
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState('C++');
@@ -16,12 +21,13 @@ export const SnippetVaultCard: React.FC = () => {
   const [code, setCode] = useState('');
 
   useEffect(() => {
-    setSnippets(loadSnippets(uid));
+    setSnippetsState({ uid, items: loadSnippets(uid) });
   }, [uid]);
 
   useEffect(() => {
-    saveSnippets(snippets, uid);
-  }, [snippets, uid]);
+    if (snippetsState.uid !== uid) return;
+    saveSnippets(snippetsState.items, uid);
+  }, [snippetsState, uid]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -51,7 +57,10 @@ export const SnippetVaultCard: React.FC = () => {
         .filter(Boolean),
       code: code.trim(),
     };
-    setSnippets((prev) => [next, ...prev]);
+    setSnippetsState((prev) => ({
+      uid,
+      items: [next, ...(prev.uid === uid ? prev.items : loadSnippets(uid))],
+    }));
     setTitle('');
     setTags('');
     setCode('');
@@ -134,9 +143,13 @@ export const SnippetVaultCard: React.FC = () => {
                   <ThemeBadge tone="neutral">{s.language}</ThemeBadge>
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(s.code);
-                      showToast(`Copied "${s.title}"`, 'success');
+                    onClick={async () => {
+                      const ok = await copyTextToClipboard(s.code);
+                      if (ok) {
+                        showToast(`Copied "${s.title}"`, 'success');
+                      } else {
+                        showToast('Could not copy snippet to clipboard', 'error');
+                      }
                     }}
                     className="p-1 rounded-lg bg-[var(--ff-accent-soft)] text-[var(--ff-accent-text)] hover:opacity-85 cursor-pointer"
                     title="Copy snippet"
@@ -146,7 +159,12 @@ export const SnippetVaultCard: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSnippets((prev) => prev.filter((x) => x.id !== s.id))}
+                    onClick={() =>
+                      setSnippetsState((prev) => ({
+                        uid,
+                        items: (prev.uid === uid ? prev.items : loadSnippets(uid)).filter((x) => x.id !== s.id),
+                      }))
+                    }
                     className="p-1 text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)]"
                     aria-label={`Delete ${s.title}`}
                   >

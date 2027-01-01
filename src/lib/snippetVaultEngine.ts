@@ -85,9 +85,9 @@ export function loadSnippets(uid?: string | null): CodeSnippet[] {
   if (typeof window === 'undefined') return STARTER_SNIPPETS;
   try {
     const raw = window.localStorage.getItem(key);
-    if (!raw) return STARTER_SNIPPETS;
+    if (raw === null) return STARTER_SNIPPETS;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : STARTER_SNIPPETS;
+    return Array.isArray(parsed) ? parsed : STARTER_SNIPPETS;
   } catch {
     return STARTER_SNIPPETS;
   }

@@ -16,6 +16,7 @@ import { crossReferenceStudySkillNodes } from '../../features/gamification/hunte
 import { buildStudySkillTreesFromSyllabus } from '../../lib/skillTreeEngine.ts';
 import type { StudySheetSyncState } from '../../types/sheetHub.ts';
 import { StudyProgressDashboard } from './StudyProgressDashboard.tsx';
+import { restoreStudyWorkspaceWithCheckpoint } from '../../lib/studyRestoreEngine.ts';
 import {
   AcademicTier,
   StudySubject,
@@ -232,6 +233,14 @@ export const StudyView: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [headerToolsOpen, moreTabsOpen]);
   const [expandedModuleKeys, setExpandedModuleKeys] = useState<Record<string, boolean>>({});
+  const [restoreSession, setRestoreSession] = useState<{
+    payload: StudyExportPayload;
+    completedKeys: Set<string>;
+    completedCount: number;
+    totalCount: number;
+    inProgress: boolean;
+    failedError: string | null;
+  } | null>(null);
   const [mistakeSeverityFilter, setMistakeSeverityFilter] = useState<'All' | 'High' | 'Medium' | 'Low'>('All');
 
   // Google Sheets Two-Way Sync State
@@ -1043,9 +1052,11 @@ export const StudyView: React.FC = () => {
       await api.deleteStudySubject(targetKey);
 
       setSubjects((prev) => prev.filter((s) => s.id !== subject.id && s.code !== subject.code));
+      const deletedTopicIds = new Set(subTopics.map((t) => t.id));
       if (subTopics.length > 0) {
         setTopics((prev) => prev.filter((t) => t.subjectCode !== subject.code));
       }
+      setRevisions((prev) => prev.filter((r) => r.subjectCode !== subject.code && !deletedTopicIds.has(r.topicId)));
       if (selectedSubjectCode === subject.code) {
         setSelectedSubjectCode('all');
       }
@@ -1070,6 +1081,7 @@ export const StudyView: React.FC = () => {
     });
     if (!confirmed) return;
     setTopics((prev) => prev.filter((t) => t.id !== topicId));
+    setRevisions((prev) => prev.filter((r) => r.topicId !== topicId));
     try {
       await api.deleteStudyTopic(topicId);
       showToast('Topic removed', 'info');
@@ -1165,25 +1177,73 @@ export const StudyView: React.FC = () => {
     };
   };
 
-  const handleRestoreWorkspace = async (payload: StudyExportPayload) => {
+  const handleRestoreWorkspace = async (payload: StudyExportPayload, resumeCompletedKeys?: Set<string>) => {
     setLoading(true);
+    const initialCompleted = resumeCompletedKeys ? new Set(resumeCompletedKeys) : new Set<string>();
+    setRestoreSession({
+      payload,
+      completedKeys: initialCompleted,
+      completedCount: initialCompleted.size,
+      totalCount: 0,
+      inProgress: true,
+      failedError: null,
+    });
+
     try {
-      for (const s of payload.subjects) await api.saveStudySubject(s);
-      for (const t of payload.topics) await api.saveStudyTopic(t);
-      for (const r of payload.revisions) await api.saveStudyRevision(r);
-      for (const m of payload.mistakes) await api.saveStudyMistake(m);
-      for (const g of payload.goals) await api.saveStudyGoal(g);
-      for (const p of payload.plans) await api.saveStudyPlan(p);
-      for (const pt of payload.planTasks) await api.saveStudyPlanTask(pt);
-      for (const res of payload.resources) await api.saveStudyResource(res);
-      for (const ex of payload.exams) await api.saveStudyExam(ex);
-      for (const n of payload.notes) await api.saveStudyNote(n);
-      for (const fc of payload.flashcards) await api.saveStudyFlashcard(fc);
-      for (const q of payload.quizzes) await api.saveStudyQuiz(q);
+      const result = await restoreStudyWorkspaceWithCheckpoint({
+        payload,
+        completedKeys: initialCompleted,
+        savers: {
+          saveStudySubject: (s) => api.saveStudySubject(s),
+          saveStudyTopic: (t) => api.saveStudyTopic(t),
+          saveStudyRevision: (r) => api.saveStudyRevision(r),
+          saveStudyMistake: (m) => api.saveStudyMistake(m),
+          saveStudyGoal: (g) => api.saveStudyGoal(g),
+          saveStudyPlan: (p) => api.saveStudyPlan(p),
+          saveStudyPlanTask: (pt) => api.saveStudyPlanTask(pt),
+          saveStudyResource: (res) => api.saveStudyResource(res),
+          saveStudyExam: (ex) => api.saveStudyExam(ex),
+          saveStudyNote: (n) => api.saveStudyNote(n),
+          saveStudyFlashcard: (fc) => api.saveStudyFlashcard(fc),
+          saveStudyQuiz: (q) => api.saveStudyQuiz(q),
+        },
+        onProgress: ({ completedCount, totalCount }) => {
+          setRestoreSession((prev) =>
+            prev ? { ...prev, completedCount, totalCount, inProgress: true } : prev
+          );
+        },
+      });
+
       await loadData();
-      showToast('Study workspace successfully restored!', 'success');
+
+      if (result.ok) {
+        setRestoreSession(null);
+        showToast(`Study workspace restored (${result.completedCount}/${result.totalCount} items)!`, 'success');
+      } else {
+        setRestoreSession({
+          payload,
+          completedKeys: result.completedKeys,
+          completedCount: result.completedCount,
+          totalCount: result.totalCount,
+          inProgress: false,
+          failedError: result.errorMessage || 'Partial restore failure',
+        });
+        showToast(
+          `Restored ${result.completedCount}/${result.totalCount} items before error. Use Retry Remaining to resume safely.`,
+          'error'
+        );
+      }
     } catch (err) {
       console.error('Failed to restore study workspace:', err);
+      setRestoreSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              inProgress: false,
+              failedError: err instanceof Error ? err.message : 'Failed to restore workspace items',
+            }
+          : null
+      );
       showToast('Failed to restore workspace items', 'error');
     } finally {
       setLoading(false);
@@ -2380,6 +2440,39 @@ export const StudyView: React.FC = () => {
           selectedSubjectCode={selectedSubjectCode}
           onNavigateToSheetHub={() => setCurrentTab('sheet_hub')}
         />
+      )}
+
+      {restoreSession && (
+        <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <p className="font-bold text-[var(--ff-text-primary)]">
+              {restoreSession.inProgress
+                ? `Restoring Study Workspace (${restoreSession.completedCount}/${restoreSession.totalCount})...`
+                : `Partial Restore: ${restoreSession.completedCount}/${restoreSession.totalCount} items saved`}
+            </p>
+            {restoreSession.failedError && (
+              <p className="text-[11px] text-rose-400 mt-0.5">{restoreSession.failedError}</p>
+            )}
+          </div>
+          {!restoreSession.inProgress && (
+            <div className="flex items-center gap-2">
+              <ThemeButton
+                variant="primary"
+                size="xs"
+                onClick={() => void handleRestoreWorkspace(restoreSession.payload, restoreSession.completedKeys)}
+              >
+                Retry Remaining
+              </ThemeButton>
+              <ThemeButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setRestoreSession(null)}
+              >
+                Dismiss
+              </ThemeButton>
+            </div>
+          )}
+        </div>
       )}
 
       {/* SUB-VIEW 1: SYLLABUS & TOPICS */}

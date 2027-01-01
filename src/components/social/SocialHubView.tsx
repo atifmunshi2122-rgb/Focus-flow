@@ -132,6 +132,12 @@ export const SocialHubView: React.FC = () => {
       setSquadMembers([]);
       setChallenges([]);
       setChatMessages([]);
+      setTypingUsers([]);
+      setDmTarget(null);
+      setSelectedProfile(null);
+      setSearchQuery('');
+      setSearchResults([]);
+      setCallingMode(null);
       setSelectedSquadId(null);
       setActiveSessions([]);
     }
@@ -710,9 +716,16 @@ export const SocialHubView: React.FC = () => {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(activeFs.inviteCode);
-                          showToast(`Copied invite code ${activeFs.inviteCode}`, 'success');
+                        onClick={async () => {
+                          try {
+                            if (!navigator.clipboard?.writeText) {
+                              throw new Error('Clipboard unavailable');
+                            }
+                            await navigator.clipboard.writeText(activeFs.inviteCode);
+                            showToast(`Copied invite code ${activeFs.inviteCode}`, 'success');
+                          } catch {
+                            showToast('Could not copy invite code. Please copy manually.', 'error');
+                          }
                         }}
                         className="px-2 py-1 rounded-lg bg-[var(--ff-surface-muted)] border border-[var(--ff-border-color)] text-[11px] font-mono font-bold text-indigo-400 flex items-center gap-1 hover:border-indigo-400/60"
                         title="Copy squad invite code"

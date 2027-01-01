@@ -27,11 +27,12 @@ export const ArcadeMiniGameModal: React.FC<{
   const [sfxMuted, setSfxMuted] = useState(false);
 
   useEffect(() => {
+    if (breakSecLeft <= 0) return;
     const id = window.setInterval(() => {
       setBreakSecLeft((s) => (s <= 1 ? 0 : s - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [breakSecLeft <= 0]);
 
   const currentMeta = ARCADE_GAMES.find((g) => g.id === gameMode) || ARCADE_GAMES[0];
 
@@ -105,20 +106,37 @@ export const ArcadeMiniGameModal: React.FC<{
             </span>
           </div>
 
-          <ArcadeGameStage
-            gameId={gameMode}
-            difficulty={difficulty}
-            themeId="cyber_neon"
-            sfxMuted={sfxMuted}
-            highScore={highScore}
-            onScoreChange={(s) => {
-              setScore(s);
-              if (s > highScore) onUpdateHighScore(s);
-            }}
-            onGameEnd={(finalScore) => {
-              if (finalScore > highScore) onUpdateHighScore(finalScore);
-            }}
-          />
+          {breakSecLeft <= 0 ? (
+            <div className="w-full py-10 px-4 rounded-xl border border-purple-400/30 bg-white/5 text-center space-y-3">
+              <p className="text-sm font-bold text-white">2-Minute Break Complete!</p>
+              <p className="text-xs text-slate-300">
+                Final Score: <span className="font-mono font-bold text-amber-300">{score}</span> · Best:{' '}
+                <span className="font-mono font-bold text-emerald-300">{Math.max(highScore, score)}</span>
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-xs font-bold text-white transition"
+              >
+                Return to Focus
+              </button>
+            </div>
+          ) : (
+            <ArcadeGameStage
+              gameId={gameMode}
+              difficulty={difficulty}
+              themeId="cyber_neon"
+              sfxMuted={sfxMuted}
+              highScore={highScore}
+              onScoreChange={(s) => {
+                setScore(s);
+                if (s > highScore) onUpdateHighScore(s);
+              }}
+              onGameEnd={(finalScore) => {
+                if (finalScore > highScore) onUpdateHighScore(finalScore);
+              }}
+            />
+          )}
 
           <p className="text-[10px] text-slate-400">{currentMeta.controlsHint}</p>
         </div>

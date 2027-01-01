@@ -3197,10 +3197,12 @@ export const firestoreService = {
       return;
     }
 
-    // 3. Find active topics belonging to this subject code
+    // 3. Find active topics and linked active revisions belonging to this subject code
     const targetCode = targetDoc.code;
     const topicsCollectionPath = `users/${userId}/study_topics`;
+    const revisionsCollectionPath = `users/${userId}/study_revisions`;
     let activeTopicRefs: DocumentReference[] = [];
+    const activeTopicIds = new Set<string>();
     try {
       const topicsSnap = await getDocs(collection(db, topicsCollectionPath));
       activeTopicRefs = topicsSnap.docs
@@ -3208,15 +3210,31 @@ export const firestoreService = {
           const t = d.data() as StudyTopic;
           return t.subjectCode === targetCode && !t.deletedAt;
         })
-        .map((d) => d.ref);
+        .map((d) => {
+          activeTopicIds.add(d.id);
+          return d.ref;
+        });
     } catch (err: unknown) {
       handleFirestoreError(err, OperationType.LIST, topicsCollectionPath);
     }
 
-    // 4. Soft delete subject and associated topics
+    let activeRevisionRefs: DocumentReference[] = [];
+    try {
+      const revisionsSnap = await getDocs(collection(db, revisionsCollectionPath));
+      activeRevisionRefs = revisionsSnap.docs
+        .filter((d) => {
+          const r = d.data() as StudyRevision;
+          return !r.deletedAt && (r.subjectCode === targetCode || (r.topicId && activeTopicIds.has(r.topicId)));
+        })
+        .map((d) => d.ref);
+    } catch (err: unknown) {
+      handleFirestoreError(err, OperationType.LIST, revisionsCollectionPath);
+    }
+
+    // 4. Soft delete subject, associated topics, and linked active revisions (preserving historical records)
     const nowIso = new Date().toISOString();
     const updatePayload = { deletedAt: nowIso, updatedAt: nowIso };
-    const allRefs: DocumentReference[] = [targetDoc.ref, ...activeTopicRefs];
+    const allRefs: DocumentReference[] = [targetDoc.ref, ...activeTopicRefs, ...activeRevisionRefs];
 
     // Firestore batch limit is 500 operations
     const BATCH_LIMIT = 450;
@@ -3324,11 +3342,34 @@ export const firestoreService = {
   },
 
   async deleteStudyTopic(userId: string, id: string): Promise<void> {
-    await setDoc(
-      doc(db, `users/${userId}/study_topics/${id}`),
-      { deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-      { merge: true }
-    );
+    const nowIso = new Date().toISOString();
+    const updatePayload = { deletedAt: nowIso, updatedAt: nowIso };
+    const topicRef = doc(db, `users/${userId}/study_topics/${id}`);
+
+    const revisionsCollectionPath = `users/${userId}/study_revisions`;
+    let linkedRevisionRefs: DocumentReference[] = [];
+    try {
+      const revisionsSnap = await getDocs(collection(db, revisionsCollectionPath));
+      linkedRevisionRefs = revisionsSnap.docs
+        .filter((d) => {
+          const r = d.data() as StudyRevision;
+          return !r.deletedAt && r.topicId === id;
+        })
+        .map((d) => d.ref);
+    } catch (err: unknown) {
+      handleFirestoreError(err, OperationType.LIST, revisionsCollectionPath);
+    }
+
+    const batch = writeBatch(db);
+    batch.set(topicRef, updatePayload, { merge: true });
+    for (const revRef of linkedRevisionRefs) {
+      batch.set(revRef, updatePayload, { merge: true });
+    }
+    try {
+      await batch.commit();
+    } catch (err: unknown) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${userId}/study_topics/${id}`);
+    }
   },
 
   async getStudyRevisions(userId: string): Promise<StudyRevision[]> {

@@ -57,6 +57,12 @@ export function adaptStudyToMissions(params: {
   const out: DailyMission[] = [];
   const referencedTopicIds = new Set<string>();
   const activePlanIdsWithTasks = new Set<string>();
+  const hasAuthoritativeTopics = Array.isArray(params.studyTopics);
+  const activeTopicIds = new Set<string>(
+    (Array.isArray(studyTopics) ? studyTopics : [])
+      .filter((t) => Boolean(t) && !t.deletedAt && (!t.userId || t.userId === userId))
+      .map((t) => t.id)
+  );
 
   // 1. Study Plan Tasks
   for (const pt of Array.isArray(studyPlanTasks) ? studyPlanTasks : []) {
@@ -125,10 +131,11 @@ export function adaptStudyToMissions(params: {
     });
   }
 
-  // 2. Study Revisions (preserve spaced-repetition recall flow)
+  // 2. Study Revisions (preserve spaced-repetition recall flow, exclude orphaned revisions of deleted topics)
   for (const rev of Array.isArray(studyRevisions) ? studyRevisions : []) {
     if (!rev || rev.deletedAt || rev.status === 'mastered') continue;
     if (rev.userId && rev.userId !== userId) continue;
+    if (hasAuthoritativeTopics && rev.topicId && !activeTopicIds.has(rev.topicId)) continue;
 
     const nextKey = toLocalDateKey(rev.nextRevisionAt, timezone);
     const lastStudiedKey = toLocalDateKey(rev.lastStudiedAt, timezone);
