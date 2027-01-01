@@ -1,0 +1,330 @@
+import React, { useMemo, useState } from 'react';
+import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../ui/ThemePrimitives.tsx';
+import { formatCurrency } from '../../../lib/currency.ts';
+import { allocateReceiptToPeriods } from '../../../lib/studentBudgetEngine.ts';
+import type { CurrencyCode } from '../../../types/index.ts';
+import type {
+  FundingPlan,
+  FundingReceipt,
+  StudentAllocationMode,
+  StudentFundingCadence,
+} from '../../../types/studentBudget.ts';
+
+interface Props {
+  studentId: string;
+  currencyCode: CurrencyCode;
+  activePlan: FundingPlan | null;
+  receipts: FundingReceipt[];
+  defaultMonthKey: string;
+  defaultDate: string;
+  onCreatePlan: (payload: {
+    cadence: StudentFundingCadence;
+    coverageMonths: number;
+    plannedMonthlyAmountMinor: number;
+    currencyCode: CurrencyCode;
+    effectiveFromMonth: string;
+    expectedNextReceiptDate?: string | null;
+    allocationMode: StudentAllocationMode;
+  }) => Promise<void>;
+  onRecordReceipt: (payload: {
+    planId?: string | null;
+    receivedAmountMinor: number;
+    currencyCode: CurrencyCode;
+    receivedDate: string;
+    coverageStartMonth: string;
+    coverageMonths: number;
+    allocationMode: StudentAllocationMode;
+    allocations?: Array<{ monthKey: string; amountMinor: number }>;
+    sourceLabel?: string;
+    note?: string;
+  }) => Promise<void>;
+}
+
+const CADENCE_DEFAULT_MONTHS: Record<Exclude<StudentFundingCadence, 'custom'>, number> = {
+  monthly: 1,
+  quarterly: 3,
+  half_yearly: 6,
+  yearly: 12,
+};
+
+export const FundingAndReceiptsPanel: React.FC<Props> = ({
+  currencyCode,
+  activePlan,
+  receipts,
+  defaultMonthKey,
+  defaultDate,
+  onCreatePlan,
+  onRecordReceipt,
+}) => {
+  const [cadence, setCadence] = useState<StudentFundingCadence>(activePlan?.cadence ?? 'quarterly');
+  const [customMonths, setCustomMonths] = useState<number>(activePlan?.coverageMonths ?? 3);
+  const [plannedMonthlyRupees, setPlannedMonthlyRupees] = useState<string>(
+    activePlan ? String(activePlan.plannedMonthlyAmountMinor / 100) : '10000'
+  );
+  const [expectedDate, setExpectedDate] = useState<string>(activePlan?.expectedNextReceiptDate ?? defaultDate);
+  const [savingPlan, setSavingPlan] = useState(false);
+
+  const [rcptAmount, setRcptAmount] = useState<string>(
+    activePlan ? String((activePlan.plannedMonthlyAmountMinor * activePlan.coverageMonths) / 100) : '30000'
+  );
+  const [rcptDate, setRcptDate] = useState<string>(defaultDate);
+  const [rcptStartMonth, setRcptStartMonth] = useState<string>(defaultMonthKey);
+  const [rcptMonths, setRcptMonths] = useState<number>(activePlan?.coverageMonths ?? 3);
+  const [rcptSource, setRcptSource] = useState<string>('Family allowance');
+  const [rcptNote, setRcptNote] = useState<string>('');
+  const [savingRcpt, setSavingRcpt] = useState(false);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const coverageMonths = cadence === 'custom' ? Math.max(1, Math.min(24, customMonths)) : CADENCE_DEFAULT_MONTHS[cadence];
+
+  const preview = useMemo(() => {
+    const minor = Math.round(Number(rcptAmount) * 100);
+    if (!Number.isFinite(minor) || minor <= 0) return null;
+    try {
+      return allocateReceiptToPeriods({
+        receivedAmountMinor: minor,
+        coverageStartMonth: rcptStartMonth,
+        coverageMonths: rcptMonths,
+        allocationMode: 'equal',
+      });
+    } catch {
+      return null;
+    }
+  }, [rcptAmount, rcptStartMonth, rcptMonths]);
+
+  const handleSavePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrMsg(null);
+    const minor = Math.round(Number(plannedMonthlyRupees) * 100);
+    if (!Number.isSafeInteger(minor) || minor <= 0) {
+      setErrMsg('Planned monthly amount must be positive.');
+      return;
+    }
+    setSavingPlan(true);
+    try {
+      await onCreatePlan({
+        cadence,
+        coverageMonths,
+        plannedMonthlyAmountMinor: minor,
+        currencyCode,
+        effectiveFromMonth: defaultMonthKey,
+        expectedNextReceiptDate: expectedDate || null,
+        allocationMode: 'equal',
+      });
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to save funding plan');
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleSaveReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrMsg(null);
+    const minor = Math.round(Number(rcptAmount) * 100);
+    if (!Number.isSafeInteger(minor) || minor <= 0) {
+      setErrMsg('Received amount must be positive.');
+      return;
+    }
+    setSavingRcpt(true);
+    try {
+      await onRecordReceipt({
+        planId: activePlan?.id ?? null,
+        receivedAmountMinor: minor,
+        currencyCode,
+        receivedDate: rcptDate,
+        coverageStartMonth: rcptStartMonth,
+        coverageMonths: rcptMonths,
+        allocationMode: 'equal',
+        sourceLabel: rcptSource.trim() || undefined,
+        note: rcptNote.trim() || undefined,
+      });
+      setRcptNote('');
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to record receipt');
+    } finally {
+      setSavingRcpt(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {errMsg && (
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
+          {errMsg}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <ThemeCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Funding Plan (Forecast Only)</h4>
+            <ThemeBadge tone="neutral">Expected schedule ≠ cash</ThemeBadge>
+          </div>
+          <form onSubmit={handleSavePlan} className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Cadence
+                <select
+                  value={cadence}
+                  onChange={(e) => {
+                    const next = e.target.value as StudentFundingCadence;
+                    setCadence(next);
+                    if (next !== 'custom') setRcptMonths(CADENCE_DEFAULT_MONTHS[next]);
+                  }}
+                  className="mt-1 w-full rounded-lg bg-[var(--ff-surface-input)] border border-[var(--ff-border-color)] px-2.5 py-2 text-xs text-[var(--ff-text-primary)]"
+                >
+                  <option value="monthly">Monthly (1 mo)</option>
+                  <option value="quarterly">Quarterly (3 mo)</option>
+                  <option value="half_yearly">Half-Yearly (6 mo)</option>
+                  <option value="yearly">Yearly (12 mo)</option>
+                  <option value="custom">Custom Months</option>
+                </select>
+              </label>
+              {cadence === 'custom' && (
+                <label className="text-xs text-[var(--ff-text-secondary)]">
+                  Months (1–24)
+                  <ThemeInput
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={customMonths}
+                    onChange={(e) => setCustomMonths(Number(e.target.value))}
+                  />
+                </label>
+              )}
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Planned Monthly ({currencyCode})
+                <ThemeInput
+                  type="number"
+                  step="0.01"
+                  value={plannedMonthlyRupees}
+                  onChange={(e) => setPlannedMonthlyRupees(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Expected Next Receipt Date
+                <ThemeInput
+                  type="date"
+                  value={expectedDate}
+                  onChange={(e) => setExpectedDate(e.target.value)}
+                />
+              </label>
+            </div>
+            <ThemeButton type="submit" variant="secondary" size="sm" disabled={savingPlan}>
+              {savingPlan ? 'Saving Plan...' : 'Save Funding Plan'}
+            </ThemeButton>
+          </form>
+        </ThemeCard>
+
+        <ThemeCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Record Money Received</h4>
+            <ThemeBadge tone="accent">Actual Cash Receipt</ThemeBadge>
+          </div>
+          <form onSubmit={handleSaveReceipt} className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Received Amount ({currencyCode})
+                <ThemeInput
+                  type="number"
+                  step="0.01"
+                  value={rcptAmount}
+                  onChange={(e) => setRcptAmount(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Received Date
+                <ThemeInput
+                  type="date"
+                  value={rcptDate}
+                  onChange={(e) => setRcptDate(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Coverage Start Month
+                <ThemeInput
+                  type="month"
+                  value={rcptStartMonth}
+                  onChange={(e) => setRcptStartMonth(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-[var(--ff-text-secondary)]">
+                Coverage Months
+                <ThemeInput
+                  type="number"
+                  min={1}
+                  max={24}
+                  value={rcptMonths}
+                  onChange={(e) => setRcptMonths(Number(e.target.value))}
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <ThemeInput
+                placeholder="Source label (e.g. Family allowance)"
+                value={rcptSource}
+                onChange={(e) => setRcptSource(e.target.value)}
+              />
+              <ThemeInput
+                placeholder="Optional note"
+                value={rcptNote}
+                onChange={(e) => setRcptNote(e.target.value)}
+              />
+            </div>
+
+            {preview && (
+              <div className="p-2.5 rounded-xl bg-[var(--ff-surface-elevated)] border border-[var(--ff-border-color)] text-xs space-y-1">
+                <div className="font-semibold text-[var(--ff-text-primary)]">
+                  Allocation Preview ({preview.allocations.length} months):
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {preview.allocations.map((a, idx) => (
+                    <span
+                      key={a.monthKey}
+                      className="px-2 py-0.5 rounded bg-[var(--ff-surface-base)] border border-[var(--ff-border-color)]"
+                    >
+                      {a.monthKey}: {formatCurrency(a.amountMinor / 100, currencyCode)}{' '}
+                      {idx === 0 ? '(Current/Start)' : '(Protected)'}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <ThemeButton type="submit" variant="primary" size="sm" disabled={savingRcpt}>
+              {savingRcpt ? 'Recording...' : 'Confirm Actual Receipt'}
+            </ThemeButton>
+          </form>
+        </ThemeCard>
+      </div>
+
+      <ThemeCard className="p-4 space-y-2">
+        <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Recorded Actual Receipts ({receipts.length})</h4>
+        {receipts.length === 0 ? (
+          <p className="text-xs text-[var(--ff-text-muted)]">No actual receipts recorded yet.</p>
+        ) : (
+          <div className="space-y-1.5">
+            {receipts.map((r) => (
+              <div
+                key={r.id}
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--ff-surface-elevated)] text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-[var(--ff-text-primary)]">
+                    {formatCurrency(r.receivedAmountMinor / 100, r.currencyCode)}
+                  </span>{' '}
+                  on {r.receivedDate} · covers {r.coverageStartMonth} ({r.coverageMonths}m)
+                  {r.sourceLabel ? ` · ${r.sourceLabel}` : ''}
+                </div>
+                <div className="text-[var(--ff-text-secondary)]">
+                  {r.allocations.map((a) => `${a.monthKey}: ${formatCurrency(a.amountMinor / 100, r.currencyCode)}`).join(' · ')}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </ThemeCard>
+    </div>
+  );
+};

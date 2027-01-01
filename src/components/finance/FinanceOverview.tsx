@@ -29,6 +29,7 @@ import { RefundIouTrackerCard } from './RefundIouTrackerCard.tsx';
 import { MultiAccountWalletCard } from './MultiAccountWalletCard.tsx';
 import { SipStepUpCalculatorCard } from './SipStepUpCalculatorCard.tsx';
 import { LocalRuleAutomationsCard } from '../settings/LocalRuleAutomationsCard.tsx';
+import { StudentBudgetManagerView } from './StudentBudgetManagerView.tsx';
 import type { Bill, ExpenseCategory, ExpenseTransaction, IncomeTransaction, SubscriptionPlan } from '../../types/index.ts';
 import {
   ThemeButton,
@@ -80,7 +81,8 @@ type FinanceSubTab =
   | 'reports'
   | 'sandbox'
   | 'inflation'
-  | 'emergency';
+  | 'emergency'
+  | 'student_budgets';
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAction }) => {
   const { currency, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab } = useApp();
@@ -95,7 +97,8 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         requested === 'expenses' ||
         requested === 'savings' ||
         requested === 'vaults' ||
-        requested === 'reports'
+        requested === 'reports' ||
+        requested === 'student_budgets'
       ) {
         sessionStorage.removeItem('focusflow_finance_initial_subtab');
         return requested;
@@ -315,7 +318,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           />
           <div className="relative">
             <ThemeButton
-              variant={(['calendar', 'vaults', 'sandbox', 'inflation', 'emergency', 'reports'] as FinanceSubTab[]).includes(subTab) ? 'primary' : 'secondary'}
+              variant={(['calendar', 'vaults', 'sandbox', 'inflation', 'emergency', 'reports', 'student_budgets'] as FinanceSubTab[]).includes(subTab) ? 'primary' : 'secondary'}
               size="sm"
               onClick={() => setMoreFinanceOpen((v) => !v)}
               aria-expanded={moreFinanceOpen}
@@ -332,6 +335,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                     { id: 'inflation', label: 'Inflation Goals' },
                     { id: 'emergency', label: 'Emergency Sheet' },
                     { id: 'reports', label: 'Reports' },
+                    { id: 'student_budgets', label: 'Student Budget Manager' },
                   ] as Array<{ id: FinanceSubTab; label: string }>
                 ).map((item) => (
                   <button
@@ -389,6 +393,8 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         <EmergencyAssetSummary />
       ) : subTab === 'reports' ? (
         <FinancialReportsView />
+      ) : subTab === 'student_budgets' ? (
+        <StudentBudgetManagerView />
       ) : (
         <>
           {/* Top Filter Bar */}
