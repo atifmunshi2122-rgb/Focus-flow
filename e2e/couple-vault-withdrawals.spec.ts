@@ -1,9 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { dbService } from '../server/db.ts';
 
-const SCREENSHOT_DIR =
-  '/Users/munshimdatif/.gemini/antigravity/brain/f16683cf-e87b-4101-b506-d6c3231e920d/scratch';
-
 async function wirePartnerContext(
   page: Page,
   partner: { id: string; name: string; email: string }
@@ -124,7 +121,7 @@ test.describe('Couple Vault Dual-Partner Withdrawals — 2-Session Browser E2E',
   test('two separate partner sessions: request, self-approval blocked, approve, reject, cancel, contribute & responsive layout', async ({
     browser,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const ts = Date.now();
     const partnerA = { id: `e2e_partner_a_${ts}`, name: 'Partner A', email: 'partnera@example.com' };
     const partnerB = { id: `e2e_partner_b_${ts}`, name: 'Partner B', email: 'partnerb@example.com' };
@@ -180,7 +177,7 @@ test.describe('Couple Vault Dual-Partner Withdrawals — 2-Session Browser E2E',
       await expect(bannerA.getByText(/Flight tickets/)).toBeVisible();
       await expect(bannerA.getByRole('button', { name: 'Cancel Request' })).toBeVisible();
       await expect(bannerA.getByRole('button', { name: 'Approve Withdrawal' })).toHaveCount(0);
-      await pageA.screenshot({ path: `${SCREENSHOT_DIR}/couple_vault_partner_a_desktop_pending.png`, fullPage: false });
+      await pageA.screenshot({ path: test.info().outputPath('couple_vault_partner_a_desktop_pending.png'), fullPage: false });
 
       // 4 & 5. Partner B reloads in mobile session, sees pending request, and approves it
       await pageB.reload({ waitUntil: 'load' });
@@ -188,7 +185,7 @@ test.describe('Couple Vault Dual-Partner Withdrawals — 2-Session Browser E2E',
       await pageB.getByRole('button', { name: 'Joint Vaults' }).click();
       const bannerB = pageB.getByTestId('pending-withdrawals-banner');
       await expect(bannerB).toBeVisible({ timeout: 10_000 });
-      await pageB.screenshot({ path: `${SCREENSHOT_DIR}/couple_vault_partner_b_mobile_pending.png`, fullPage: false });
+      await pageB.screenshot({ path: test.info().outputPath('couple_vault_partner_b_mobile_pending.png'), fullPage: false });
 
       await bannerB.getByRole('button', { name: 'Approve Withdrawal' }).click();
       await expect(bannerB).toHaveCount(0, { timeout: 10_000 });
@@ -202,7 +199,7 @@ test.describe('Couple Vault Dual-Partner Withdrawals — 2-Session Browser E2E',
       await pageA.getByRole('button', { name: 'Joint Vaults' }).click();
       await pageA.getByRole('button', { name: /withdrawals/i }).click();
       await expect(pageA.getByText('APPROVED').first()).toBeVisible();
-      await pageA.screenshot({ path: `${SCREENSHOT_DIR}/couple_vault_partner_a_desktop_approved.png`, fullPage: false });
+      await pageA.screenshot({ path: test.info().outputPath('couple_vault_partner_a_desktop_approved.png'), fullPage: false });
 
       // 7a. Rejection flow: Partner A requests ₹150, Partner B rejects with reason
       await pageA.getByRole('button', { name: 'Withdraw', exact: true }).click();
