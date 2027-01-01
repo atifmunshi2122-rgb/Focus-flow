@@ -4,6 +4,13 @@ import { api } from '../../lib/api.ts';
 import { formatCurrency, toPaise as parseCurrencyInput } from '../../lib/currency.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import {
+  clearPendingWithdrawAttempt,
+  hasConfirmedWithdrawalRequest,
+  isDefinitiveWithdrawalRejection,
+  loadPendingWithdrawAttempt,
+  savePendingWithdrawAttempt,
+} from '../../lib/vaultWithdrawalRetry.ts';
+import {
   JointVault,
   VaultMember,
   VaultInvitation,
@@ -585,10 +592,53 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
 
   const applySummaryUpdate = (updatedSummary?: VaultSummary | null) => {
     if (updatedSummary) {
+      if (effectiveUserId) {
+        const persisted = loadPendingWithdrawAttempt(effectiveUserId, updatedSummary.vault.id);
+        const candidateReqId = pendingWithdrawRequestId || persisted?.requestId;
+        if (hasConfirmedWithdrawalRequest(updatedSummary.withdrawalRequests, candidateReqId)) {
+          clearPendingWithdrawAttempt(effectiveUserId, updatedSummary.vault.id);
+          if (pendingWithdrawRequestId && pendingWithdrawRequestId === candidateReqId) {
+            setPendingWithdrawRequestId(null);
+          }
+        }
+      }
       setVaults((prev) => prev.map((v) => (v.vault.id === updatedSummary.vault.id ? updatedSummary : v)));
     } else {
       loadVaults();
     }
+  };
+
+  const openWithdrawModalForVault = (targetVault: JointVault, summaryReqs: readonly VaultWithdrawalRequest[]) => {
+    const saved = effectiveUserId ? loadPendingWithdrawAttempt(effectiveUserId, targetVault.id) : null;
+    if (saved) {
+      if (hasConfirmedWithdrawalRequest(summaryReqs, saved.requestId)) {
+        clearPendingWithdrawAttempt(effectiveUserId, targetVault.id);
+      } else {
+        setPendingWithdrawRequestId(saved.requestId);
+        setWithdrawAmount(saved.amountInput);
+        setWithdrawReason(saved.reason);
+        setIsWithdrawModalOpen(true);
+        api
+          .getJointVaults()
+          .then((summaries) => {
+            const freshSummary = summaries.find((s) => s.vault.id === targetVault.id);
+            if (!freshSummary) return;
+            applySummaryUpdate(freshSummary);
+            if (hasConfirmedWithdrawalRequest(freshSummary.withdrawalRequests, saved.requestId)) {
+              showToast('Your previous withdrawal request was already received by the server.', 'info');
+              setIsWithdrawModalOpen(false);
+            }
+          })
+          .catch(() => {
+            // Keep persisted pendingWithdrawRequestId when verification cannot reach server
+          });
+        return;
+      }
+    }
+    setWithdrawAmount('');
+    setWithdrawReason('');
+    setPendingWithdrawRequestId(null);
+    setIsWithdrawModalOpen(true);
   };
 
   const handleCreateWithdrawalRequest = async (e: React.FormEvent) => {
@@ -614,6 +664,14 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
 
     const reqId = pendingWithdrawRequestId || `wdr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     if (!pendingWithdrawRequestId) setPendingWithdrawRequestId(reqId);
+    if (effectiveUserId) {
+      savePendingWithdrawAttempt(effectiveUserId, currentSummary.vault.id, {
+        requestId: reqId,
+        amountInput: withdrawAmount,
+        reason: withdrawReason,
+        updatedAt: new Date().toISOString(),
+      });
+    }
 
     setIsSubmittingWithdrawal(true);
     try {
@@ -622,6 +680,9 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
         reason: withdrawReason.trim() || undefined,
         requestId: reqId,
       });
+      if (effectiveUserId) {
+        clearPendingWithdrawAttempt(effectiveUserId, currentSummary.vault.id);
+      }
       showToast('Withdrawal request sent for partner approval!', 'success');
       setIsWithdrawModalOpen(false);
       setWithdrawAmount('');
@@ -629,6 +690,12 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
       setPendingWithdrawRequestId(null);
       applySummaryUpdate(res.summary);
     } catch (err) {
+      if (isDefinitiveWithdrawalRejection(err)) {
+        if (effectiveUserId) {
+          clearPendingWithdrawAttempt(effectiveUserId, currentSummary.vault.id);
+        }
+        setPendingWithdrawRequestId(null);
+      }
       showToast(err instanceof Error ? err.message : 'Failed to submit withdrawal request', 'error');
     } finally {
       setIsSubmittingWithdrawal(false);
@@ -1190,12 +1257,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
               variant="secondary"
               size="xs"
               disabled={availableForWithdrawalPaise <= 0}
-              onClick={() => {
-                setWithdrawAmount('');
-                setWithdrawReason('');
-                setPendingWithdrawRequestId(null);
-                setIsWithdrawModalOpen(true);
-              }}
+              onClick={() => openWithdrawModalForVault(vault, withdrawalRequests)}
               title={
                 availableForWithdrawalPaise <= 0
                   ? 'No available balance to withdraw'
@@ -2034,12 +2096,7 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
                 variant="primary"
                 size="xs"
                 disabled={availableForWithdrawalPaise <= 0}
-                onClick={() => {
-                  setWithdrawAmount('');
-                  setWithdrawReason('');
-                  setPendingWithdrawRequestId(null);
-                  setIsWithdrawModalOpen(true);
-                }}
+                onClick={() => openWithdrawModalForVault(vault, withdrawalRequests)}
               >
                 <ArrowDownToLine className="w-3.5 h-3.5 mr-1" />
                 <span>Request Withdrawal</span>
@@ -2234,6 +2291,12 @@ export const JointVaultsView: React.FC<JointVaultsViewProps> = ({
               Your partner will be notified to approve or reject this request. Balance is not deducted until approved.
             </span>
           </div>
+
+          {pendingWithdrawRequestId && (
+            <div className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/25 text-[11px] text-sky-300">
+              Unconfirmed previous attempt detected. Retrying safely reuses the same request ID to prevent duplicate withdrawals.
+            </div>
+          )}
 
           <div className="pt-2 flex justify-end gap-2">
             <ThemeButton

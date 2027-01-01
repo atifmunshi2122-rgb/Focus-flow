@@ -254,7 +254,7 @@ export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
             </ThemeButton>
           ) : (
             <span className="text-xs text-[var(--ff-text-muted)]">
-              Answer all questions before submitting.
+              Answer all questions before submitting ({Object.keys(selectedAnswers).length}/{quiz.questions.length}).
             </span>
           )}
 
@@ -266,7 +266,7 @@ export const TakeStudyQuizModal: React.FC<TakeStudyQuizModalProps> = ({
               <ThemeButton
                 variant="primary"
                 onClick={handleSubmit}
-                disabled={submitting || Object.keys(selectedAnswers).length === 0}
+                disabled={submitting || Object.keys(selectedAnswers).length < quiz.questions.length}
               >
                 {submitting ? 'Submitting...' : 'Submit Answers'}
               </ThemeButton>
