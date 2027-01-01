@@ -22908,6 +22908,17 @@ var StudentBudgetService = class {
         return { synced: true, action: "reversed", expenseId: match.id };
       }
       if (match && !match.reversedAt) {
+        if (input.expectedUpdatedAt && match.updatedAt > input.expectedUpdatedAt) {
+          await tx.saveAllowanceLink({
+            ...link,
+            lastSyncError: `Conflict on ${match.description}: modified concurrently.`
+          });
+          throw new StudentBudgetApiError(
+            409,
+            "SYNC_CONFLICT",
+            "Simultaneous edit conflict detected on this transaction."
+          );
+        }
         if (match.periodId !== monthKey) {
           const oldPeriod = existingPeriods.find((p) => p.monthKey === match.periodId);
           if (oldPeriod?.status === "closed" || existingPeriod?.status === "closed") {
@@ -25150,7 +25161,7 @@ financeRouter.post("/finance/student-budgets/allowance-sync/expense", asyncHandl
     const body = assertPlainObject(req.body);
     rejectUnknownFields(
       body,
-      /* @__PURE__ */ new Set(["externalExpenseId", "action", "date", "amountMinorUnits", "currencyCode", "categoryName", "description", "notes", "idempotencyKey"])
+      /* @__PURE__ */ new Set(["externalExpenseId", "action", "date", "amountMinorUnits", "currencyCode", "categoryName", "description", "expectedUpdatedAt", "notes", "idempotencyKey"])
     );
     if (body.action !== "upsert" && body.action !== "delete") {
       throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "action must be upsert or delete.");
@@ -25164,6 +25175,7 @@ financeRouter.post("/finance/student-budgets/allowance-sync/expense", asyncHandl
       currencyCode: requireCurrency(body.currencyCode),
       categoryName: requireNonEmptyStr(body.categoryName, "categoryName", 80),
       description: requireNonEmptyStr(body.description, "description", 200),
+      ...body.expectedUpdatedAt ? { expectedUpdatedAt: optionalStr(body.expectedUpdatedAt, "expectedUpdatedAt", 64) ?? null } : {},
       notes: optionalStr(body.notes, "notes", 500)
     });
     res.status(statusCode).json(result);

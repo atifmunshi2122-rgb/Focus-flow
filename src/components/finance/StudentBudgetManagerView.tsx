@@ -7,7 +7,12 @@ import {
   evaluateBudgetThreshold,
 } from '../../lib/studentBudgetEngine.ts';
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
-import { setLocalAllowanceLinkFlag } from '../../lib/studentBudgetAllowanceAdapter.ts';
+import {
+  flushAllowanceSyncQueue,
+  loadAllowanceSyncQueue,
+  runIntegrationConsistencyCheck,
+  setLocalAllowanceLinkFlag,
+} from '../../lib/studentBudgetAllowanceAdapter.ts';
 import type { CurrencyCode } from '../../types/index.ts';
 import type { StudentAllowanceLink, StudentDashboardSummary } from '../../types/studentBudget.ts';
 import { FundingAndReceiptsPanel } from './student-budget/FundingAndReceiptsPanel.tsx';
@@ -122,6 +127,22 @@ export const StudentBudgetManagerView: React.FC = () => {
   const refreshSelected = async (targetId?: string) => {
     const id = targetId ?? selectedId;
     await Promise.all([loadProfiles(id, true), loadReport(id)]);
+  };
+
+  const handleExportJsonBackup = () => {
+    if (!report) return;
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      allowanceLink,
+      ...report,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `student-budget-backup-${report.summary.student.displayName.toLowerCase().replace(/\s+/g, '-')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleExportCsv = () => {
@@ -325,24 +346,52 @@ export const StudentBudgetManagerView: React.FC = () => {
                 const isThisStudentConnected =
                   Boolean(allowanceLink?.connected) &&
                   allowanceLink?.studentId === report.summary.student.id;
+                const pendingQueueCount = loadAllowanceSyncQueue().length;
+                const consistency = runIntegrationConsistencyCheck({
+                  link: allowanceLink,
+                  summary: report.summary,
+                  studentExpenses: report.expenses,
+                  maExpenses: [],
+                  pendingQueueCount,
+                });
                 return (
                 <div className="space-y-4">
                   <ThemeCard className="p-3.5 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-[var(--ff-text-primary)]">
                           Monthly Allowance Integration
                         </span>
                         <ThemeBadge tone={isThisStudentConnected ? 'success' : 'neutral'}>
                           {isThisStudentConnected ? 'Connected' : 'Not Connected'}
                         </ThemeBadge>
+                        {isThisStudentConnected && (
+                          <ThemeBadge tone={consistency.healthy ? 'success' : 'warning'}>
+                            {consistency.healthy ? 'Consistent & Reconciled' : `${consistency.issues.length} Sync Issue(s)`}
+                          </ThemeBadge>
+                        )}
                         {allowanceLink?.connected && !isThisStudentConnected && (
                           <ThemeBadge tone="warning">
                             Linked to {allowanceLink.studentName}
                           </ThemeBadge>
                         )}
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
+                        {pendingQueueCount > 0 && (
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              await flushAllowanceSyncQueue();
+                              await refreshSelected(report.summary.student.id);
+                            }}
+                          >
+                            Retry Offline Queue ({pendingQueueCount})
+                          </ThemeButton>
+                        )}
+                        <ThemeButton size="sm" variant="secondary" onClick={handleExportJsonBackup}>
+                          Backup JSON
+                        </ThemeButton>
                         {isThisStudentConnected ? (
                           <ThemeButton
                             size="sm"
@@ -399,6 +448,23 @@ export const StudentBudgetManagerView: React.FC = () => {
                         <div>
                           <span className="text-[var(--ff-text-secondary)]">Carry-Forward: </span>
                           <strong className="text-cyan-400">+{formatCurrency(report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)}</strong>
+                        </div>
+                        <div className="col-span-2 sm:col-span-4 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--ff-text-muted)]">
+                          <span>
+                            Last Synced:{' '}
+                            {allowanceLink?.lastSyncedAt
+                              ? allowanceLink.lastSyncedAt.slice(0, 19).replace('T', ' ')
+                              : 'Never'}
+                          </span>
+                          <span>Synced Transactions: {consistency.syncedCount}</span>
+                          <span>Duplicates Detected: {consistency.duplicateCount}</span>
+                          <span>
+                            Ledger Diff:{' '}
+                            {formatCurrency(
+                              consistency.studentBudgetReconciliationDiffMinor,
+                              report.summary.student.currencyCode
+                            )}
+                          </span>
                         </div>
                       </div>
                     )}

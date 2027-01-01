@@ -1346,6 +1346,7 @@ export class StudentBudgetService {
       currencyCode: CurrencyCode;
       categoryName: string;
       description: string;
+      expectedUpdatedAt?: string | null;
       notes?: string;
     }
   ) {
@@ -1408,6 +1409,17 @@ export class StudentBudgetService {
 
       // action === 'upsert'
       if (match && !match.reversedAt) {
+        if (input.expectedUpdatedAt && match.updatedAt > input.expectedUpdatedAt) {
+          await tx.saveAllowanceLink({
+            ...link,
+            lastSyncError: `Conflict on ${match.description}: modified concurrently.`,
+          });
+          throw new StudentBudgetApiError(
+            409,
+            'SYNC_CONFLICT',
+            'Simultaneous edit conflict detected on this transaction.'
+          );
+        }
         if (match.periodId !== monthKey) {
           // Date moved across months: reverse old period and add to new period
           const oldPeriod = existingPeriods.find((p) => p.monthKey === match.periodId);

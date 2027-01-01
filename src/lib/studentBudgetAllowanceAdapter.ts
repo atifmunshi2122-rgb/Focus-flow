@@ -131,6 +131,86 @@ export interface SyncedAllowanceContext {
  * and carry-forward into Monthly Allowance's ledger & expense view without mutating
  * historical Monthly Allowance deposits or creating duplicate expenses.
  */
+export interface IntegrationConsistencyResult {
+  healthy: boolean;
+  syncedCount: number;
+  missingInStudentBudgetCount: number;
+  duplicateCount: number;
+  studentBudgetReconciliationDiffMinor: number;
+  pendingQueueCount: number;
+  issues: string[];
+}
+
+export function runIntegrationConsistencyCheck(params: {
+  link: StudentAllowanceLink | null;
+  summary: StudentDashboardSummary | null;
+  studentExpenses: readonly StudentExpense[];
+  maExpenses: readonly ExpenseTransaction[];
+  pendingQueueCount?: number;
+}): IntegrationConsistencyResult {
+  const { link, summary, studentExpenses, maExpenses, pendingQueueCount = 0 } = params;
+  const issues: string[] = [];
+
+  if (!summary) {
+    return {
+      healthy: true,
+      syncedCount: 0,
+      missingInStudentBudgetCount: 0,
+      duplicateCount: 0,
+      studentBudgetReconciliationDiffMinor: 0,
+      pendingQueueCount,
+      issues: [],
+    };
+  }
+
+  // Detect duplicate externalSourceId entries among active synced expenses
+  const seenExtIds = new Map<string, number>();
+  let syncedCount = 0;
+  for (const se of studentExpenses) {
+    if (se.reversedAt || !se.externalSourceId) continue;
+    syncedCount += 1;
+    seenExtIds.set(se.externalSourceId, (seenExtIds.get(se.externalSourceId) ?? 0) + 1);
+  }
+  const duplicateCount = Array.from(seenExtIds.values()).filter((c) => c > 1).length;
+  if (duplicateCount > 0) {
+    issues.push(`Detected ${duplicateCount} duplicate synced transaction(s).`);
+  }
+
+  // Detect MA expenses missing from Student Budget when connected
+  let missingInStudentBudgetCount = 0;
+  if (link?.connected && link.studentId === summary.student.id) {
+    for (const ma of maExpenses) {
+      if (ma.deletedAt || ma.id.startsWith('sb_exp_')) continue;
+      if (!seenExtIds.has(`ma_exp:${ma.id}`)) {
+        missingInStudentBudgetCount += 1;
+      }
+    }
+    if (missingInStudentBudgetCount > 0) {
+      issues.push(`${missingInStudentBudgetCount} Monthly Allowance expense(s) pending sync.`);
+    }
+    if (link.currencyCode !== summary.student.currencyCode) {
+      issues.push(`Currency mismatch: link ${link.currencyCode} vs student ${summary.student.currencyCode}.`);
+    }
+  }
+
+  if (summary.reconciliationDiffMinor !== 0) {
+    issues.push(`Ledger reconciliation mismatch: ${summary.reconciliationDiffMinor} minor units.`);
+  }
+  if (pendingQueueCount > 0) {
+    issues.push(`${pendingQueueCount} offline sync operation(s) queued for retry.`);
+  }
+
+  return {
+    healthy: issues.length === 0,
+    syncedCount,
+    missingInStudentBudgetCount,
+    duplicateCount,
+    studentBudgetReconciliationDiffMinor: summary.reconciliationDiffMinor,
+    pendingQueueCount,
+    issues,
+  };
+}
+
 export function buildSyncedAllowanceOverlay(params: {
   link: StudentAllowanceLink | null;
   summary: StudentDashboardSummary | null;

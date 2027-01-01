@@ -45,6 +45,7 @@ import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudge
 import {
   buildSyncedAllowanceOverlay,
   flushAllowanceSyncQueue,
+  loadAllowanceSyncQueue,
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
 import type { StudentAllowanceLink } from '../../types/studentBudget.ts';
@@ -95,6 +96,11 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
   const [savingsIdempotencyKey, setSavingsIdempotencyKey] = useState('');
   const [savingsError, setSavingsError] = useState<string | null>(null);
   const [savingVaultTx, setSavingVaultTx] = useState(false);
+  const [pendingWithdrawalConfirm, setPendingWithdrawalConfirm] = useState<{
+    amountPaise: number;
+    note: string;
+    idempotencyKey: string;
+  } | null>(null);
 
   // Individual Month Details Modal
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
@@ -162,18 +168,26 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
       if (document.visibilityState === 'visible') checkRollover();
     };
     document.addEventListener('visibilitychange', onVis);
+    const onOnline = () => {
+      void flushAllowanceSyncQueue().then((flushed) => {
+        if (flushed > 0) void loadData();
+      });
+    };
+    window.addEventListener('online', onOnline);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('online', onOnline);
     };
   }, [loadData]);
 
   // Close modals on Escape key
   useEffect(() => {
-    if (!addModalOpen && !selectedMonthKey && !budgetModalOpen && !savingsModalMode) return;
+    if (!addModalOpen && !selectedMonthKey && !budgetModalOpen && !savingsModalMode && !pendingWithdrawalConfirm) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (addModalOpen && !submitting) setAddModalOpen(false);
+        if (pendingWithdrawalConfirm && !savingVaultTx) setPendingWithdrawalConfirm(null);
+        else if (addModalOpen && !submitting) setAddModalOpen(false);
         else if (budgetModalOpen && !savingBudget) setBudgetModalOpen(false);
         else if (savingsModalMode && !savingVaultTx) setSavingsModalMode(null);
         else if (selectedMonthKey) setSelectedMonthKey(null);
@@ -181,7 +195,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [addModalOpen, selectedMonthKey, budgetModalOpen, savingsModalMode, submitting, savingBudget, savingVaultTx]);
+  }, [addModalOpen, selectedMonthKey, budgetModalOpen, savingsModalMode, pendingWithdrawalConfirm, submitting, savingBudget, savingVaultTx]);
 
   const syncedOverlay = useMemo(() => {
     const activeReceipt = syncedReport?.receipts.find((r) => !r.reversedAt);
@@ -389,12 +403,29 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
     }
 
     const amountPaise = Math.round(parsedRupees * 100);
+    if (savingsModalMode === 'withdrawal') {
+      if (amountPaise > dashboard.savingsVaultBalancePaise) {
+        setSavingsError(
+          `Insufficient Savings Vault balance (${formatINRPaise(dashboard.savingsVaultBalancePaise)} available).`
+        );
+        return;
+      }
+      setSavingsError(null);
+      setPendingWithdrawalConfirm({
+        amountPaise,
+        note: savingsNoteInput,
+        idempotencyKey: savingsIdempotencyKey,
+      });
+      setSavingsModalMode(null);
+      return;
+    }
+
     setSavingVaultTx(true);
     try {
       const res = await monthlyAllowanceService.recordSavingsTransaction({
         userId: currentUserId,
         isFirebaseSignedIn,
-        type: savingsModalMode,
+        type: 'manual_deposit',
         amountPaise,
         note: savingsNoteInput,
         idempotencyKey: savingsIdempotencyKey,
@@ -406,10 +437,38 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
       }
       setLedger(res.ledger);
       setSavingsModalMode(null);
+      showToast?.(`Deposited ${formatINRPaise(amountPaise)} into Savings Vault.`, 'success');
+    } finally {
+      setSavingVaultTx(false);
+    }
+  };
+
+  const executeVaultWithdrawal = async (creditToMonthlyAllowance: boolean) => {
+    if (savingVaultTx || !pendingWithdrawalConfirm) return;
+    setSavingsError(null);
+    setSavingVaultTx(true);
+    try {
+      const { amountPaise, note, idempotencyKey } = pendingWithdrawalConfirm;
+      const res = await monthlyAllowanceService.recordSavingsTransaction({
+        userId: currentUserId,
+        isFirebaseSignedIn,
+        type: 'withdrawal',
+        amountPaise,
+        note,
+        creditToMonthlyAllowance,
+        idempotencyKey,
+        expenses,
+      });
+      if (!res.ok) {
+        setSavingsError(res.error || 'Could not record withdrawal.');
+        return;
+      }
+      setLedger(res.ledger);
+      setPendingWithdrawalConfirm(null);
       showToast?.(
-        savingsModalMode === 'manual_deposit'
-          ? `Deposited ${formatINRPaise(amountPaise)} into Savings Vault.`
-          : `Withdrew ${formatINRPaise(amountPaise)} from Savings Vault to spendable balance.`,
+        creditToMonthlyAllowance
+          ? `Withdrew ${formatINRPaise(amountPaise)} from Auto Savings Vault and added to Monthly Allowance.`
+          : `Withdrew ${formatINRPaise(amountPaise)} from Auto Savings Vault (not added to Monthly Allowance).`,
         'success'
       );
     } finally {
@@ -498,6 +557,16 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                   Emergency Reserve: <strong className="text-amber-300">{formatINRPaise(syncedOverlay.context.emergencyReserveMinor)}</strong>
                 </span>
               )}
+              <span>
+                Sync:{' '}
+                <strong className="text-[#42C98A]">
+                  {loadAllowanceSyncQueue().length > 0
+                    ? `${loadAllowanceSyncQueue().length} pending`
+                    : allowanceLink?.lastSyncedAt
+                      ? `Synced ${allowanceLink.lastSyncedAt.slice(11, 16)} UTC`
+                      : 'Active'}
+                </strong>
+              </span>
             </div>
           </div>
           <button
@@ -1477,7 +1546,7 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                 />
                 {savingsModalMode === 'withdrawal' && (
                   <p className="mt-1 text-[11px] text-[#A5AEA5]">
-                    Available in Savings Vault: {formatINRPaise(dashboard.savingsVaultBalancePaise)}. Withdrawn funds move into {currentMonth.label} spendable balance.
+                    Available in Auto Savings Vault: {formatINRPaise(dashboard.savingsVaultBalancePaise)}. Next, you will confirm whether to add this withdrawal to Monthly Allowance.
                   </p>
                 )}
               </div>
@@ -1518,10 +1587,75 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                   disabled={savingVaultTx}
                   className="px-4 py-2 rounded-xl bg-[#B8F36B] hover:bg-[#A6E358] text-[#090D0A] text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {savingVaultTx ? 'Processing...' : 'Confirm'}
+                  {savingVaultTx ? 'Processing...' : savingsModalMode === 'withdrawal' ? 'Continue' : 'Confirm'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Permission-Based Withdrawal Confirmation Dialog */}
+      {pendingWithdrawalConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="withdrawal-confirm-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#111813] border border-[#243328] p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 id="withdrawal-confirm-title" className="text-base font-bold text-[#F1F5EF]">
+                Withdrawal Confirmation
+              </h3>
+              <button
+                type="button"
+                aria-label="Close withdrawal confirmation"
+                disabled={savingVaultTx}
+                onClick={() => setPendingWithdrawalConfirm(null)}
+                className="p-1.5 rounded-lg text-[#A5AEA5] hover:text-[#F1F5EF] hover:bg-[#1B261F] cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#090D0A] border border-[#243328] space-y-2">
+              <div className="text-xs text-[#A5AEA5]">Source: Auto Savings Vault</div>
+              <div className="text-2xl font-bold font-mono text-[#B8F36B]">
+                {formatINRPaise(pendingWithdrawalConfirm.amountPaise)}
+              </div>
+              <p className="text-xs text-[#F1F5EF]">
+                You are withdrawing <strong>{formatINRPaise(pendingWithdrawalConfirm.amountPaise)}</strong> from Auto Savings Vault.
+              </p>
+              <p className="text-xs text-[#A5AEA5]">
+                Would you like to add this withdrawn amount to your Monthly Allowance?
+              </p>
+            </div>
+
+            {savingsError && (
+              <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                {savingsError}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingVaultTx}
+                onClick={() => void executeVaultWithdrawal(true)}
+                className="w-full px-4 py-2.5 rounded-xl bg-[#B8F36B] hover:bg-[#A6E358] text-[#090D0A] text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingVaultTx ? 'Processing...' : 'Yes, Add to Monthly Allowance'}
+              </button>
+              <button
+                type="button"
+                disabled={savingVaultTx}
+                onClick={() => void executeVaultWithdrawal(false)}
+                className="w-full px-4 py-2.5 rounded-xl bg-[#151D17] hover:bg-[#1C271F] border border-[#243328] text-xs font-semibold text-[#F1F5EF] cursor-pointer disabled:opacity-50"
+              >
+                {savingVaultTx ? 'Processing...' : 'No, Withdraw Without Adding'}
+              </button>
+            </div>
           </div>
         </div>
       )}
