@@ -7,8 +7,9 @@ import {
   evaluateBudgetThreshold,
 } from '../../lib/studentBudgetEngine.ts';
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
+import { setLocalAllowanceLinkFlag } from '../../lib/studentBudgetAllowanceAdapter.ts';
 import type { CurrencyCode } from '../../types/index.ts';
-import type { StudentDashboardSummary } from '../../types/studentBudget.ts';
+import type { StudentAllowanceLink, StudentDashboardSummary } from '../../types/studentBudget.ts';
 import { FundingAndReceiptsPanel } from './student-budget/FundingAndReceiptsPanel.tsx';
 import { PeriodsAndExpensesPanel } from './student-budget/PeriodsAndExpensesPanel.tsx';
 import { RecurringAndForecastPanel } from './student-budget/RecurringAndForecastPanel.tsx';
@@ -26,6 +27,8 @@ export const StudentBudgetManagerView: React.FC = () => {
   selectedIdRef.current = selectedId;
   const [report, setReport] = useState<StudentFullReport | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('overview');
+  const [allowanceLink, setAllowanceLink] = useState<StudentAllowanceLink | null>(null);
+  const [linkingAllowance, setLinkingAllowance] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -76,6 +79,15 @@ export const StudentBudgetManagerView: React.FC = () => {
 
   useEffect(() => {
     void loadProfiles();
+    void studentBudgetApi
+      .getAllowanceLink()
+      .then(({ link }) => {
+        setAllowanceLink(link);
+        setLocalAllowanceLinkFlag(Boolean(link?.connected));
+      })
+      .catch(() => {
+        // non-fatal
+      });
   }, [loadProfiles]);
 
   useEffect(() => {
@@ -302,8 +314,98 @@ export const StudentBudgetManagerView: React.FC = () => {
                   report.summary.currentMonthSpendableMinor,
                   report.summary.currentMonthExpensesMinor
                 );
+                const maSpentMinor = report.expenses
+                  .filter(
+                    (e) =>
+                      !e.reversedAt &&
+                      e.periodId === report.summary.currentMonthKey &&
+                      e.sourceModule === 'monthly_allowance'
+                  )
+                  .reduce((s, e) => s + e.amountMinorUnits, 0);
+                const isThisStudentConnected =
+                  Boolean(allowanceLink?.connected) &&
+                  allowanceLink?.studentId === report.summary.student.id;
                 return (
                 <div className="space-y-4">
+                  <ThemeCard className="p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-[var(--ff-text-primary)]">
+                          Monthly Allowance Integration
+                        </span>
+                        <ThemeBadge tone={isThisStudentConnected ? 'success' : 'neutral'}>
+                          {isThisStudentConnected ? 'Connected' : 'Not Connected'}
+                        </ThemeBadge>
+                        {allowanceLink?.connected && !isThisStudentConnected && (
+                          <ThemeBadge tone="warning">
+                            Linked to {allowanceLink.studentName}
+                          </ThemeBadge>
+                        )}
+                      </div>
+                      <div className="flex gap-2">
+                        {isThisStudentConnected ? (
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            disabled={linkingAllowance}
+                            onClick={async () => {
+                              setLinkingAllowance(true);
+                              try {
+                                const { link } = await studentBudgetApi.disconnectAllowanceLink();
+                                setAllowanceLink(link);
+                                setLocalAllowanceLinkFlag(false);
+                              } finally {
+                                setLinkingAllowance(false);
+                              }
+                            }}
+                          >
+                            Disconnect Monthly Allowance
+                          </ThemeButton>
+                        ) : (
+                          <ThemeButton
+                            size="sm"
+                            variant="primary"
+                            disabled={linkingAllowance || report.summary.student.status === 'archived'}
+                            onClick={async () => {
+                              setLinkingAllowance(true);
+                              try {
+                                const { link } = await studentBudgetApi.connectAllowanceLink(report.summary.student.id);
+                                setAllowanceLink(link);
+                                setLocalAllowanceLinkFlag(true);
+                              } finally {
+                                setLinkingAllowance(false);
+                              }
+                            }}
+                          >
+                            Connect to Monthly Allowance
+                          </ThemeButton>
+                        )}
+                      </div>
+                    </div>
+                    {isThisStudentConnected && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-1">
+                        <div>
+                          <span className="text-[var(--ff-text-secondary)]">Linked Profile: </span>
+                          <strong>{allowanceLink?.studentName}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[var(--ff-text-secondary)]">Synced Budget: </span>
+                          <strong>{formatCurrency(report.summary.currentMonthSpendableMinor, report.summary.student.currencyCode)}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[var(--ff-text-secondary)]">MA Spending: </span>
+                          <strong className="text-rose-400">{formatCurrency(maSpentMinor, report.summary.student.currencyCode)}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[var(--ff-text-secondary)]">Carry-Forward: </span>
+                          <strong className="text-cyan-400">+{formatCurrency(report.summary.currentMonthCarryForwardMinor, report.summary.student.currencyCode)}</strong>
+                        </div>
+                      </div>
+                    )}
+                    {allowanceLink?.lastSyncError && (
+                      <div className="text-xs text-rose-400">Sync Error: {allowanceLink.lastSyncError}</div>
+                    )}
+                  </ThemeCard>
                   {report.alerts.map((al) => (
                     <div
                       key={al.id}

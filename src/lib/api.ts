@@ -1253,10 +1253,10 @@ export const api = {
       }
     ),
 
-  createExpense: (data: Partial<ExpenseTransaction>) => {
+  createExpense: async (data: Partial<ExpenseTransaction>) => {
     const clientId = data.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const withId = { ...data, id: clientId };
-    return withPrimaryWrite<ExpenseTransaction>(
+    const created = await withPrimaryWrite<ExpenseTransaction>(
       (uid) => firestoreService.createExpense(uid, withId),
       () =>
         request<ExpenseTransaction>('/finance/expenses', {
@@ -1283,10 +1283,26 @@ export const api = {
         }),
       }
     );
+    try {
+      const { enqueueAndSyncAllowanceExpense } = await import('./studentBudgetAllowanceAdapter.ts');
+      await enqueueAndSyncAllowanceExpense({
+        externalExpenseId: created.id || clientId,
+        action: 'upsert',
+        date: created.date || data.date || getTodayDateString(),
+        amountMinorUnits: Number(created.amountPaise ?? data.amountPaise ?? 0),
+        currencyCode: 'INR',
+        categoryName: created.categoryName || data.categoryName || 'General',
+        description: created.description || data.description || 'Monthly Allowance Expense',
+        notes: created.notes || data.notes,
+      });
+    } catch {
+      // non-fatal background sync
+    }
+    return created;
   },
 
-  updateExpense: (id: string, data: Partial<ExpenseTransaction>) =>
-    withPrimaryWrite(
+  updateExpense: async (id: string, data: Partial<ExpenseTransaction>) => {
+    const updated = await withPrimaryWrite(
       (uid) => firestoreService.updateExpense(uid, id, data),
       () =>
         request<ExpenseTransaction>(`/finance/expenses/${encodeURIComponent(id)}`, {
@@ -1299,10 +1315,29 @@ export const api = {
         payload: { id, updates: data },
         optimisticResult: (uid) => ({ id, userId: uid, ...data } as ExpenseTransaction),
       }
-    ),
+    );
+    try {
+      const { enqueueAndSyncAllowanceExpense } = await import('./studentBudgetAllowanceAdapter.ts');
+      if (Number(updated.amountPaise ?? data.amountPaise ?? 0) > 0) {
+        await enqueueAndSyncAllowanceExpense({
+          externalExpenseId: id,
+          action: 'upsert',
+          date: updated.date || data.date || getTodayDateString(),
+          amountMinorUnits: Number(updated.amountPaise ?? data.amountPaise ?? 0),
+          currencyCode: 'INR',
+          categoryName: updated.categoryName || data.categoryName || 'General',
+          description: updated.description || data.description || 'Monthly Allowance Expense',
+          notes: updated.notes || data.notes,
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+    return updated;
+  },
 
-  deleteExpense: (id: string) =>
-    withPrimaryWrite(
+  deleteExpense: async (id: string) => {
+    const res = await withPrimaryWrite(
       async (uid) => {
         await firestoreService.deleteExpense(uid, id);
         return { success: true };
@@ -1317,7 +1352,23 @@ export const api = {
         payload: { id },
         optimisticResult: () => ({ success: true }),
       }
-    ),
+    );
+    try {
+      const { enqueueAndSyncAllowanceExpense } = await import('./studentBudgetAllowanceAdapter.ts');
+      await enqueueAndSyncAllowanceExpense({
+        externalExpenseId: id,
+        action: 'delete',
+        date: getTodayDateString(),
+        amountMinorUnits: 0,
+        currencyCode: 'INR',
+        categoryName: 'General',
+        description: 'Deleted in Monthly Allowance',
+      });
+    } catch {
+      // non-fatal
+    }
+    return res;
+  },
 
   // Recurring Expenses (Fixed)
   getRecurringExpenses: () =>

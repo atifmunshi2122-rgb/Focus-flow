@@ -58,10 +58,14 @@ test.describe('Student Budget Manager — Real Browser E2E', () => {
     await page.getByRole('button', { name: 'Confirm & Auto-Generate Monthly Budget' }).click();
     await expect(page.getByText(/Recorded Actual Receipts \(1\)/i)).toBeVisible({ timeout: 10_000 });
 
-    // Verify Overview shows ₹8,000 base/available and ₹16,000 protected future allocation
+    // Verify Overview shows ₹8,000 base/available and ₹16,000 protected future allocation, and test Monthly Allowance Integration
     await page.getByRole('button', { name: 'Overview', exact: true }).click();
     await expect(page.getByText(/₹8,000\.00/).first()).toBeVisible();
     await expect(page.getByText(/₹16,000\.00/).first()).toBeVisible();
+    await page.getByRole('button', { name: 'Connect to Monthly Allowance' }).click();
+    await expect(page.getByRole('button', { name: 'Disconnect Monthly Allowance' })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Disconnect Monthly Allowance' }).click();
+    await expect(page.getByRole('button', { name: 'Connect to Monthly Allowance' })).toBeVisible({ timeout: 10_000 });
 
     // Record ₹6,000 expense in current month -> ₹2,000 unused automatically carries forward to Month 2 (₹10,000 available)
     await page.getByRole('button', { name: 'Monthly Plan & Expenses' }).click();
