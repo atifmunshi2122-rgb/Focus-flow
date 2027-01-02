@@ -73,7 +73,7 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
       className={
         forceOpen
           ? 'fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg z-[110] rounded-2xl border border-slate-700/80 bg-[#0B1120]/95 text-slate-100 shadow-2xl backdrop-blur-xl p-4 sm:p-5 text-xs space-y-3'
-          : 'relative z-20 border-t border-slate-800/80 bg-[#0B1120]/95 text-slate-100 px-4 py-3 text-xs'
+          : 'relative z-0 border-t border-slate-800/80 bg-[#0B1120]/95 text-slate-100 px-4 py-3 pb-24 lg:pb-3 text-xs'
       }
     >
       <div className={forceOpen ? 'space-y-3' : 'max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'}>
