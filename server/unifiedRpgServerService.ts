@@ -1869,6 +1869,8 @@ export async function recordServerUnifiedEvent(
     };
 
     const prevLevel = current.character.overallLevel;
+    const prevRankStageId = current.character.currentStageId;
+    const prevRankStageOrder = resolveUnifiedRankStage(current.character).stage.stageOrder;
     const nextCap = computeVerifiedLegacyCoinCap(db, userId, nextState);
     return {
       next: nextState,
@@ -1878,6 +1880,8 @@ export async function recordServerUnifiedEvent(
         xpAwarded: totalXpAwarded,
         coinsAwarded,
         prevLevel,
+        prevRankStageId,
+        prevRankStageOrder,
         eventId: normalizedEvent.eventId,
         eventType: normalizedEvent.type,
         profile: buildUnifiedProfileResponse(nextState, serverOccurredAt, tz, nextCap),
@@ -1887,43 +1891,107 @@ export async function recordServerUnifiedEvent(
     lifetimeCheckSourceKey: verification.canonicalSourceKey || event.sourceKey,
     coinIdempotencyCheckKey: `direct_coin:${verification.canonicalSourceKey || event.sourceKey}`,
     xpLedgerCheckEventId: event.eventId,
-  }).then((res) => {
+  }).then(async (res) => {
     if (res.status === 'applied') {
-      const meta = res as { prevLevel?: number; eventId?: string; eventType?: string };
+      const meta = res as {
+        prevLevel?: number;
+        prevRankStageId?: string;
+        prevRankStageOrder?: number;
+        eventId?: string;
+        eventType?: string;
+      };
       const prevLevel = meta.prevLevel ?? res.profile.overallLevel;
+      const dispatches: Array<Promise<unknown>> = [];
+
       if (res.profile.overallLevel > prevLevel) {
-        void smartNotificationService
-          .dispatchNotification({
-            ownerUid: userId,
-            category: 'rpg',
-            eventType: 'rpg_level_up',
-            priority: 'normal',
-            title: `Level Up! Level ${res.profile.overallLevel}`,
-            body: `You reached Level ${res.profile.overallLevel} in FocusFlow RPG.`,
-            severity: 'success',
-            targetTab: 'rpg',
-            idempotencyKey: `rpg_lvl:${userId}:${res.profile.overallLevel}`,
-            bypassSelfGuard: true,
-          })
-          .catch(() => {});
+        dispatches.push(
+          smartNotificationService
+            .dispatchNotification({
+              ownerUid: userId,
+              category: 'rpg',
+              eventType: 'rpg_level_up',
+              priority: 'normal',
+              title: `Level Up! Level ${res.profile.overallLevel}`,
+              body: `You reached Level ${res.profile.overallLevel} in FocusFlow RPG.`,
+              severity: 'success',
+              targetTab: 'rpg',
+              idempotencyKey: `rpg_lvl:${userId}:${res.profile.overallLevel}`,
+              bypassSelfGuard: true,
+            })
+            .catch((err) => {
+              console.warn('[UnifiedRPG] Level Up notification dispatch failed:', {
+                uidSuffix: userId.slice(-6),
+                level: res.profile.overallLevel,
+                error: err instanceof Error ? err.message : 'dispatch_failed',
+              });
+            })
+        );
       }
+
+      const prevStageId = meta.prevRankStageId;
+      const prevStageOrder = meta.prevRankStageOrder ?? 0;
+      if (
+        prevStageId &&
+        res.profile.rankStageId &&
+        res.profile.rankStageId !== prevStageId &&
+        res.profile.rankStageOrder > prevStageOrder
+      ) {
+        const rankLabel = res.profile.rankStageId.replace(/_/g, ' ');
+        dispatches.push(
+          smartNotificationService
+            .dispatchNotification({
+              ownerUid: userId,
+              category: 'rpg',
+              eventType: 'rpg_rank_up',
+              priority: 'normal',
+              title: `Rank Up! ${rankLabel}`,
+              body: `Your Hunter Rank evolved from ${prevStageId.replace(/_/g, ' ')} to ${rankLabel}.`,
+              severity: 'success',
+              targetTab: 'rpg',
+              highlightValue: rankLabel,
+              idempotencyKey: `rpg_rank:${userId}:${res.profile.rankStageId}`,
+              bypassSelfGuard: true,
+            })
+            .catch((err) => {
+              console.warn('[UnifiedRPG] Rank Up notification dispatch failed:', {
+                uidSuffix: userId.slice(-6),
+                rankStageId: res.profile.rankStageId,
+                error: err instanceof Error ? err.message : 'dispatch_failed',
+              });
+            })
+        );
+      }
+
       if (res.xpAwarded > 0 && meta.eventId) {
         const label = (meta.eventType || 'activity').toLowerCase().replace(/_/g, ' ');
-        void smartNotificationService
-          .dispatchNotification({
-            ownerUid: userId,
-            category: 'rpg',
-            eventType: 'rpg_xp_earned',
-            priority: 'low',
-            xpAmount: res.xpAwarded,
-            title: `+${res.xpAwarded} Verified XP`,
-            body: `Earned ${res.xpAwarded} verified XP (${label}).`,
-            severity: 'info',
-            targetTab: 'rpg',
-            idempotencyKey: `rpg_xp:${userId}:${meta.eventId}`,
-            bypassSelfGuard: true,
-          })
-          .catch(() => {});
+        dispatches.push(
+          smartNotificationService
+            .dispatchNotification({
+              ownerUid: userId,
+              category: 'rpg',
+              eventType: 'rpg_xp_earned',
+              priority: 'low',
+              xpAmount: res.xpAwarded,
+              title: `+${res.xpAwarded} Verified XP`,
+              body: `Earned ${res.xpAwarded} verified XP (${label}).`,
+              severity: 'info',
+              targetTab: 'rpg',
+              idempotencyKey: `rpg_xp:${userId}:${meta.eventId}`,
+              bypassSelfGuard: true,
+            })
+            .catch((err) => {
+              console.warn('[UnifiedRPG] XP notification dispatch failed:', {
+                uidSuffix: userId.slice(-6),
+                eventId: meta.eventId,
+                error: err instanceof Error ? err.message : 'dispatch_failed',
+              });
+            })
+        );
+      }
+
+      // Await notification persistence so serverless runtimes do not drop them after HTTP response
+      if (dispatches.length > 0) {
+        await Promise.allSettled(dispatches);
       }
     }
     return res;

@@ -59,6 +59,12 @@ export const NotificationCenter: React.FC = () => {
   const [serverUnreadCount, setServerUnreadCount] = useState(0);
   const [serverHasMore, setServerHasMore] = useState(false);
   const [loadingServer, setLoadingServer] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const serverItemsRef = useRef<SmartNotificationRecord[]>([]);
+  useEffect(() => {
+    serverItemsRef.current = serverItems;
+  }, [serverItems]);
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -125,49 +131,67 @@ export const NotificationCenter: React.FC = () => {
         setServerItems([]);
         setServerUnreadCount(0);
         setServerHasMore(false);
+        setServerError(null);
         return;
       }
       const idToken = await getFirebaseIdToken();
       if (!idToken) return;
+      const reqId = ++requestSeqRef.current;
       setLoadingServer(true);
+      if (!append) setServerError(null);
       try {
-        const lastCreatedAt = append && serverItems.length > 0 ? serverItems[serverItems.length - 1].createdAt : '';
+        const currentItems = serverItemsRef.current;
+        const lastCreatedAt = append && currentItems.length > 0 ? currentItems[currentItems.length - 1].createdAt : '';
         const params = new URLSearchParams({ limit: '20' });
         if (lastCreatedAt) params.set('beforeCreatedAt', lastCreatedAt);
         const res = await fetch(`/api/notifications?${params.toString()}`, {
           headers: { Authorization: `Bearer ${idToken}` },
         });
-        if (!res.ok) return;
+        // Discard stale responses from superseded requests
+        if (reqId !== requestSeqRef.current) return;
+        if (!res.ok) {
+          setServerError(`Unable to refresh notifications (HTTP ${res.status}).`);
+          return;
+        }
         const data = (await res.json()) as {
           items?: SmartNotificationRecord[];
           unreadCount?: number;
           hasMore?: boolean;
         };
+        if (reqId !== requestSeqRef.current) return;
         const nextItems = Array.isArray(data.items) ? data.items : [];
-        setServerItems((prev) => (append ? [...prev, ...nextItems] : nextItems));
+        setServerItems((prev) => {
+          if (!append) return nextItems;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...nextItems.filter((n) => !seen.has(n.id))];
+        });
         setServerUnreadCount(Number(data.unreadCount) || 0);
         setServerHasMore(Boolean(data.hasMore));
+        setServerError(null);
       } catch {
-        // Ignore transient fetch errors
+        if (reqId === requestSeqRef.current) {
+          setServerError('Network error refreshing notifications.');
+        }
       } finally {
-        setLoadingServer(false);
+        if (reqId === requestSeqRef.current) {
+          setLoadingServer(false);
+        }
       }
     },
-    [firebaseUser, serverItems]
+    [firebaseUser]
   );
 
   useEffect(() => {
     void fetchServerNotifications(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firebaseUser?.uid]);
+  }, [firebaseUser?.uid, fetchServerNotifications]);
 
   useEffect(() => {
     if (open) {
       void fetchServerNotifications(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, fetchServerNotifications]);
 
+  // Event-driven refresh: foreground push, progression updates, manual refresh signal, tab visibility & focus
   useEffect(() => {
     const onForegroundPush = (e: Event) => {
       const detail = (e as CustomEvent<{ title?: string; body?: string }>).detail;
@@ -176,10 +200,43 @@ export const NotificationCenter: React.FC = () => {
       }
       void fetchServerNotifications(false);
     };
+    const onRefreshSignal = () => {
+      void fetchServerNotifications(false);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchServerNotifications(false);
+      }
+    };
+    const onFocus = () => {
+      void fetchServerNotifications(false);
+    };
+
     window.addEventListener('ff:foreground-push', onForegroundPush);
-    return () => window.removeEventListener('ff:foreground-push', onForegroundPush);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    window.addEventListener('ff:notifications-refresh', onRefreshSignal);
+    window.addEventListener('ff:progression-updated', onRefreshSignal);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
+
+    // Conservative 45s visible-only polling fallback (Firebase Spark friendly — no permanent Firestore listeners)
+    const intervalId =
+      firebaseUser && !firebaseUser.isAnonymous
+        ? window.setInterval(() => {
+            if (document.visibilityState === 'visible') {
+              void fetchServerNotifications(false);
+            }
+          }, 45_000)
+        : null;
+
+    return () => {
+      window.removeEventListener('ff:foreground-push', onForegroundPush);
+      window.removeEventListener('ff:notifications-refresh', onRefreshSignal);
+      window.removeEventListener('ff:progression-updated', onRefreshSignal);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [firebaseUser, fetchServerNotifications, showToast]);
 
   const totalUnreadCount = unreadNotificationCount + serverUnreadCount;
 
@@ -509,6 +566,18 @@ export const NotificationCenter: React.FC = () => {
                       ? 'You have read all your system alerts and reminders.'
                       : 'No overdue bills, due tasks, or category notifications.'}
                   </p>
+                  {serverError && (
+                    <div className="pt-2 space-y-1">
+                      <p className="text-[11px] text-rose-400">{serverError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void fetchServerNotifications(false)}
+                        className="text-[11px] font-semibold text-[var(--ff-accent-text)] hover:underline"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>
