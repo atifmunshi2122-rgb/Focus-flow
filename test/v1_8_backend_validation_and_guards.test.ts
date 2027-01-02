@@ -155,17 +155,16 @@ describe('v1.8.0 Backend Guards & Route Validation Suite', () => {
   });
 
   describe('2. Service Account Guard on Calendar & Push Routes', () => {
-    it('GET /api/devices/fcm/status returns 200 without crashing when service account is unconfigured', async () => {
+    it('GET /api/devices/fcm/status returns 503 SERVICE_UNAVAILABLE when service account is unconfigured', async () => {
       const res = await fetch(`${baseUrl}/api/devices/fcm/status`, {
         headers: {
           Authorization: `Bearer ${testToken}`,
         },
       });
 
-      assert.equal(res.status, 200);
+      assert.equal(res.status, 503);
       const json = await res.json() as any;
-      assert.equal(json.enabled, false);
-      assert.equal(json.deviceCount, 0);
+      assert.equal(json.code, 'SERVICE_UNAVAILABLE');
     });
 
     it('GET /api/integrations/google-calendar/status returns 200 without crashing when service account is unconfigured', async () => {
