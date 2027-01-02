@@ -70,8 +70,14 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
     <div
       role="dialog"
       aria-label="Cookie and Analytics Preferences"
-      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg z-[110] rounded-2xl border border-slate-700/80 bg-[#0B1120]/95 text-slate-100 shadow-2xl backdrop-blur-xl p-4 sm:p-5 text-xs space-y-3"
+      className={
+        forceOpen
+          ? 'fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg z-[110] rounded-2xl border border-slate-700/80 bg-[#0B1120]/95 text-slate-100 shadow-2xl backdrop-blur-xl p-4 sm:p-5 text-xs space-y-3'
+          : 'relative z-20 border-t border-slate-800/80 bg-[#0B1120]/95 text-slate-100 px-4 py-3 text-xs'
+      }
     >
+      <div className={forceOpen ? 'space-y-3' : 'max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'}>
+      <div className={forceOpen ? 'space-y-3' : 'space-y-1'}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2 font-bold text-sm text-white">
           <Cookie className="w-4 h-4 text-sky-400 shrink-0" />
@@ -92,6 +98,7 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
       <p className="text-slate-300 leading-relaxed">
         FocusFlow uses strictly essential storage for sign-in, security, and offline sync. Optional analytics and advertising cookies are <strong>off by default</strong> and never load without your affirmative choice.
       </p>
+      </div>
 
       {showCustomize && (
         <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3">
@@ -136,7 +143,7 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1 shrink-0">
         <button
           type="button"
           onClick={() => void persistChoice(false, false)}
@@ -169,6 +176,7 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
         >
           Accept All
         </button>
+      </div>
       </div>
     </div>
   );
