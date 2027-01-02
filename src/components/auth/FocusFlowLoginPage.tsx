@@ -19,6 +19,7 @@ import { NeuralOrb } from './NeuralOrb.tsx';
 import { FloatingProductivityCards } from './FloatingProductivityCards.tsx';
 import { LoginGlassCard } from './LoginGlassCard.tsx';
 import { AUTH_DESIGN_TOKENS } from './authDesignTokens.ts';
+import { PublicLegalFooter } from '../legal/PublicLegalFooter.tsx';
 import {
   mapAuthErrorMessage,
   validateFocusFlowIdInput,
@@ -565,6 +566,12 @@ export const FocusFlowLoginPage: React.FC = () => {
           </div>
         </div>
       </main>
+      <div className="relative z-20">
+        <PublicLegalFooter
+          compact
+          onOpenCookieSettings={() => window.dispatchEvent(new CustomEvent('ff:open-cookie-settings'))}
+        />
+      </div>
     </div>
   );
 };

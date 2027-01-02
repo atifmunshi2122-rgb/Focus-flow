@@ -227,8 +227,9 @@ export async function permanentlyDeleteAccount(
     }
   }
 
-  // 6. Revoke refresh tokens & permanently delete users/{uid} + ALL nested subcollections
+  // 6. Cancel pending/queued email digest jobs, revoke refresh tokens & permanently delete users/{uid}
   try {
+    await emailNotificationService.cancelPendingEmailsForUser(cleanUid).catch(() => {});
     await revokeTokens(cleanUid).catch(() => {});
     if (typeof (db as { recursiveDelete?: unknown }).recursiveDelete === 'function') {
       await db.recursiveDelete(db.collection('users').doc(cleanUid));

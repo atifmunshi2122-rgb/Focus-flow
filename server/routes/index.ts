@@ -32,6 +32,10 @@ import {
   focusFlowIdOwnerRouter,
 } from './focusFlowId.routes.js';
 import { accountPrivacyRouter } from './accountPrivacy.routes.js';
+import {
+  dpdpCompliancePublicRouter,
+  dpdpComplianceOwnerRouter,
+} from './dpdpCompliance.routes.js';
 
 export const apiRouter = Router();
 
@@ -41,6 +45,7 @@ apiRouter.use(cronNotificationRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
 apiRouter.use(achievementPassportPublicRouter);
 apiRouter.use(focusFlowIdPublicRouter);
+apiRouter.use(dpdpCompliancePublicRouter);
 
 // Enforce authenticated token verification (or isolated guest session in non-strict dev/demo mode)
 apiRouter.use(requireUserContext);
@@ -55,6 +60,7 @@ apiRouter.use(achievementPassportOwnerRouter);
 // Modular domain feature routers
 apiRouter.use(authRouter);
 apiRouter.use(accountPrivacyRouter);
+apiRouter.use(dpdpComplianceOwnerRouter);
 apiRouter.use(focusFlowIdOwnerRouter);
 apiRouter.use(focusRouter);
 apiRouter.use(financeRouter);

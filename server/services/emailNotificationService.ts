@@ -9,6 +9,7 @@ export type EmailDeliveryStatus =
   | 'sending'
   | 'sent'
   | 'failed'
+  | 'cancelled'
   | 'skipped_unconfigured'
   | 'skipped_unverified'
   | 'skipped_preference';
@@ -30,6 +31,9 @@ export type EmailTemplateKey =
   | 'boss_defeated'
   | 'dungeon_completed'
   | 'fitness_passport_stamp'
+  | 'daily_digest'
+  | 'weekly_digest'
+  | 'monthly_digest'
   | 'security_alert'
   | 'account_deletion_confirmation';
 
@@ -50,6 +54,7 @@ export interface EmailOutboxRecord {
   idempotencyKey: string;
   attemptCount: number;
   maxAttempts: number;
+  leaseExpiresAt?: string | null;
   lastError?: string | null;
   nextRetryAt?: string | null;
   sentAt?: string | null;
@@ -70,6 +75,13 @@ export interface EmailSendInput {
     deepLinkUrl?: string;
     categoryLabel?: string;
     occurredAt?: string;
+  };
+  /** Optional pre-rendered rich HTML/text payload (used by Daily/Weekly/Monthly digests). */
+  preRendered?: {
+    subject: string;
+    htmlBody: string;
+    textBody: string;
+    deepLinkUrl?: string;
   };
   idempotencyKey: string;
   mandatory?: boolean;
@@ -136,6 +148,17 @@ function sanitizeAppUrl(url?: string): string {
 
 export function deterministicEmailId(ownerUid: string, idempotencyKey: string): string {
   return `eml_${crypto.createHash('sha256').update(`${ownerUid}:${idempotencyKey}`).digest('hex').slice(0, 28)}`;
+}
+
+/**
+ * Globally unique, PII-safe provider Idempotency-Key (for Resend / webhook providers).
+ * Guarantees two different users can NEVER collide at the provider even if they pass the
+ * same logical event/period idempotencyKey.
+ */
+export function buildProviderIdempotencyKey(ownerUid: string, idempotencyKey: string): string {
+  const uidHash = crypto.createHash('sha256').update(ownerUid).digest('hex').slice(0, 16);
+  const raw = `u_${uidHash}:${idempotencyKey}`;
+  return raw.length <= 240 ? raw : `u_${uidHash}:${crypto.createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 40)}`;
 }
 
 export function renderEmailTemplate(
@@ -225,6 +248,13 @@ export interface EmailProviderTransport {
 }
 
 const defaultMemoryOutbox = new Map<string, EmailOutboxRecord>();
+const memoryClaimLocks = new Set<string>();
+const EMAIL_SEND_LEASE_MS = 5 * 60_000;
+
+export function clearMemoryEmailOutboxForTesting(): void {
+  defaultMemoryOutbox.clear();
+  memoryClaimLocks.clear();
+}
 
 function createDefaultTransport(): { provider: EmailProviderKind; from: string | null; transport: EmailProviderTransport | null } {
   const cfg = getEmailProviderConfig();
@@ -323,6 +353,95 @@ export class EmailNotificationService {
     await db.collection('users').doc(rec.ownerUid).collection('email_outbox').doc(rec.id).set(rec);
   }
 
+  private async claimOutboxForSending(params: {
+    ownerUid: string;
+    id: string;
+    now: Date;
+    buildRecord: (existing: EmailOutboxRecord | null, attemptCount: number) => EmailOutboxRecord;
+  }): Promise<{ claimed: boolean; existing: EmailOutboxRecord | null; record?: EmailOutboxRecord }> {
+    const { ownerUid, id, now, buildRecord } = params;
+    const nowIso = now.toISOString();
+    const lockKey = `${ownerUid}:${id}`;
+    const db = this.dbProvider();
+
+    const isLeaseExpired = (rec: EmailOutboxRecord): boolean => {
+      if (rec.status !== 'sending') return false;
+      if (!rec.leaseExpiresAt) return false;
+      const expMs = Date.parse(rec.leaseExpiresAt);
+      return Number.isFinite(expMs) && expMs <= now.getTime();
+    };
+
+    if (!db) {
+      if (memoryClaimLocks.has(lockKey)) {
+        return { claimed: false, existing: defaultMemoryOutbox.get(lockKey) ?? null };
+      }
+      const existing = defaultMemoryOutbox.get(lockKey) ?? null;
+      if (
+        existing &&
+        (existing.status === 'sent' ||
+          existing.status === 'cancelled' ||
+          (existing.status === 'sending' && !isLeaseExpired(existing)))
+      ) {
+        return { claimed: false, existing };
+      }
+      if (existing && existing.status === 'failed' && existing.attemptCount >= existing.maxAttempts) {
+        return { claimed: false, existing };
+      }
+      memoryClaimLocks.add(lockKey);
+      const attemptCount = (existing?.attemptCount ?? 0) + 1;
+      const record = buildRecord(existing, attemptCount);
+      record.leaseExpiresAt = new Date(now.getTime() + EMAIL_SEND_LEASE_MS).toISOString();
+      record.updatedAt = nowIso;
+      defaultMemoryOutbox.set(lockKey, { ...record });
+      return { claimed: true, existing, record };
+    }
+
+    const ref = db.collection('users').doc(ownerUid).collection('email_outbox').doc(id);
+    if (typeof db.runTransaction === 'function') {
+      return await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists ? (snap.data() as EmailOutboxRecord) : null;
+        if (
+          existing &&
+          (existing.status === 'sent' ||
+            existing.status === 'cancelled' ||
+            (existing.status === 'sending' && !isLeaseExpired(existing)))
+        ) {
+          return { claimed: false, existing };
+        }
+        if (existing && existing.status === 'failed' && existing.attemptCount >= existing.maxAttempts) {
+          return { claimed: false, existing };
+        }
+        const attemptCount = (existing?.attemptCount ?? 0) + 1;
+        const record = buildRecord(existing, attemptCount);
+        record.leaseExpiresAt = new Date(now.getTime() + EMAIL_SEND_LEASE_MS).toISOString();
+        record.updatedAt = nowIso;
+        tx.set(ref, record);
+        return { claimed: true, existing, record };
+      });
+    }
+
+    const existing = await this.getOutboxRecord(ownerUid, id);
+    if (
+      existing &&
+      (existing.status === 'sent' ||
+        existing.status === 'cancelled' ||
+        (existing.status === 'sending' && !isLeaseExpired(existing)))
+    ) {
+      return { claimed: false, existing };
+    }
+    const attemptCount = (existing?.attemptCount ?? 0) + 1;
+    const record = buildRecord(existing, attemptCount);
+    record.leaseExpiresAt = new Date(now.getTime() + EMAIL_SEND_LEASE_MS).toISOString();
+    record.updatedAt = nowIso;
+    await this.saveOutboxRecord(record);
+    return { claimed: true, existing, record };
+  }
+
+  private releaseMemoryLock(ownerUid: string, id: string): void {
+    memoryClaimLocks.delete(`${ownerUid}:${id}`);
+  }
+
   async sendEmail(input: EmailSendInput): Promise<EmailSendResult> {
     const now = input.now ?? new Date();
     const nowIso = now.toISOString();
@@ -330,20 +449,32 @@ export class EmailNotificationService {
     const id = deterministicEmailId(input.ownerUid, input.idempotencyKey);
     const { provider, from, transport } = this.transportFactory();
 
-    // Idempotency check: never send duplicate email for the same event key
-    const existing = await this.getOutboxRecord(input.ownerUid, id);
-    if (existing && (existing.status === 'sent' || existing.status === 'sending')) {
+    const toEmail = (input.toEmail || '').trim().toLowerCase();
+    const rendered = input.preRendered
+      ? {
+          subject: input.preRendered.subject.slice(0, 180),
+          htmlBody: input.preRendered.htmlBody,
+          textBody: input.preRendered.textBody,
+          deepLinkUrl: sanitizeAppUrl(input.preRendered.deepLinkUrl ?? input.context.deepLinkUrl),
+        }
+      : renderEmailTemplate(input.templateKey, input.context);
+
+    // Quick pre-check before touching claim state for terminal records
+    const existingPre = await this.getOutboxRecord(input.ownerUid, id);
+    if (
+      existingPre &&
+      (existingPre.status === 'sent' ||
+        existingPre.status === 'cancelled' ||
+        (existingPre.status === 'failed' && existingPre.attemptCount >= existingPre.maxAttempts))
+    ) {
       return {
         id,
-        status: existing.status,
-        provider: existing.provider,
+        status: existingPre.status,
+        provider: existingPre.provider,
         deduped: true,
-        providerMessageId: existing.providerMessageId ?? null,
+        providerMessageId: existingPre.providerMessageId ?? null,
       };
     }
-
-    const toEmail = (input.toEmail || '').trim().toLowerCase();
-    const rendered = renderEmailTemplate(input.templateKey, input.context);
 
     // Preference check (mandatory security / account deletion emails cannot be disabled)
     if (!mandatory && (input.emailEnabled === false || input.categoryEmailEnabled === false)) {
@@ -363,7 +494,7 @@ export class EmailNotificationService {
         idempotencyKey: input.idempotencyKey,
         attemptCount: 0,
         maxAttempts: 3,
-        createdAt: existing?.createdAt ?? nowIso,
+        createdAt: existingPre?.createdAt ?? nowIso,
         updatedAt: nowIso,
       };
       await this.saveOutboxRecord(skipped);
@@ -391,7 +522,7 @@ export class EmailNotificationService {
         lastError: !isValidEmailAddress(toEmail)
           ? 'Invalid or missing recipient email address.'
           : 'Recipient email address is not verified.',
-        createdAt: existing?.createdAt ?? nowIso,
+        createdAt: existingPre?.createdAt ?? nowIso,
         updatedAt: nowIso,
       };
       await this.saveOutboxRecord(skipped);
@@ -417,35 +548,51 @@ export class EmailNotificationService {
         attemptCount: 0,
         maxAttempts: 3,
         lastError: 'Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).',
-        createdAt: existing?.createdAt ?? nowIso,
+        createdAt: existingPre?.createdAt ?? nowIso,
         updatedAt: nowIso,
       };
       await this.saveOutboxRecord(queued);
       return { id, status: 'skipped_unconfigured', provider: 'unconfigured', deduped: false, error: queued.lastError };
     }
 
-    const attemptCount = (existing?.attemptCount ?? 0) + 1;
-    const sendingRecord: EmailOutboxRecord = {
-      id,
+    // Atomic claim (with stale lease recovery) so concurrent workers NEVER double-send
+    const claim = await this.claimOutboxForSending({
       ownerUid: input.ownerUid,
-      toEmail,
-      emailVerified: input.emailVerified,
-      templateKey: input.templateKey,
-      subject: rendered.subject,
-      htmlBody: rendered.htmlBody,
-      textBody: rendered.textBody,
-      deepLinkUrl: rendered.deepLinkUrl,
-      mandatory,
-      status: 'sending',
-      provider,
-      idempotencyKey: input.idempotencyKey,
-      attemptCount,
-      maxAttempts: 3,
-      createdAt: existing?.createdAt ?? nowIso,
-      updatedAt: nowIso,
-    };
-    await this.saveOutboxRecord(sendingRecord);
+      id,
+      now,
+      buildRecord: (existing, attemptCount) => ({
+        id,
+        ownerUid: input.ownerUid,
+        toEmail,
+        emailVerified: input.emailVerified,
+        templateKey: input.templateKey,
+        subject: rendered.subject,
+        htmlBody: rendered.htmlBody,
+        textBody: rendered.textBody,
+        deepLinkUrl: rendered.deepLinkUrl,
+        mandatory,
+        status: 'sending',
+        provider,
+        idempotencyKey: input.idempotencyKey,
+        attemptCount,
+        maxAttempts: 3,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      }),
+    });
 
+    if (!claim.claimed || !claim.record) {
+      return {
+        id,
+        status: claim.existing?.status ?? 'sending',
+        provider: claim.existing?.provider ?? provider,
+        deduped: true,
+        providerMessageId: claim.existing?.providerMessageId ?? null,
+      };
+    }
+
+    const sendingRecord = claim.record;
+    const providerIdempotencyKey = buildProviderIdempotencyKey(input.ownerUid, input.idempotencyKey);
     try {
       const delivered = await transport.send({
         to: toEmail,
@@ -453,13 +600,14 @@ export class EmailNotificationService {
         subject: rendered.subject,
         html: rendered.htmlBody,
         text: rendered.textBody,
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: providerIdempotencyKey,
       });
       const sentRec: EmailOutboxRecord = {
         ...sendingRecord,
         status: 'sent',
         providerMessageId: delivered.messageId,
         sentAt: nowIso,
+        leaseExpiresAt: null,
         lastError: null,
         nextRetryAt: null,
         updatedAt: nowIso,
@@ -474,17 +622,62 @@ export class EmailNotificationService {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Email delivery failed';
+      const attemptCount = sendingRecord.attemptCount;
       const backoffMs = Math.min(3_600_000, 60_000 * Math.pow(3, Math.max(0, attemptCount - 1)));
       const failedRec: EmailOutboxRecord = {
         ...sendingRecord,
-        status: attemptCount >= 3 ? 'failed' : 'queued',
+        status: attemptCount >= sendingRecord.maxAttempts ? 'failed' : 'queued',
+        leaseExpiresAt: null,
         lastError: msg.slice(0, 400),
-        nextRetryAt: attemptCount >= 3 ? null : new Date(now.getTime() + backoffMs).toISOString(),
+        nextRetryAt: attemptCount >= sendingRecord.maxAttempts ? null : new Date(now.getTime() + backoffMs).toISOString(),
         updatedAt: nowIso,
       };
       await this.saveOutboxRecord(failedRec);
       return { id, status: failedRec.status, provider, deduped: false, error: failedRec.lastError };
+    } finally {
+      this.releaseMemoryLock(input.ownerUid, id);
     }
+  }
+
+  async cancelPendingEmailsForUser(ownerUid: string, now = new Date()): Promise<{ cancelled: number }> {
+    const nowIso = now.toISOString();
+    const db = this.dbProvider();
+    let cancelled = 0;
+    if (!db) {
+      for (const [k, rec] of defaultMemoryOutbox.entries()) {
+        if (rec.ownerUid !== ownerUid) continue;
+        if (rec.status === 'queued' || rec.status === 'sending' || rec.status === 'skipped_unconfigured') {
+          defaultMemoryOutbox.set(k, {
+            ...rec,
+            status: 'cancelled',
+            leaseExpiresAt: null,
+            nextRetryAt: null,
+            lastError: 'Account permanently deleted',
+            updatedAt: nowIso,
+          });
+          cancelled++;
+        }
+      }
+      return { cancelled };
+    }
+    const snap = await db.collection('users').doc(ownerUid).collection('email_outbox').limit(200).get();
+    for (const d of snap.docs) {
+      const rec = d.data() as EmailOutboxRecord;
+      if (rec.status === 'queued' || rec.status === 'sending' || rec.status === 'skipped_unconfigured') {
+        await d.ref.set(
+          {
+            status: 'cancelled',
+            leaseExpiresAt: null,
+            nextRetryAt: null,
+            lastError: 'Account permanently deleted',
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+        cancelled++;
+      }
+    }
+    return { cancelled };
   }
 
   async listOutbox(ownerUid: string, limitCount = 50): Promise<EmailOutboxRecord[]> {
@@ -505,11 +698,29 @@ export class EmailNotificationService {
     return snap.docs.map((d) => d.data() as EmailOutboxRecord);
   }
 
-  async retryDueEmailsForUser(ownerUid: string, now = new Date()): Promise<{ retried: number; sent: number; failed: number }> {
+  async retryDueEmailsForUser(
+    ownerUid: string,
+    now = new Date(),
+    options?: {
+      verifyActive?: (uid: string) => Promise<boolean>;
+    }
+  ): Promise<{ retried: number; sent: number; failed: number; cancelled: number }> {
     const rows = await this.listOutbox(ownerUid, 100);
-    const due = rows.filter(
-      (r) => r.status === 'queued' && r.attemptCount < r.maxAttempts && (!r.nextRetryAt || r.nextRetryAt <= now.toISOString())
-    );
+    const nowIso = now.toISOString();
+    const due = rows.filter((r) => {
+      if (r.attemptCount >= r.maxAttempts) return false;
+      if (r.status === 'queued') return !r.nextRetryAt || r.nextRetryAt <= nowIso;
+      // Recover stuck 'sending' jobs whose lease has expired
+      if (r.status === 'sending' && r.leaseExpiresAt && r.leaseExpiresAt <= nowIso) return true;
+      return false;
+    });
+    if (due.length > 0 && options?.verifyActive) {
+      const isActive = await options.verifyActive(ownerUid).catch(() => false);
+      if (!isActive) {
+        const res = await this.cancelPendingEmailsForUser(ownerUid, now);
+        return { retried: 0, sent: 0, failed: 0, cancelled: res.cancelled };
+      }
+    }
     let retried = 0;
     let sent = 0;
     let failed = 0;
@@ -525,6 +736,17 @@ export class EmailNotificationService {
           message: row.textBody.split('\n\n')[1] || row.textBody,
           deepLinkUrl: row.deepLinkUrl,
         },
+        preRendered:
+          row.templateKey === 'daily_digest' ||
+          row.templateKey === 'weekly_digest' ||
+          row.templateKey === 'monthly_digest'
+            ? {
+                subject: row.subject,
+                htmlBody: row.htmlBody,
+                textBody: row.textBody,
+                deepLinkUrl: row.deepLinkUrl,
+              }
+            : undefined,
         idempotencyKey: row.idempotencyKey,
         mandatory: row.mandatory,
         emailEnabled: true,
@@ -534,7 +756,55 @@ export class EmailNotificationService {
       if (res.status === 'sent') sent++;
       else if (res.status === 'failed' || res.status === 'queued') failed++;
     }
-    return { retried, sent, failed };
+    return { retried, sent, failed, cancelled: 0 };
+  }
+
+  async retryDueEmailsPaginated(options?: {
+    pageSize?: number;
+    maxUsers?: number;
+    now?: Date;
+    verifyActive?: (uid: string) => Promise<boolean>;
+  }): Promise<{ usersScanned: number; retried: number; sent: number; failed: number; cancelled: number }> {
+    const db = this.dbProvider();
+    const now = options?.now ?? new Date();
+    if (!db) return { usersScanned: 0, retried: 0, sent: 0, failed: 0, cancelled: 0 };
+
+    const pageSize = Math.min(200, Math.max(1, options?.pageSize ?? 50));
+    const maxUsers = Math.max(pageSize, options?.maxUsers ?? 1000);
+    let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+    let usersScanned = 0;
+    let retried = 0;
+    let sent = 0;
+    let failed = 0;
+    let cancelled = 0;
+
+    while (usersScanned < maxUsers) {
+      let q = db.collection('users').orderBy('__name__').limit(Math.min(pageSize, maxUsers - usersScanned));
+      if (lastDoc) q = q.startAfter(lastDoc);
+      const snap = await q.get();
+      if (snap.empty) break;
+
+      for (const doc of snap.docs) {
+        usersScanned++;
+        const r = await this.retryDueEmailsForUser(doc.id, now, {
+          verifyActive: options?.verifyActive,
+        }).catch(() => ({
+          retried: 0,
+          sent: 0,
+          failed: 0,
+          cancelled: 0,
+        }));
+        retried += r.retried;
+        sent += r.sent;
+        failed += r.failed;
+        cancelled += r.cancelled;
+      }
+
+      lastDoc = snap.docs[snap.docs.length - 1];
+      if (snap.docs.length < pageSize) break;
+    }
+
+    return { usersScanned, retried, sent, failed, cancelled };
   }
 }
 

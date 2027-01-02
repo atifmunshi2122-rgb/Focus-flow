@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, Request, Response } from 'express';
 import { pushNotificationService } from '../integrations/pushNotificationService.js';
-import { emailNotificationService } from '../services/emailNotificationService.js';
-import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
+import { emailNotificationService, getEmailProviderConfig } from '../services/emailNotificationService.js';
+import { runEmailDigestSweep, type DigestReportType } from '../services/emailDigestService.js';
+import { hasServiceAccountCredentials, lookupFirebaseUserWithServiceAccount } from '../firebaseAdmin.js';
 
 export const cronNotificationRouter = Router();
 
@@ -96,26 +97,105 @@ const handleSnoozeCron = async (req: Request, res: Response) => {
 
 const handleEmailRetryCron = async (req: Request, res: Response) => {
   if (!verifyCronSecret(req, res)) return;
-  if (!hasServiceAccountCredentials()) {
-    res.json({ success: true, retried: 0, sent: 0, failed: 0, skipped: 'firestore_unconfigured' });
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.status(503).json({
+      success: false,
+      error: 'Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).',
+      missingEnv: emailCfg.missingEnv,
+    });
     return;
   }
-  const db = getAdminFirestore();
-  const usersSnap = await db.collection('users').limit(200).get();
-  let retried = 0;
-  let sent = 0;
-  let failed = 0;
-  for (const doc of usersSnap.docs) {
-    const r = await emailNotificationService.retryDueEmailsForUser(doc.id).catch(() => ({
-      retried: 0,
-      sent: 0,
-      failed: 0,
-    }));
-    retried += r.retried;
-    sent += r.sent;
-    failed += r.failed;
+  if (!hasServiceAccountCredentials()) {
+    res.status(503).json({ success: false, error: 'Firestore service-account credentials are not configured.' });
+    return;
   }
-  res.json({ success: true, timestamp: new Date().toISOString(), retried, sent, failed });
+  const result = await emailNotificationService.retryDueEmailsPaginated({
+    pageSize: 50,
+    maxUsers: 1000,
+    verifyActive: async (uid) => {
+      const authUser = await lookupFirebaseUserWithServiceAccount(uid).catch(() => null);
+      return Boolean(authUser && !authUser.disabled && authUser.email && authUser.emailVerified);
+    },
+  });
+  res.json({ success: true, timestamp: new Date().toISOString(), ...result });
+};
+
+const makeEmailDigestHandler = (reportType: DigestReportType) => async (req: Request, res: Response) => {
+  if (!verifyCronSecret(req, res)) return;
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.status(503).json({
+      success: false,
+      reportType,
+      error: 'Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).',
+      missingEnv: emailCfg.missingEnv,
+    });
+    return;
+  }
+  if (!hasServiceAccountCredentials()) {
+    res.status(503).json({ success: false, reportType, error: 'Firestore service-account credentials are not configured.' });
+    return;
+  }
+  try {
+    const startAfterUid = typeof req.query.cursor === 'string' && req.query.cursor.trim() ? req.query.cursor.trim() : undefined;
+    const result = await runEmailDigestSweep({
+      reportType,
+      pageSize: 50,
+      maxUsers: 500,
+      startAfterUid,
+    });
+    const hasErrors = result.failed > 0 || result.skippedUnconfigured > 0;
+    res.status(hasErrors ? 207 : 200).json({
+      success: !hasErrors,
+      timestamp: new Date().toISOString(),
+      ...result,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : `${reportType} email digest failed`;
+    res.status(500).json({ error: msg });
+  }
+};
+
+const handleAllDueEmailDigests = async (req: Request, res: Response) => {
+  if (!verifyCronSecret(req, res)) return;
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.status(503).json({
+      success: false,
+      error: 'Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).',
+      missingEnv: emailCfg.missingEnv,
+    });
+    return;
+  }
+  if (!hasServiceAccountCredentials()) {
+    res.status(503).json({ success: false, error: 'Firestore service-account credentials are not configured.' });
+    return;
+  }
+  const now = new Date();
+  const dow = now.getUTCDay();
+  const dom = now.getUTCDate();
+  const isWeeklyWindowUtc = dow === 1 || dow === 2; // Mon & Tue UTC covers all IANA timezones (UTC+14 to UTC-12)
+  const isMonthlyWindowUtc = dom === 1 || dom === 2; // 1st & 2nd UTC covers all IANA timezones
+  const forceAll = req.query.force === 'true';
+
+  const types: DigestReportType[] = ['daily'];
+  if (forceAll || isWeeklyWindowUtc) types.push('weekly');
+  if (forceAll || isMonthlyWindowUtc) types.push('monthly');
+
+  const results: Record<string, unknown> = {};
+  let anyFailed = false;
+  for (const t of types) {
+    const r = await runEmailDigestSweep({ reportType: t, pageSize: 50, maxUsers: 500, deps: { now } });
+    results[t] = r;
+    if (r.failed > 0 || r.skippedUnconfigured > 0) anyFailed = true;
+  }
+  res.status(anyFailed ? 207 : 200).json({
+    success: !anyFailed,
+    timestamp: now.toISOString(),
+    executedTypes: types,
+    results,
+  });
 };
 
 cronNotificationRouter.get('/cron/notifications', handleCron);
@@ -124,4 +204,12 @@ cronNotificationRouter.get('/cron/notifications/snooze', handleSnoozeCron);
 cronNotificationRouter.post('/cron/notifications/snooze', handleSnoozeCron);
 cronNotificationRouter.get('/cron/notifications/email-retry', handleEmailRetryCron);
 cronNotificationRouter.post('/cron/notifications/email-retry', handleEmailRetryCron);
+cronNotificationRouter.get('/cron/notifications/email-digest', handleAllDueEmailDigests);
+cronNotificationRouter.post('/cron/notifications/email-digest', handleAllDueEmailDigests);
+cronNotificationRouter.get('/cron/notifications/email-digest/daily', makeEmailDigestHandler('daily'));
+cronNotificationRouter.post('/cron/notifications/email-digest/daily', makeEmailDigestHandler('daily'));
+cronNotificationRouter.get('/cron/notifications/email-digest/weekly', makeEmailDigestHandler('weekly'));
+cronNotificationRouter.post('/cron/notifications/email-digest/weekly', makeEmailDigestHandler('weekly'));
+cronNotificationRouter.get('/cron/notifications/email-digest/monthly', makeEmailDigestHandler('monthly'));
+cronNotificationRouter.post('/cron/notifications/email-digest/monthly', makeEmailDigestHandler('monthly'));
 
