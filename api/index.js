@@ -7004,16 +7004,70 @@ var init_pushNotificationService = __esm({
 
 // server/services/emailNotificationService.ts
 import crypto6 from "crypto";
+import nodemailer from "nodemailer";
+function normalizeGmailAppPassword(raw) {
+  return (raw || "").replace(/\s+/g, "").trim();
+}
+function resolveGmailPort() {
+  const raw = Number(process.env.GMAIL_SMTP_PORT?.trim() || "465");
+  if (raw === 587) return { port: 587, secure: false };
+  return { port: 465, secure: true };
+}
+function formatGmailFromAddress(gmailUser) {
+  const displayName = (process.env.EMAIL_FROM_NAME?.trim() || "FocusFlow").replace(/[<>"]/g, "");
+  return `${displayName} <${gmailUser}>`;
+}
+function classifyEmailDeliveryError(err) {
+  const rawMsg = err instanceof Error ? err.message : String(err || "Email delivery failed");
+  const safeMessage = rawMsg.replace(/(pass(word)?|app.?password|token|secret)\s*[:=]\s*\S+/gi, "$1=[REDACTED]").slice(0, 400);
+  if (/EAUTH|\b535\b|Invalid login|Username and Password not accepted|BadCredentials/i.test(rawMsg)) {
+    return { kind: "auth", retryable: false, safeMessage };
+  }
+  if (/Daily user sending limit|5\.4\.5|exceeded.*limit|quota/i.test(rawMsg)) {
+    return { kind: "quota", retryable: true, backoffMsOverride: 60 * 6e4, safeMessage };
+  }
+  if (/\b421\b|\b450\b|\b454\b|\b429\b|rate.?limit|Too many login attempts|try again later/i.test(rawMsg)) {
+    return { kind: "rate_limit", retryable: true, backoffMsOverride: 15 * 6e4, safeMessage };
+  }
+  return { kind: "transient", retryable: true, safeMessage };
+}
 function getEmailProviderConfig() {
-  const resendKey = process.env.RESEND_API_KEY?.trim();
+  const requested = process.env.EMAIL_PROVIDER?.trim().toLowerCase() || "";
+  const gmailUser = process.env.GMAIL_SMTP_USER?.trim() || "";
+  const gmailPass = normalizeGmailAppPassword(process.env.GMAIL_APP_PASSWORD);
+  const resendKey = process.env.RESEND_API_KEY?.trim() || "";
   const fromAddress = process.env.EMAIL_FROM?.trim() || null;
-  if (resendKey && fromAddress) {
-    return { provider: "resend", configured: true, fromAddress, missingEnv: [] };
-  }
-  const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
-  if (webhookUrl) {
-    return { provider: "webhook", configured: true, fromAddress: fromAddress || "noreply@focusflow.app", missingEnv: [] };
-  }
+  const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim() || "";
+  const checkGmail = () => {
+    if (gmailUser && gmailPass && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmailUser)) {
+      return { provider: "gmail", configured: true, fromAddress: formatGmailFromAddress(gmailUser), missingEnv: [] };
+    }
+    const missing2 = [];
+    if (!gmailUser || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmailUser)) missing2.push("GMAIL_SMTP_USER");
+    if (!gmailPass) missing2.push("GMAIL_APP_PASSWORD");
+    return { provider: "unconfigured", configured: false, fromAddress: null, missingEnv: missing2 };
+  };
+  const checkResend = () => {
+    if (resendKey && fromAddress) {
+      return { provider: "resend", configured: true, fromAddress, missingEnv: [] };
+    }
+    const missing2 = [];
+    if (!resendKey) missing2.push("RESEND_API_KEY");
+    if (!fromAddress) missing2.push("EMAIL_FROM");
+    return { provider: "unconfigured", configured: false, fromAddress: null, missingEnv: missing2 };
+  };
+  const checkWebhook = () => {
+    if (webhookUrl) {
+      return { provider: "webhook", configured: true, fromAddress: fromAddress || "noreply@focusflow.app", missingEnv: [] };
+    }
+    return { provider: "unconfigured", configured: false, fromAddress: null, missingEnv: ["EMAIL_WEBHOOK_URL"] };
+  };
+  if (requested === "gmail") return checkGmail();
+  if (requested === "resend") return checkResend();
+  if (requested === "webhook") return checkWebhook();
+  if (resendKey && fromAddress) return checkResend();
+  if (gmailUser && gmailPass) return checkGmail();
+  if (webhookUrl) return checkWebhook();
   const missing = [];
   if (!resendKey) missing.push("RESEND_API_KEY");
   if (!fromAddress) missing.push("EMAIL_FROM");
@@ -7098,6 +7152,51 @@ function createDefaultTransport() {
   const cfg = getEmailProviderConfig();
   if (!cfg.configured) {
     return { provider: "unconfigured", from: null, transport: null };
+  }
+  if (cfg.provider === "gmail") {
+    const gmailUser = process.env.GMAIL_SMTP_USER.trim();
+    const gmailPass = normalizeGmailAppPassword(process.env.GMAIL_APP_PASSWORD);
+    const { port, secure } = resolveGmailPort();
+    return {
+      provider: "gmail",
+      from: cfg.fromAddress,
+      transport: {
+        async send({ to, from, subject, html, text, idempotencyKey }) {
+          const transporter = nodemailer.createTransport({
+            host: "smtp.gmail.com",
+            port,
+            secure,
+            requireTLS: !secure,
+            pool: false,
+            connectionTimeout: 1e4,
+            greetingTimeout: 1e4,
+            socketTimeout: 15e3,
+            tls: {
+              minVersion: "TLSv1.2"
+            },
+            auth: {
+              user: gmailUser,
+              pass: gmailPass
+            }
+          });
+          try {
+            const info = await transporter.sendMail({
+              from,
+              to,
+              subject,
+              html,
+              text,
+              headers: {
+                "X-FocusFlow-Idempotency-Key": idempotencyKey
+              }
+            });
+            return { messageId: info?.messageId ?? null };
+          } finally {
+            transporter.close();
+          }
+        }
+      }
+    };
   }
   if (cfg.provider === "resend") {
     const apiKey = process.env.RESEND_API_KEY.trim();
@@ -7408,15 +7507,16 @@ var init_emailNotificationService = __esm({
             providerMessageId: delivered.messageId
           };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : "Email delivery failed";
+          const classified = classifyEmailDeliveryError(err);
           const attemptCount = sendingRecord.attemptCount;
-          const backoffMs = Math.min(36e5, 6e4 * Math.pow(3, Math.max(0, attemptCount - 1)));
+          const shouldStopRetrying = !classified.retryable || attemptCount >= sendingRecord.maxAttempts;
+          const backoffMs = classified.backoffMsOverride ?? Math.min(36e5, 6e4 * Math.pow(3, Math.max(0, attemptCount - 1)));
           const failedRec = {
             ...sendingRecord,
-            status: attemptCount >= sendingRecord.maxAttempts ? "failed" : "queued",
+            status: shouldStopRetrying ? "failed" : "queued",
             leaseExpiresAt: null,
-            lastError: msg.slice(0, 400),
-            nextRetryAt: attemptCount >= sendingRecord.maxAttempts ? null : new Date(now.getTime() + backoffMs).toISOString(),
+            lastError: classified.safeMessage,
+            nextRetryAt: shouldStopRetrying ? null : new Date(now.getTime() + backoffMs).toISOString(),
             updatedAt: nowIso
           };
           await this.saveOutboxRecord(failedRec);
