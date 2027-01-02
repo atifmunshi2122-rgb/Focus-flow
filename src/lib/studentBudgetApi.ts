@@ -367,8 +367,13 @@ export const studentBudgetApi = {
       idempotencyKey
     );
   },
-  deleteCommitment(studentId: string, commitmentId: string): Promise<{ deleted: boolean }> {
-    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/commitments/${encodeURIComponent(commitmentId)}`, {
+  deleteCommitment(
+    studentId: string,
+    commitmentId: string,
+    scope: 'single' | 'series' = 'single'
+  ): Promise<{ deleted: boolean; deletedCount?: number; deletedIds?: string[] }> {
+    const query = scope === 'series' ? '?scope=series' : '';
+    return sbFetch(`/profiles/${encodeURIComponent(studentId)}/commitments/${encodeURIComponent(commitmentId)}${query}`, {
       method: 'DELETE',
     });
   },

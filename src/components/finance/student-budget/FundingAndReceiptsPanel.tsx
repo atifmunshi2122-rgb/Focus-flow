@@ -53,7 +53,7 @@ interface Props {
     dueDate: string;
   }) => Promise<void>;
   onPayCommitment?: (commitmentId: string, paidDate: string) => Promise<void>;
-  onDeleteCommitment?: (commitmentId: string) => Promise<void>;
+  onDeleteCommitment?: (commitmentId: string, scope?: 'single' | 'series') => Promise<void>;
 }
 
 const CADENCE_DEFAULT_MONTHS: Record<Exclude<StudentFundingCadence, 'custom'>, number> = {
@@ -572,15 +572,32 @@ export const FundingAndReceiptsPanel: React.FC<Props> = ({
                           Mark Paid
                         </ThemeButton>
                       )}
-                      {onDeleteCommitment && (
+                      {onDeleteCommitment && c.kind === 'recurring' ? (
+                        <>
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => void onDeleteCommitment(c.id, 'single')}
+                          >
+                            Remove this month
+                          </ThemeButton>
+                          <ThemeButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => void onDeleteCommitment(c.id, 'series')}
+                          >
+                            Stop series
+                          </ThemeButton>
+                        </>
+                      ) : onDeleteCommitment ? (
                         <ThemeButton
                           size="sm"
                           variant="secondary"
-                          onClick={() => void onDeleteCommitment(c.id)}
+                          onClick={() => void onDeleteCommitment(c.id, 'single')}
                         >
                           Remove
                         </ThemeButton>
-                      )}
+                      ) : null}
                     </div>
                   )}
                 </div>

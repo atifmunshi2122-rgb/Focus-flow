@@ -193,4 +193,135 @@ test.describe('Phase 2 Finance Visual QA (1440x900, 1280x800, 390x844)', () => {
     );
     expect(pageErrors).toEqual([]);
   });
+
+  test('real browser Expense CRUD (Add ₹1,000 -> Edit ₹1,500 -> Delete) updates Expense Tracker, Finance Overview, and Monthly Allowance', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      if (!err.message.includes('WebSocket closed without opened')) {
+        pageErrors.push(err.message);
+      }
+    });
+
+    const expensesStore: any[] = [];
+    const respond = (route: any, status: number, data: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+
+    await page.route('**/api/finance/expenses**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const method = req.method();
+      const p = url.pathname;
+      const body = req.postData() ? (JSON.parse(req.postData()!) as Record<string, any>) : {};
+
+      if (method === 'GET' && p === '/api/finance/expenses') {
+        return respond(route, 200, expensesStore.filter((e) => !e.deletedAt));
+      }
+      if (method === 'POST' && p === '/api/finance/expenses') {
+        const created = {
+          id: body.id || `exp_${Date.now()}`,
+          description: body.description || 'Expense',
+          amountPaise: Number(body.amountPaise || 0),
+          type: body.type || 'variable',
+          currency: body.currency || 'INR',
+          date: body.date || new Date().toISOString().slice(0, 10),
+          categoryId: body.categoryId || 'cat_food',
+          paymentMethod: body.paymentMethod || 'upi',
+          transactionKind: body.transactionKind || 'actual_expense',
+          notes: body.notes || '',
+          createdAt: new Date().toISOString(),
+        };
+        expensesStore.push(created);
+        return respond(route, 201, created);
+      }
+      const idMatch = p.match(/^\/api\/finance\/expenses\/([^/]+)$/);
+      if (idMatch) {
+        const id = decodeURIComponent(idMatch[1]);
+        const idx = expensesStore.findIndex((e) => e.id === id);
+        if (method === 'PUT' && idx >= 0) {
+          expensesStore[idx] = { ...expensesStore[idx], ...body };
+          return respond(route, 200, expensesStore[idx]);
+        }
+        if (method === 'DELETE' && idx >= 0) {
+          expensesStore.splice(idx, 1);
+          return respond(route, 200, { success: true });
+        }
+      }
+      return respond(route, 200, { ok: true });
+    });
+
+    await page.route('**/api/finance/recurring**', async (route) => respond(route, 200, []));
+    await page.route('**/api/finance/categories**', async (route) =>
+      respond(route, 200, [{ id: 'cat_food', name: 'Food', color: '#10b981' }])
+    );
+
+    await page.route('**/api/finance/summary**', async (route) => {
+      const active = expensesStore.filter((e) => !e.deletedAt);
+      const totalExpensePaise = active.reduce((s, e) => s + Number(e.amountPaise || 0), 0);
+      return respond(route, 200, {
+        filter: 'this_month',
+        startDate: `${new Date().toISOString().slice(0, 7)}-01`,
+        endDate: new Date().toISOString().slice(0, 10),
+        totalIncomePaise: 0,
+        totalExpensePaise,
+        fixedExpensesPaise: 0,
+        variableExpensesPaise: totalExpensePaise,
+        remainingBalancePaise: -totalExpensePaise,
+        categoryBreakdown: [],
+        monthlyTrend: [],
+        recentTransactions: active,
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/#finance');
+    await page.getByRole('button', { name: /Explore (Guest Mode|local preview)/i }).click({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible({ timeout: 15_000 });
+
+    // 1. Add ₹1,000 variable expense in Expense Tracker UI
+    await page.getByRole('button', { name: 'Expenses', exact: true }).click();
+    await page.getByRole('button', { name: /Add Variable Expense/i }).first().click();
+    await page.locator('#var-exp-desc').fill('QA Browser Expense');
+    await page.locator('#var-exp-amount').fill('1000');
+    await page.getByRole('button', { name: 'Save Expense' }).click();
+
+    await expect(page.getByText('QA Browser Expense').first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/1,000\.00/).first()).toBeVisible({ timeout: 10_000 });
+
+    // Verify Finance Overview reflects ₹1,000.00
+    await page.getByRole('button', { name: 'Overview & Budgets', exact: true }).click();
+    await expect(page.getByText(/1,000\.00/).first()).toBeVisible({ timeout: 10_000 });
+
+    // Verify Monthly Allowance reflects ₹1,000.00
+    await page.goto('/#allowance');
+    await expect(page.getByText('QA Browser Expense').first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/1,000\.00/).first()).toBeVisible({ timeout: 10_000 });
+
+    // 2. Edit expense to ₹1,500 in Expense Tracker UI
+    await page.goto('/#finance');
+    await page.getByRole('button', { name: 'Expenses', exact: true }).click();
+    await page.getByRole('button', { name: 'Edit QA Browser Expense' }).click();
+    await page.locator('#var-exp-amount').fill('1500');
+    await page.getByRole('button', { name: 'Save Expense' }).click();
+    await expect(page.getByText(/1,500\.00/).first()).toBeVisible({ timeout: 10_000 });
+
+    // Verify Monthly Allowance updated to ₹1,500.00 (no duplicate)
+    await page.goto('/#allowance');
+    await expect(page.getByText('QA Browser Expense')).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.getByText(/1,500\.00/).first()).toBeVisible({ timeout: 10_000 });
+
+    // 3. Delete expense in Expense Tracker UI
+    await page.goto('/#finance');
+    await page.getByRole('button', { name: 'Expenses', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete QA Browser Expense' }).click();
+    await page.getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(page.getByText('QA Browser Expense')).toHaveCount(0, { timeout: 10_000 });
+
+    // Verify Monthly Allowance also removed it
+    await page.goto('/#allowance');
+    await expect(page.getByText('QA Browser Expense')).toHaveCount(0, { timeout: 10_000 });
+    expect(pageErrors).toEqual([]);
+  });
 });

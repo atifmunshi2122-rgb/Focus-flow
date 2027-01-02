@@ -691,9 +691,17 @@ export function buildSyncedAllowanceOverlay(params: {
 export interface CrossModuleDiffItem {
   metric: string;
   studentBudgetValue: number | string;
-  monthlyAllowanceValue: number | string;
-  financeOverviewValue: number | string;
+  monthlyAllowanceValue: number | string | null;
+  financeOverviewValue: number | string | null;
   reason: string;
+}
+
+export interface FinanceOverviewReconciliationSnapshot {
+  monthlyBudgetLimitPaise?: number | null;
+  carryForwardPaise?: number | null;
+  reservedBillsPaise?: number | null;
+  remainingBalancePaise?: number | null;
+  totalExpensePaise?: number | null;
 }
 
 export interface CrossModuleReconciliationReport {
@@ -726,6 +734,7 @@ export function reconcileCrossModuleLedgers(params: {
   allowanceContext: SyncedAllowanceContext | null;
   allowanceExpenses: readonly ExpenseTransaction[];
   financeOverviewExpenses: readonly ExpenseTransaction[];
+  financeOverviewSummary?: FinanceOverviewReconciliationSnapshot | null;
 }): CrossModuleReconciliationReport {
   const {
     monthKey,
@@ -735,6 +744,7 @@ export function reconcileCrossModuleLedgers(params: {
     allowanceContext,
     allowanceExpenses,
     financeOverviewExpenses,
+    financeOverviewSummary = null,
   } = params;
 
   const diffs: CrossModuleDiffItem[] = [];
@@ -779,41 +789,70 @@ export function reconcileCrossModuleLedgers(params: {
   );
   const foExpenseSum = foMonthStudentExpenses.reduce((s, e) => s + e.amountPaise, 0);
 
+  const foBase =
+    financeOverviewSummary && financeOverviewSummary.monthlyBudgetLimitPaise != null
+      ? financeOverviewSummary.monthlyBudgetLimitPaise
+      : null;
+  const foCarry =
+    financeOverviewSummary && financeOverviewSummary.carryForwardPaise != null
+      ? financeOverviewSummary.carryForwardPaise
+      : null;
+  const foReserve =
+    financeOverviewSummary && financeOverviewSummary.reservedBillsPaise != null
+      ? financeOverviewSummary.reservedBillsPaise
+      : null;
+  const foFlex =
+    financeOverviewSummary && financeOverviewSummary.remainingBalancePaise != null
+      ? financeOverviewSummary.remainingBalancePaise
+      : null;
+
   if (allowanceContext && allowanceContext.currentMonthKey === monthKey) {
-    if (allowanceContext.baseMonthlyBudgetMinor !== breakdown.baseAllocationMinor) {
+    if (
+      allowanceContext.baseMonthlyBudgetMinor !== breakdown.baseAllocationMinor ||
+      (foBase !== null && foBase !== breakdown.baseAllocationMinor)
+    ) {
       diffs.push({
         metric: 'Original Monthly Base',
         studentBudgetValue: breakdown.baseAllocationMinor,
         monthlyAllowanceValue: allowanceContext.baseMonthlyBudgetMinor,
-        financeOverviewValue: breakdown.baseAllocationMinor,
-        reason: 'Monthly Allowance base allocation diverges from Student Budget period.',
+        financeOverviewValue: foBase,
+        reason: 'Monthly base allocation diverges across modules.',
       });
     }
-    if (allowanceContext.carryForwardMinor !== breakdown.carryForwardMinor) {
+    if (
+      allowanceContext.carryForwardMinor !== breakdown.carryForwardMinor ||
+      (foCarry !== null && foCarry !== breakdown.carryForwardMinor)
+    ) {
       diffs.push({
         metric: 'Carry Forward',
         studentBudgetValue: breakdown.carryForwardMinor,
         monthlyAllowanceValue: allowanceContext.carryForwardMinor,
-        financeOverviewValue: breakdown.carryForwardMinor,
-        reason: 'Carry-forward mismatch between Student Budget and Monthly Allowance.',
+        financeOverviewValue: foCarry,
+        reason: 'Carry-forward mismatch across modules.',
       });
     }
-    if (allowanceContext.unpaidCommitmentReserveMinor !== breakdown.unpaidCommitmentReserveMinor) {
+    if (
+      allowanceContext.unpaidCommitmentReserveMinor !== breakdown.unpaidCommitmentReserveMinor ||
+      (foReserve !== null && foReserve !== breakdown.unpaidCommitmentReserveMinor)
+    ) {
       diffs.push({
         metric: 'Unpaid Reserves',
         studentBudgetValue: breakdown.unpaidCommitmentReserveMinor,
         monthlyAllowanceValue: allowanceContext.unpaidCommitmentReserveMinor,
-        financeOverviewValue: breakdown.unpaidCommitmentReserveMinor,
-        reason: 'Unpaid commitment reserve mismatch.',
+        financeOverviewValue: foReserve,
+        reason: 'Unpaid commitment reserve mismatch across modules.',
       });
     }
-    if (allowanceContext.flexibleSpendingAvailableMinor !== breakdown.flexibleSpendingAvailableMinor) {
+    if (
+      allowanceContext.flexibleSpendingAvailableMinor !== breakdown.flexibleSpendingAvailableMinor ||
+      (foFlex !== null && foFlex !== breakdown.flexibleSpendingAvailableMinor)
+    ) {
       diffs.push({
         metric: 'Flexible Spending',
         studentBudgetValue: breakdown.flexibleSpendingAvailableMinor,
         monthlyAllowanceValue: allowanceContext.flexibleSpendingAvailableMinor,
-        financeOverviewValue: breakdown.flexibleSpendingAvailableMinor,
-        reason: 'Flexible spending headroom mismatch.',
+        financeOverviewValue: foFlex,
+        reason: 'Flexible spending headroom mismatch across modules.',
       });
     }
     if (maExpenseSum !== sbExpenseSum) {
