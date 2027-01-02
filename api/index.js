@@ -4541,14 +4541,14 @@ function securityHeaders(req, res, next) {
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.youtube.com https://www.youtube-nocookie.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://accounts.google.com https://apis.google.com https://www.google-analytics.com https://www.youtube.com https://www.youtube-nocookie.com; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'self'; object-src 'none';"
     );
   } else {
     res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
   }
   res.setHeader("X-XSS-Protection", "1; mode=block");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   if (process.env.NODE_ENV === "production") {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
@@ -4620,7 +4620,7 @@ function corsHandler(req, res, next) {
     const list = allowedOriginsEnv.split(",").map((o) => o.trim()).filter(Boolean);
     if (list.includes(origin)) {
       isAllowed = true;
-    } else if (list.includes("*")) {
+    } else if (list.includes("*") && process.env.NODE_ENV !== "production") {
       isAllowed = true;
       isWildcardCors = true;
     }
@@ -4633,7 +4633,14 @@ function corsHandler(req, res, next) {
     } catch {
       isAllowed = false;
     }
-  } else if (process.env.NODE_ENV !== "production") {
+  } else if (process.env.NODE_ENV === "production") {
+    const prodOrigins = /* @__PURE__ */ new Set([
+      "https://focus-flow-by-atif.vercel.app",
+      "https://focus-flow-by-atif.web.app",
+      "https://focus-flow-by-atif.firebaseapp.com"
+    ]);
+    isAllowed = prodOrigins.has(origin);
+  } else {
     isAllowed = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
   }
   if (origin && isAllowed) {
@@ -4674,6 +4681,23 @@ function errorHandler(err, req, res, _next) {
     ...requestId ? { requestId } : {},
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
   });
+}
+function enforceHttps(req, res, next) {
+  if (process.env.NODE_ENV !== "production") {
+    next();
+    return;
+  }
+  const host = String(req.headers.host || "").toLowerCase();
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || req.path === "/health" || req.path === "/api/health") {
+    next();
+    return;
+  }
+  const forwardedProto = typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"].split(",")[0].trim().toLowerCase() : "";
+  if (forwardedProto === "http") {
+    res.redirect(308, `https://${host}${req.originalUrl}`);
+    return;
+  }
+  next();
 }
 var rateLimitMap, cleanupTimer, ATOMIC_INCR_PEXPIRE_LUA, cachedSharedStore, warnedMissingSharedStore, sharedStoreDegraded, sharedStoreConsecutiveFailures, sharedStoreFallbackCount, sharedStoreLastErrorAt, rateLimitPresets, SENSITIVE_KEY_EXACT, sanitizeForLogging;
 var init_security = __esm({
@@ -4991,7 +5015,8 @@ async function verifyFirebaseIdToken(token) {
     email: typeof payload.email === "string" ? payload.email : void 0,
     name: typeof payload.name === "string" ? payload.name : void 0,
     avatarUrl: typeof payload.picture === "string" ? payload.picture : void 0,
-    isGuest: false
+    isGuest: false,
+    authTime: typeof payload.auth_time === "number" ? payload.auth_time : void 0
   };
 }
 function checkPublicSheetRateLimit(clientIp) {
@@ -47881,15 +47906,25 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
   const revokeTokens = deps.revokeTokens ?? revokeRefreshTokensWithServiceAccount;
   const sendEmail = deps.sendConfirmationEmail ?? ((input) => emailNotificationService.sendEmail(input));
   const deleteStoragePrefix = deps.deleteStoragePrefix ?? (async (prefix) => {
+    const app2 = getFirebaseAdminApp();
+    const bucketName = app2.options.storageBucket?.trim();
+    if (!bucketName) {
+      return;
+    }
+    const bucket = getStorage(app2).bucket(bucketName);
     try {
-      const app2 = getFirebaseAdminApp();
-      const bucket = getStorage(app2).bucket();
       await bucket.deleteFiles({ prefix });
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not found|no such bucket|404/i.test(msg)) {
+        return;
+      }
+      throw err;
     }
   });
   const deletionId = `del_${Date.now()}_${crypto24.randomBytes(6).toString("hex")}`;
   const uidHash = crypto24.createHash("sha256").update(cleanUid).digest("hex").slice(0, 32);
+  const tombstoneId = `deleted_${uidHash.slice(0, 16)}`;
   const completedAt = (/* @__PURE__ */ new Date()).toISOString();
   const steps = [];
   let confirmationEmailStatus = "skipped_no_email";
@@ -47921,25 +47956,25 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
     steps.push({ step: "read_metadata", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    await anonymizeSharedVaultsForDeletedUser(db, cleanUid, completedAt);
+    await anonymizeSharedVaultsForDeletedUser(db, cleanUid, tombstoneId, completedAt);
     steps.push({ step: "anonymize_shared_vaults", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_shared_vaults", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    await anonymizeStudySquadsForDeletedUser(db, cleanUid, completedAt);
+    await anonymizeStudySquadsForDeletedUser(db, cleanUid, tombstoneId, completedAt);
     steps.push({ step: "anonymize_study_squads", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_study_squads", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    await anonymizeStudyDmsForDeletedUser(db, cleanUid);
+    await anonymizeStudyDmsForDeletedUser(db, cleanUid, tombstoneId);
     steps.push({ step: "anonymize_study_dms", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_study_dms", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    anonymizeLocalDbSharedDataForDeletedUser(cleanUid, completedAt);
+    anonymizeLocalDbSharedDataForDeletedUser(cleanUid, tombstoneId, completedAt);
     steps.push({ step: "anonymize_local_db", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_local_db", ok: false, detail: err instanceof Error ? err.message : "failed" });
@@ -48039,9 +48074,18 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
       detail: err instanceof Error ? err.message : "failed"
     });
   }
-  const criticalFailed = steps.some(
-    (s) => !s.ok && (s.step === "delete_user_firestore_tree" || s.step === "delete_firebase_auth_account")
-  );
+  const CRITICAL_STEPS = /* @__PURE__ */ new Set([
+    "read_metadata",
+    "anonymize_shared_vaults",
+    "anonymize_study_squads",
+    "anonymize_study_dms",
+    "anonymize_local_db",
+    "delete_top_level_personal_docs",
+    "delete_storage_objects",
+    "delete_user_firestore_tree",
+    "delete_firebase_auth_account"
+  ]);
+  const criticalFailed = steps.some((s) => !s.ok && CRITICAL_STEPS.has(s.step));
   try {
     await db.collection("account_deletion_audit").doc(deletionId).set({
       deletionId,
@@ -48061,7 +48105,7 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
     confirmationEmailStatus
   };
 }
-async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
+async function anonymizeSharedVaultsForDeletedUser(db, uid, tombstoneId, nowIso) {
   const vaultSnap = await db.collection("sharedVaults").where("memberUids", "array-contains", uid).get();
   for (const vaultDoc of vaultSnap.docs) {
     const vault = vaultDoc.data();
@@ -48071,8 +48115,8 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
       memberUids: remaining,
       updatedAt: nowIso
     };
-    if (vault.createdBy === uid && remaining.length > 0) {
-      updates.createdBy = remaining[0];
+    if (vault.createdBy === uid) {
+      updates.createdBy = remaining.length > 0 ? remaining[0] : tombstoneId;
     }
     if (remaining.length === 1) {
       updates.targetRatio = { [remaining[0]]: 100 };
@@ -48083,7 +48127,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     await vaultDoc.ref.set(updates, { merge: true });
     await vaultDoc.ref.collection("members").doc(uid).set(
       {
-        uid,
+        uid: tombstoneId,
         name: DELETED_USER_LABEL,
         email: "",
         avatarUrl: "",
@@ -48095,21 +48139,22 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     );
     const contribs = await vaultDoc.ref.collection("contributions").where("contributedByUid", "==", uid).get();
     for (const c of contribs.docs) {
-      await c.ref.set({ contributorName: DELETED_USER_LABEL }, { merge: true });
+      await c.ref.set({ contributedByUid: tombstoneId, contributorName: DELETED_USER_LABEL }, { merge: true });
     }
     const expenses = await vaultDoc.ref.collection("expenses").where("paidByUid", "==", uid).get();
     for (const e of expenses.docs) {
-      await e.ref.set({ payerName: DELETED_USER_LABEL }, { merge: true });
+      await e.ref.set({ paidByUid: tombstoneId, payerName: DELETED_USER_LABEL }, { merge: true });
     }
     const acts = await vaultDoc.ref.collection("activity").where("actorUid", "==", uid).get();
     for (const a of acts.docs) {
-      await a.ref.set({ actorName: DELETED_USER_LABEL }, { merge: true });
+      await a.ref.set({ actorUid: tombstoneId, actorName: DELETED_USER_LABEL }, { merge: true });
     }
     const reqs = await vaultDoc.ref.collection("withdrawalRequests").get();
     for (const r of reqs.docs) {
       const data = r.data();
       const patch = {};
       if (data.requestedByUid === uid) {
+        patch.requestedByUid = tombstoneId;
         patch.requesterName = DELETED_USER_LABEL;
         if (data.status === "pending") {
           patch.status = "cancelled";
@@ -48117,8 +48162,14 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
           patch.cancelReason = "Requester account permanently deleted";
         }
       }
-      if (data.approvedByUid === uid) patch.approverName = DELETED_USER_LABEL;
-      if (data.rejectedByUid === uid) patch.rejectorName = DELETED_USER_LABEL;
+      if (data.approvedByUid === uid) {
+        patch.approvedByUid = tombstoneId;
+        patch.approverName = DELETED_USER_LABEL;
+      }
+      if (data.rejectedByUid === uid) {
+        patch.rejectedByUid = tombstoneId;
+        patch.rejectorName = DELETED_USER_LABEL;
+      }
       if (Object.keys(patch).length > 0) await r.ref.set(patch, { merge: true });
     }
     const invs = await vaultDoc.ref.collection("invitations").where("invitedByUid", "==", uid).get();
@@ -48126,6 +48177,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
       const d = inv.data();
       await inv.ref.set(
         {
+          invitedByUid: tombstoneId,
           invitedByName: DELETED_USER_LABEL,
           ...d.status === "pending" ? { status: "revoked", revokedAt: nowIso } : {}
         },
@@ -48138,6 +48190,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     const d = inv.data();
     await inv.ref.set(
       {
+        invitedByUid: tombstoneId,
         invitedByName: DELETED_USER_LABEL,
         ...d.status === "pending" ? { status: "revoked", revokedAt: nowIso } : {}
       },
@@ -48145,7 +48198,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     );
   }
 }
-async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
+async function anonymizeStudySquadsForDeletedUser(db, uid, tombstoneId, nowIso) {
   const squads = await db.collection("study_squads").where("memberUids", "array-contains", uid).get();
   for (const sqDoc of squads.docs) {
     const sq = sqDoc.data();
@@ -48153,14 +48206,45 @@ async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
     const remaining = members.filter((m) => m !== uid);
     const msgs = await sqDoc.ref.collection("messages").where("senderId", "==", uid).get();
     for (const m of msgs.docs) {
-      await m.ref.set({ senderName: DELETED_USER_LABEL, senderAvatar: "" }, { merge: true });
+      const mData = m.data();
+      const patch = {
+        senderId: tombstoneId,
+        senderName: DELETED_USER_LABEL,
+        senderAvatar: ""
+      };
+      if (mData.reactionUsers && typeof mData.reactionUsers === "object") {
+        const cleanedReactions = {};
+        for (const [emoji, users] of Object.entries(mData.reactionUsers)) {
+          if (Array.isArray(users)) {
+            cleanedReactions[emoji] = users.map((u) => u === uid ? tombstoneId : u);
+          } else {
+            cleanedReactions[emoji] = users;
+          }
+        }
+        patch.reactionUsers = cleanedReactions;
+      }
+      await m.ref.set(patch, { merge: true });
     }
     await sqDoc.ref.collection("typing").doc(uid).delete().catch(() => {
     });
     if (remaining.length === 0) {
       const invites = await db.collection("squad_invites").where("squadId", "==", sqDoc.id).get();
-      for (const inv of invites.docs) await inv.ref.delete();
-      await sqDoc.ref.delete();
+      for (const inv of invites.docs) {
+        await inv.ref.set(
+          { status: "revoked", revokedAt: nowIso, ownerUid: tombstoneId },
+          { merge: true }
+        );
+      }
+      await sqDoc.ref.set(
+        {
+          memberUids: [],
+          ownerUid: tombstoneId,
+          status: "archived",
+          archivedAt: nowIso,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
     } else {
       const updates = {
         memberUids: remaining,
@@ -48177,18 +48261,30 @@ async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
     }
   }
 }
-async function anonymizeStudyDmsForDeletedUser(db, uid) {
+async function anonymizeStudyDmsForDeletedUser(db, uid, tombstoneId) {
   const dms = await db.collection("study_dms").where("participantUids", "array-contains", uid).get();
   for (const dmDoc of dms.docs) {
+    const dmData = dmDoc.data();
+    if (Array.isArray(dmData.participantUids)) {
+      await dmDoc.ref.set(
+        {
+          participantUids: dmData.participantUids.map((p) => p === uid ? tombstoneId : p)
+        },
+        { merge: true }
+      );
+    }
     const msgs = await dmDoc.ref.collection("messages").where("senderId", "==", uid).get();
     for (const m of msgs.docs) {
-      await m.ref.set({ senderName: DELETED_USER_LABEL, senderAvatar: "" }, { merge: true });
+      await m.ref.set(
+        { senderId: tombstoneId, senderName: DELETED_USER_LABEL, senderAvatar: "" },
+        { merge: true }
+      );
     }
     await dmDoc.ref.collection("typing").doc(uid).delete().catch(() => {
     });
   }
 }
-function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
+function anonymizeLocalDbSharedDataForDeletedUser(uid, tombstoneId, nowIso) {
   const raw = dbService.getRaw();
   if (!raw) return;
   if (Array.isArray(raw.users)) {
@@ -48202,19 +48298,19 @@ function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
   }
   if (Array.isArray(raw.studyChatMessages)) {
     raw.studyChatMessages = raw.studyChatMessages.map(
-      (m) => m.senderId === uid ? { ...m, senderName: DELETED_USER_LABEL, senderAvatar: "" } : m
+      (m) => m.senderId === uid ? { ...m, senderId: tombstoneId, senderName: DELETED_USER_LABEL, senderAvatar: "" } : m
     );
   }
   if (Array.isArray(raw.socialActivities)) {
     raw.socialActivities = raw.socialActivities.map(
-      (a) => a.userId === uid ? { ...a, userName: DELETED_USER_LABEL, userAvatar: "" } : a
+      (a) => a.userId === uid ? { ...a, userId: tombstoneId, userName: DELETED_USER_LABEL, userAvatar: "" } : a
     );
   }
   if (Array.isArray(raw.groupSessions)) {
     raw.groupSessions = raw.groupSessions.map((gs) => ({
       ...gs,
       participantIds: Array.isArray(gs.participantIds) ? gs.participantIds.filter((pid) => pid !== uid) : [],
-      ...gs.hostId === uid ? { hostName: DELETED_USER_LABEL } : {}
+      ...gs.hostId === uid ? { hostId: tombstoneId, hostName: DELETED_USER_LABEL } : {}
     }));
   }
   if (Array.isArray(raw.squadMembers)) {
@@ -48224,6 +48320,7 @@ function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
     raw.vaultWithdrawalRequests = raw.vaultWithdrawalRequests.map(
       (r) => r.requestedByUid === uid ? {
         ...r,
+        requestedByUid: tombstoneId,
         requesterName: DELETED_USER_LABEL,
         ...r.status === "pending" ? { status: "cancelled", cancelledAt: nowIso } : {}
       } : r
@@ -48372,19 +48469,24 @@ async function evaluateReadiness(options = {}) {
 var accountPrivacyRouter = Router9();
 accountPrivacyRouter.post(
   "/account/delete-permanently",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 5, keyPrefix: "acct_del", routeClass: "sensitive" }),
   asyncHandler(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const auth = requireAuthUser(req, res);
     if (!auth) return;
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const confirmationPhrase = typeof body.confirmationPhrase === "string" ? body.confirmationPhrase : "";
-    const reauthenticatedAt = typeof body.reauthenticatedAt === "number" ? body.reauthenticatedAt : 0;
     if (confirmationPhrase !== "DELETE PERMANENTLY") {
       res.status(400).json({ error: 'Please type "DELETE PERMANENTLY" to confirm permanent account deletion.' });
       return;
     }
-    if (reauthenticatedAt && Date.now() - reauthenticatedAt > 10 * 6e4) {
-      res.status(401).json({ error: "Reauthentication expired. Please reauthenticate and try again." });
+    const MAX_REAUTH_AGE_SEC = 5 * 60;
+    const nowSec = Math.floor(Date.now() / 1e3);
+    if (typeof auth.authTime !== "number" || !Number.isFinite(auth.authTime) || auth.authTime <= 0 || nowSec - auth.authTime > MAX_REAUTH_AGE_SEC) {
+      res.status(401).json({
+        error: "Recent server-verified reauthentication is required. Please sign in again and retry within 5 minutes.",
+        code: "REAUTH_REQUIRED"
+      });
       return;
     }
     const result = await permanentlyDeleteAccount(auth.userId, confirmationPhrase);
@@ -48476,6 +48578,7 @@ accountPrivacyRouter.delete(
 );
 accountPrivacyRouter.post(
   "/privacy-security/sessions/revoke-all",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 10, keyPrefix: "sess_revoke", routeClass: "sensitive" }),
   asyncHandler(async (req, res) => {
     const auth = requireAuthUser(req, res);
     if (!auth) return;
@@ -48723,8 +48826,10 @@ var requestContextMiddleware = createRequestContextMiddleware();
 
 // server/serverless.ts
 var app = express();
+app.disable("x-powered-by");
 configureTrustProxy(app, process.env.TRUST_PROXY ?? (process.env.VERCEL === "1" ? "1" : void 0));
 app.use(requestContextMiddleware);
+app.use(enforceHttps);
 app.use(securityHeaders);
 app.use(corsHandler);
 app.use(express.json({ limit: "5mb" }));

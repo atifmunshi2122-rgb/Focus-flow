@@ -10,6 +10,8 @@ export interface AuthContext {
   name?: string;
   avatarUrl?: string;
   isGuest: boolean;
+  /** Verified Firebase ID token auth_time claim (seconds since epoch). */
+  authTime?: number;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -337,6 +339,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<AuthContext>
     name: typeof payload.name === 'string' ? payload.name : undefined,
     avatarUrl: typeof payload.picture === 'string' ? payload.picture : undefined,
     isGuest: false,
+    authTime: typeof payload.auth_time === 'number' ? payload.auth_time : undefined,
   };
 }
 

@@ -270,6 +270,8 @@ export const PrivacySecurityCenter: React.FC<{ onOpenDataExport?: () => void }> 
       } else {
         throw new Error('Enter your password to reauthenticate.');
       }
+      // Force-refresh ID token so the server receives an updated cryptographic auth_time claim
+      await auth.currentUser.getIdToken(true);
       setReauthenticatedAt(Date.now());
       showToast('Reauthentication confirmed', 'success');
     } catch (err) {
@@ -288,7 +290,6 @@ export const PrivacySecurityCenter: React.FC<{ onOpenDataExport?: () => void }> 
         method: 'POST',
         body: JSON.stringify({
           confirmationPhrase: confirmPhrase,
-          reauthenticatedAt,
         }),
       });
       await clearClientStorageAfterAccountDeletion();

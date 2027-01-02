@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 
 interface RateLimitRecord {
@@ -469,7 +470,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.youtube.com https://www.youtube-nocookie.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://accounts.google.com https://apis.google.com https://www.google-analytics.com https://www.youtube.com https://www.youtube-nocookie.com; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'self'; object-src 'none';"
     );
   } else {
     res.setHeader('Content-Security-Policy', "base-uri 'self'; object-src 'none';");
@@ -481,8 +482,8 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   // Privacy-friendly referrer policy
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
-  // Restrict sensitive browser APIs (allow same-origin camera for on-device pose tracking)
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()');
+  // Restrict sensitive browser APIs
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
 
   // HSTS in production environments
   if (process.env.NODE_ENV === 'production') {
@@ -657,7 +658,7 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
     const list = allowedOriginsEnv.split(',').map((o) => o.trim()).filter(Boolean);
     if (list.includes(origin)) {
       isAllowed = true;
-    } else if (list.includes('*')) {
+    } else if (list.includes('*') && process.env.NODE_ENV !== 'production') {
       isAllowed = true;
       isWildcardCors = true;
     }
@@ -673,7 +674,14 @@ export function corsHandler(req: Request, res: Response, next: NextFunction): vo
     } catch {
       isAllowed = false;
     }
-  } else if (process.env.NODE_ENV !== 'production') {
+  } else if (process.env.NODE_ENV === 'production') {
+    const prodOrigins = new Set([
+      'https://focus-flow-by-atif.vercel.app',
+      'https://focus-flow-by-atif.web.app',
+      'https://focus-flow-by-atif.firebaseapp.com',
+    ]);
+    isAllowed = prodOrigins.has(origin);
+  } else {
     isAllowed = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
   }
 
@@ -730,4 +738,112 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     ...(requestId ? { requestId } : {}),
     timestamp: new Date().toISOString(),
   });
+}
+
+/**
+ * Forces HTTPS in production when behind a trusted proxy forwarding plain HTTP.
+ * Skips localhost/loopback and health probes.
+ */
+export function enforceHttps(req: Request, res: Response, next: NextFunction): void {
+  if (process.env.NODE_ENV !== 'production') {
+    next();
+    return;
+  }
+  const host = String(req.headers.host || '').toLowerCase();
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || req.path === '/health' || req.path === '/api/health') {
+    next();
+    return;
+  }
+  const forwardedProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+      : '';
+  if (forwardedProto === 'http') {
+    res.redirect(308, `https://${host}${req.originalUrl}`);
+    return;
+  }
+  next();
+}
+
+/**
+ * Verifies an HMAC-SHA256 webhook signature in constant time with optional timestamp replay guard.
+ */
+export function verifyHmacWebhookSignature(params: {
+  rawBody: string | Buffer;
+  signatureHeader: string | undefined;
+  secret: string | undefined;
+  timestampHeader?: string;
+  maxAgeSeconds?: number;
+}): { valid: boolean; reason?: string } {
+  const { rawBody, signatureHeader, secret, timestampHeader, maxAgeSeconds = 300 } = params;
+  if (!secret || !secret.trim()) {
+    return { valid: false, reason: 'webhook_secret_unconfigured' };
+  }
+  if (!signatureHeader || !signatureHeader.trim()) {
+    return { valid: false, reason: 'missing_signature' };
+  }
+  if (timestampHeader) {
+    const ts = Number(timestampHeader);
+    if (!Number.isFinite(ts) || Math.abs(Math.floor(Date.now() / 1000) - ts) > maxAgeSeconds) {
+      return { valid: false, reason: 'timestamp_expired' };
+    }
+  }
+  const payload = timestampHeader ? `${timestampHeader}.${rawBody.toString('utf8')}` : rawBody;
+  const expected = crypto.createHmac('sha256', secret.trim()).update(payload).digest('hex');
+  const provided = signatureHeader.trim().replace(/^sha256=/i, '');
+  if (expected.length !== provided.length) {
+    return { valid: false, reason: 'signature_mismatch' };
+  }
+  const ok = crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(provided, 'utf8'));
+  return ok ? { valid: true } : { valid: false, reason: 'signature_mismatch' };
+}
+
+/**
+ * Logs privileged administrative actions with actor, action, target, and timestamp (secret-redacted).
+ */
+export function logAdminAction(params: {
+  actorUid: string;
+  action: string;
+  target?: string;
+  ip?: string;
+  metadata?: Record<string, unknown>;
+}): void {
+  const entry = sanitizeLogData({
+    type: 'ADMIN_ACTION',
+    actorUid: params.actorUid,
+    action: params.action,
+    ...(params.target ? { target: params.target } : {}),
+    ...(params.ip ? { ip: params.ip } : {}),
+    ...(params.metadata ? { metadata: params.metadata } : {}),
+    timestamp: new Date().toISOString(),
+  });
+  console.info('[AdminAudit]', JSON.stringify(entry));
+}
+
+/**
+ * Server-side admin authorization middleware.
+ * Never trusts client-provided role fields — checks verified server auth UID against
+ * server-configured ADMIN_UIDS allowlist (comma-separated) or verified custom claim.
+ */
+export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  const reqAny = req as unknown as {
+    auth?: { userId?: string; isGuest?: boolean; claims?: Record<string, unknown> };
+  };
+  const uid = reqAny.auth?.userId;
+  if (!uid || reqAny.auth?.isGuest) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const allowlist = (process.env.ADMIN_UIDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const hasAdminClaim = reqAny.auth?.claims?.admin === true || reqAny.auth?.claims?.role === 'admin';
+  if (!hasAdminClaim && !allowlist.includes(uid)) {
+    logAdminAction({ actorUid: uid, action: 'ADMIN_ACCESS_DENIED', target: req.path, ip: resolveClientIp(req) });
+    res.status(403).json({ error: 'Administrator privileges required' });
+    return;
+  }
+  logAdminAction({ actorUid: uid, action: 'ADMIN_ACCESS_GRANTED', target: `${req.method} ${req.path}`, ip: resolveClientIp(req) });
+  next();
 }

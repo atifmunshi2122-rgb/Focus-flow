@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { asyncHandler, requireAuthUser } from './shared.js';
-import { resolveClientIp } from '../security.js';
+import { rateLimiter, resolveClientIp } from '../security.js';
 import { permanentlyDeleteAccount } from '../services/accountDeletionService.js';
 import { securityPrivacyService } from '../services/securityPrivacyService.js';
 import { emailNotificationService, getEmailProviderConfig } from '../services/emailNotificationService.js';
@@ -15,6 +15,7 @@ export const accountPrivacyRouter = Router();
  */
 accountPrivacyRouter.post(
   '/account/delete-permanently',
+  rateLimiter({ windowMs: 15 * 60_000, maxRequests: 5, keyPrefix: 'acct_del', routeClass: 'sensitive' }),
   asyncHandler(async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const auth = requireAuthUser(req, res);
@@ -22,16 +23,25 @@ accountPrivacyRouter.post(
 
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const confirmationPhrase = typeof body.confirmationPhrase === 'string' ? body.confirmationPhrase : '';
-    const reauthenticatedAt = typeof body.reauthenticatedAt === 'number' ? body.reauthenticatedAt : 0;
 
     if (confirmationPhrase !== 'DELETE PERMANENTLY') {
       res.status(400).json({ error: 'Please type "DELETE PERMANENTLY" to confirm permanent account deletion.' });
       return;
     }
 
-    // Require recent client-side reauthentication timestamp signal (within 10 minutes)
-    if (reauthenticatedAt && Date.now() - reauthenticatedAt > 10 * 60_000) {
-      res.status(401).json({ error: 'Reauthentication expired. Please reauthenticate and try again.' });
+    // Critical A fix: strictly verify cryptographic Firebase ID token auth_time claim (never trust client body timestamp!)
+    const MAX_REAUTH_AGE_SEC = 5 * 60;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      typeof auth.authTime !== 'number' ||
+      !Number.isFinite(auth.authTime) ||
+      auth.authTime <= 0 ||
+      nowSec - auth.authTime > MAX_REAUTH_AGE_SEC
+    ) {
+      res.status(401).json({
+        error: 'Recent server-verified reauthentication is required. Please sign in again and retry within 5 minutes.',
+        code: 'REAUTH_REQUIRED',
+      });
       return;
     }
 
@@ -145,6 +155,7 @@ accountPrivacyRouter.delete(
 
 accountPrivacyRouter.post(
   '/privacy-security/sessions/revoke-all',
+  rateLimiter({ windowMs: 15 * 60_000, maxRequests: 10, keyPrefix: 'sess_revoke', routeClass: 'sensitive' }),
   asyncHandler(async (req: Request, res: Response) => {
     const auth = requireAuthUser(req, res);
     if (!auth) return;
