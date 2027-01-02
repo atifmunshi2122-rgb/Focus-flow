@@ -161,12 +161,8 @@ function resolveCategoryId(
   if (inputCategoryId) return inputCategoryId;
   const rawName = String(inputCategoryName || '').trim().toLowerCase();
   if (rawName) {
-    const exact = cats.find((c) => c.name.toLowerCase() === rawName);
+    const exact = cats.find((c) => c.name.trim().toLowerCase() === rawName);
     if (exact) return exact.id;
-    const partial = cats.find(
-      (c) => c.name.toLowerCase().includes(rawName) || rawName.includes(c.name.toLowerCase())
-    );
-    if (partial) return partial.id;
   }
   const miscCat = cats.find((c) => /misc|other|general/i.test(c.name));
   if (miscCat) return miscCat.id;
@@ -1068,17 +1064,39 @@ export const firestoreService = {
     return list.filter((i) => !i.deletedAt).sort((a, b) => b.date.localeCompare(a.date));
   },
 
-  async createIncome(userId: string, input: Partial<IncomeTransaction>): Promise<IncomeTransaction> {
+  async createIncome(
+    userId: string,
+    input: Partial<IncomeTransaction> & { idempotencyKey?: string }
+  ): Promise<IncomeTransaction> {
     const source = typeof input.source === 'string' ? input.source.trim() : '';
     const amount = Number(input.amountPaise);
     if (!source) throw new Error('Income source is required');
     if (!Number.isFinite(amount) || amount <= 0) throw new Error('Valid amount is required');
 
-    const created: IncomeTransaction = {
-      id:
-        typeof input.id === 'string' && /^[a-zA-Z0-9_-]{3,128}$/.test(input.id)
+    const safeIdem =
+      typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()
+        ? input.idempotencyKey.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96)
+        : null;
+    const resolvedId =
+      safeIdem
+        ? `inc_idem_${safeIdem}`
+        : typeof input.id === 'string' && /^[a-zA-Z0-9_-]{3,128}$/.test(input.id)
           ? input.id
-          : `inc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          : `inc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    if (safeIdem) {
+      try {
+        const existingSnap = await getDoc(doc(db, `users/${userId}/income/${resolvedId}`));
+        if (existingSnap.exists()) {
+          return existingSnap.data() as IncomeTransaction;
+        }
+      } catch {
+        // proceed with deterministic write
+      }
+    }
+
+    const created: IncomeTransaction = {
+      id: resolvedId,
       userId,
       source,
       amountPaise: Math.round(amount),
@@ -1287,16 +1305,45 @@ export const firestoreService = {
     if (!description) throw new Error('Description is required');
     if (!Number.isFinite(amount) || amount <= 0) throw new Error('Valid amount is required');
 
+    const safeIdem =
+      typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()
+        ? input.idempotencyKey.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96)
+        : null;
+    const resolvedId =
+      safeIdem
+        ? `exp_idem_${safeIdem}`
+        : typeof input.id === 'string' && /^[a-zA-Z0-9_-]{3,128}$/.test(input.id)
+          ? input.id
+          : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
     const cats = await this.getCategories(userId);
+    if (safeIdem) {
+      try {
+        const existingSnap = await getDoc(doc(db, `users/${userId}/expenses/${resolvedId}`));
+        if (existingSnap.exists()) {
+          const existing = existingSnap.data() as ExpenseTransaction;
+          return {
+            ...existing,
+            categoryName: cats.find((c) => c.id === existing.categoryId)?.name || existing.categoryName || 'Expense',
+          };
+        }
+      } catch {
+        // proceed with deterministic write
+      }
+    }
+
     const categoryId = resolveCategoryId(cats, input.categoryId, (input as any).categoryName);
     const created: ExpenseTransaction = {
-      id:
-        typeof input.id === 'string' && /^[a-zA-Z0-9_-]{3,128}$/.test(input.id)
-          ? input.id
-          : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: resolvedId,
       userId,
       billId: input.billId || null,
       type: input.type === 'fixed' ? 'fixed' : 'variable',
+      ...(input.transactionKind ? { transactionKind: input.transactionKind } : {}),
+      ...(input.principalPaise !== undefined ? { principalPaise: input.principalPaise } : {}),
+      ...(input.interestPaise !== undefined ? { interestPaise: input.interestPaise } : {}),
+      ...(input.counterparty ? { counterparty: input.counterparty } : {}),
+      ...(input.linkedLoanId !== undefined ? { linkedLoanId: input.linkedLoanId } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
       categoryId,
       amountPaise: Math.round(amount),
       date: input.date || getTodayDateString(),
