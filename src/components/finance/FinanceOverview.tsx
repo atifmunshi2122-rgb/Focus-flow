@@ -698,7 +698,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                 />
               </div>
               <span className="text-[11px] text-[var(--ff-text-muted)] mt-1 block">
-                Net savings (Income - Expenses)
+                Net cash movement (incl. loans)
               </span>
             </ThemeCard>
           </MotionStaggerItem>
@@ -768,12 +768,36 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           {summary.integrationMeta &&
             (summary.integrationMeta.sourceHealth === 'partial' ||
               summary.integrationMeta.sourceHealth === 'failed' ||
+              summary.integrationMeta.sourceHealth === 'stale' ||
               summary.integrationMeta.excludedMultiCurrencyProfiles.length > 0 ||
               (summary.integrationMeta.potentialDuplicateReceiptsCount ?? 0) > 0) && (
               <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 space-y-1">
+                {summary.integrationMeta.sourceHealth === 'stale' && (
+                  <div>
+                    <strong>Cached Finance Data:</strong> Showing cached local records because live refresh failed ({[
+                      summary.integrationMeta.financeExpensesHealth === 'stale' ? 'Expenses' : null,
+                      summary.integrationMeta.financeIncomesHealth === 'stale' ? 'Income' : null,
+                      summary.integrationMeta.financeBillsHealth === 'stale' ? 'Bills' : null,
+                    ].filter(Boolean).join(', ')}).
+                  </div>
+                )}
                 {summary.integrationMeta.sourceHealth === 'failed' && (
                   <div>
-                    <strong>Partial Finance Data:</strong> Student Budget data could not be loaded ({summary.integrationMeta.studentBudgetLoadError || 'unavailable'}). Totals below reflect Finance OS records only.
+                    <strong>Incomplete Finance Data:</strong>{' '}
+                    {summary.integrationMeta.studentBudgetHealth === 'failed'
+                      ? `Student Budget data could not be loaded (${summary.integrationMeta.studentBudgetLoadError || 'unavailable'}). `
+                      : ''}
+                    {[
+                      summary.integrationMeta.financeExpensesHealth === 'failed' ? 'Expenses' : null,
+                      summary.integrationMeta.financeIncomesHealth === 'failed' ? 'Income' : null,
+                      summary.integrationMeta.financeBillsHealth === 'failed' ? 'Bills' : null,
+                    ].filter(Boolean).length > 0
+                      ? `Failed Finance OS source(s): ${[
+                          summary.integrationMeta.financeExpensesHealth === 'failed' ? 'Expenses' : null,
+                          summary.integrationMeta.financeIncomesHealth === 'failed' ? 'Income' : null,
+                          summary.integrationMeta.financeBillsHealth === 'failed' ? 'Bills' : null,
+                        ].filter(Boolean).join(', ')}.`
+                      : ''}
                   </div>
                 )}
                 {summary.integrationMeta.sourceHealth === 'partial' && (

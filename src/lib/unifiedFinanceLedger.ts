@@ -49,7 +49,11 @@ export interface UnifiedFinanceLedgerResult {
   incomes: IncomeTransaction[];
   bills: Bill[];
   integrationMeta: {
-    sourceHealth: 'complete' | 'partial' | 'failed';
+    sourceHealth: 'complete' | 'partial' | 'stale' | 'failed';
+    financeExpensesHealth?: 'live' | 'stale' | 'failed';
+    financeIncomesHealth?: 'live' | 'stale' | 'failed';
+    financeBillsHealth?: 'live' | 'stale' | 'failed';
+    studentBudgetHealth?: 'complete' | 'partial' | 'failed';
     failedStudentProfiles: string[];
     studentBudgetLoadError?: string;
     studentBudgetExpensesIncluded: number;
@@ -514,11 +518,38 @@ export async function loadUnifiedFinanceSnapshot(params: {
     import('./dataCache.ts'),
   ]);
 
-  const [expsRes, incsRes, billsRes, subsRes, catsRes, goalsRes, profilesOutcome] =
+  const [expsOutcome, incsOutcome, billsOutcome, subsRes, catsRes, goalsRes, profilesOutcome] =
     await Promise.all([
-      api.getExpenses().catch(() => clientDataCache.getExpenses() || []),
-      api.getIncomes().catch(() => clientDataCache.getIncomes() || []),
-      api.getBills('ALL').catch(() => clientDataCache.getBills() || []),
+      api
+        .getExpenses()
+        .then((data) => ({ data, health: 'live' as const }))
+        .catch(() => {
+          const cached = clientDataCache.getExpenses();
+          return {
+            data: cached || [],
+            health: cached ? ('stale' as const) : ('failed' as const),
+          };
+        }),
+      api
+        .getIncomes()
+        .then((data) => ({ data, health: 'live' as const }))
+        .catch(() => {
+          const cached = clientDataCache.getIncomes();
+          return {
+            data: cached || [],
+            health: cached ? ('stale' as const) : ('failed' as const),
+          };
+        }),
+      api
+        .getBills('ALL')
+        .then((data) => ({ data, health: 'live' as const }))
+        .catch(() => {
+          const cached = clientDataCache.getBills();
+          return {
+            data: cached || [],
+            health: cached ? ('stale' as const) : ('failed' as const),
+          };
+        }),
       api.getSubscriptions().catch(() => clientDataCache.getSubscriptions() || []),
       api.getCategories().catch(() => clientDataCache.getCategories() || []),
       api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
@@ -533,7 +564,7 @@ export async function loadUnifiedFinanceSnapshot(params: {
     ]);
 
   const failedStudentProfiles: string[] = [];
-  let sourceHealth: 'complete' | 'partial' | 'failed' = profilesOutcome.ok ? 'complete' : 'failed';
+  let studentBudgetHealth: 'complete' | 'partial' | 'failed' = profilesOutcome.ok ? 'complete' : 'failed';
   const studentBudgetLoadError = !profilesOutcome.ok ? profilesOutcome.error : undefined;
 
   const profileList = Array.isArray(profilesOutcome.profiles) ? profilesOutcome.profiles : [];
@@ -553,7 +584,7 @@ export async function loadUnifiedFinanceSnapshot(params: {
   for (const entry of reportsRaw) {
     if (!entry.ok) {
       failedStudentProfiles.push(entry.name);
-      if (sourceHealth === 'complete') sourceHealth = 'partial';
+      if (studentBudgetHealth === 'complete') studentBudgetHealth = 'partial';
       continue;
     }
     studentReports.push({
@@ -566,14 +597,36 @@ export async function loadUnifiedFinanceSnapshot(params: {
     });
   }
 
+  let sourceHealth: 'complete' | 'partial' | 'stale' | 'failed' = 'complete';
+  if (
+    expsOutcome.health === 'failed' ||
+    incsOutcome.health === 'failed' ||
+    billsOutcome.health === 'failed' ||
+    studentBudgetHealth === 'failed'
+  ) {
+    sourceHealth = 'failed';
+  } else if (studentBudgetHealth === 'partial') {
+    sourceHealth = 'partial';
+  } else if (
+    expsOutcome.health === 'stale' ||
+    incsOutcome.health === 'stale' ||
+    billsOutcome.health === 'stale'
+  ) {
+    sourceHealth = 'stale';
+  }
+
   const ledger = buildUnifiedFinanceLedger({
-    financeExpenses: Array.isArray(expsRes) ? expsRes : [],
-    financeIncomes: Array.isArray(incsRes) ? incsRes : [],
-    financeBills: Array.isArray(billsRes) ? billsRes : [],
+    financeExpenses: Array.isArray(expsOutcome.data) ? expsOutcome.data : [],
+    financeIncomes: Array.isArray(incsOutcome.data) ? incsOutcome.data : [],
+    financeBills: Array.isArray(billsOutcome.data) ? billsOutcome.data : [],
     studentReports,
     targetCurrency: params.currency || 'INR',
   });
   ledger.integrationMeta.sourceHealth = sourceHealth;
+  ledger.integrationMeta.financeExpensesHealth = expsOutcome.health;
+  ledger.integrationMeta.financeIncomesHealth = incsOutcome.health;
+  ledger.integrationMeta.financeBillsHealth = billsOutcome.health;
+  ledger.integrationMeta.studentBudgetHealth = studentBudgetHealth;
   ledger.integrationMeta.failedStudentProfiles = failedStudentProfiles;
   if (studentBudgetLoadError) {
     ledger.integrationMeta.studentBudgetLoadError = studentBudgetLoadError;

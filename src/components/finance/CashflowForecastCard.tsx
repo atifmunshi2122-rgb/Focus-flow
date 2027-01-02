@@ -122,8 +122,8 @@ export const CashflowForecastCard: React.FC<CashflowForecastCardProps> = ({
           }`}
         >
           {forecast.projectedHeadroomPaise >= 0
-            ? `Projected ${formatCurrency(forecast.projectedHeadroomPaise, currency)} under your monthly budget ceiling.`
-            : `Projected to exceed your monthly budget by ${formatCurrency(Math.abs(forecast.projectedHeadroomPaise), currency)} at current pace.`}
+            ? `30-day rolling projection is ${formatCurrency(forecast.projectedHeadroomPaise, currency)} below your calendar-month budget ceiling.`
+            : `30-day rolling projection exceeds your calendar-month budget ceiling by ${formatCurrency(Math.abs(forecast.projectedHeadroomPaise), currency)} at current pace.`}
         </div>
       )}
     </ThemeCard>

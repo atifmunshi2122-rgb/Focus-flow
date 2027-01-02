@@ -490,7 +490,11 @@ export interface FinanceSummaryData {
     expensePaise: number;
   }>;
   integrationMeta?: {
-    sourceHealth?: 'complete' | 'partial' | 'failed';
+    sourceHealth?: 'complete' | 'partial' | 'stale' | 'failed';
+    financeExpensesHealth?: 'live' | 'stale' | 'failed';
+    financeIncomesHealth?: 'live' | 'stale' | 'failed';
+    financeBillsHealth?: 'live' | 'stale' | 'failed';
+    studentBudgetHealth?: 'complete' | 'partial' | 'failed';
     failedStudentProfiles?: string[];
     studentBudgetLoadError?: string;
     studentBudgetExpensesIncluded: number;

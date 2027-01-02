@@ -149,7 +149,7 @@ export const NoSpendAndRunwayCard: React.FC<NoSpendAndRunwayCardProps> = ({
                 Cashflow Runway Forecast
               </h3>
               <p className="text-[11px] text-[var(--ff-text-muted)]">
-                Balance minus unpaid bills vs 30-day burn &amp; subscriptions
+                Recorded net cash minus 30d unpaid bills vs burn &amp; subscriptions (excl. unrecorded bank balances)
               </p>
             </div>
           </div>

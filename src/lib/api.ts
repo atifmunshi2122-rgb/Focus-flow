@@ -1164,19 +1164,21 @@ export const api = {
       }
     ),
 
-  createIncome: (data: Partial<IncomeTransaction>) => {
+  createIncome: (data: Partial<IncomeTransaction> & { idempotencyKey?: string }) => {
     const clientId = data.id || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const withId = { ...data, id: clientId };
+    const idempotencyKey = data.idempotencyKey || clientId;
+    const withId = { ...data, id: clientId, idempotencyKey };
     return withPrimaryWrite<IncomeTransaction>(
       (uid) => firestoreService.createIncome(uid, withId),
       () =>
         request<IncomeTransaction>('/finance/income', {
           method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
           body: JSON.stringify(withId),
         }),
       {
         operationType: 'create_income',
-        dedupeKey: `inc_${clientId}`,
+        dedupeKey: `inc_${idempotencyKey}`,
         payload: withId as Record<string, unknown>,
         optimisticResult: (uid) => ({
           id: clientId,
@@ -1256,17 +1258,19 @@ export const api = {
 
   createExpense: async (data: Partial<ExpenseTransaction>) => {
     const clientId = data.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const withId = { ...data, id: clientId };
+    const idempotencyKey = data.idempotencyKey || clientId;
+    const withId = { ...data, id: clientId, idempotencyKey };
     const created = await withPrimaryWrite<ExpenseTransaction>(
       (uid) => firestoreService.createExpense(uid, withId),
       () =>
         request<ExpenseTransaction>('/finance/expenses', {
           method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
           body: JSON.stringify(withId),
         }),
       {
         operationType: 'create_expense',
-        dedupeKey: `exp_${clientId}`,
+        dedupeKey: `exp_${idempotencyKey}`,
         payload: withId as Record<string, unknown>,
         optimisticResult: (uid) => ({
           id: clientId,
