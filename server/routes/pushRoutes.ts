@@ -22,11 +22,7 @@ function requireRealUser(req: Request, res: Response, next: NextFunction): void 
 pushRouter.use('/devices/fcm', requireRealUser);
 pushRouter.use('/notifications', requireRealUser);
 
-function requireServiceAccount(req: Request, res: Response, next: NextFunction): void {
-  // GET /devices/fcm/status is safe to check without credentials (returns enabled: false, deviceCount: 0)
-  if (req.path === '/status' || req.path === '/status/') {
-    return next();
-  }
+function requireServiceAccount(_req: Request, res: Response, next: NextFunction): void {
   if (!hasServiceAccountCredentials()) {
     res.status(503).json({
       error: 'Push notification service requires configured Firebase Admin credentials.',
@@ -101,7 +97,8 @@ pushRouter.post('/notifications/test', requireServiceAccount, async (req: Reques
   try {
     const authReq = req as AuthenticatedRequest;
     const result = await pushNotificationService.sendTestNotification(authReq.auth.userId);
-    res.json({ success: true, ...result });
+    const delivered = Number(result.delivered || 0);
+    res.json({ success: delivered > 0, ...result });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to send test notification';
     res.status(500).json({ error: msg });
