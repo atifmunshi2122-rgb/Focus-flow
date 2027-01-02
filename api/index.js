@@ -30733,8 +30733,29 @@ var StudentBudgetService = class {
         throw new StudentBudgetApiError(400, "VALIDATION_ERROR", "Commitment currency must match student profile currency.");
       }
       const now = (/* @__PURE__ */ new Date()).toISOString();
+      const rootId = makeId("cmt");
+      const startMonth = input.dueDate.slice(0, 7);
+      const dayPart = Math.min(28, Math.max(1, Number(input.dueDate.slice(8, 10)) || 1));
+      let targetMonths = [startMonth];
+      if (input.kind === "recurring") {
+        const [periods, plans] = await Promise.all([
+          tx.listPeriods(ownerUid, studentId),
+          tx.listPlans(ownerUid, studentId)
+        ]);
+        const activePlan = selectSingleActivePlan(plans, studentId);
+        const periodMonths = periods.filter((p) => p.monthKey >= startMonth && p.status !== "closed").map((p) => p.monthKey).sort((a, b) => a.localeCompare(b));
+        if (periodMonths.length > 0) {
+          targetMonths = periodMonths.includes(startMonth) ? periodMonths : [startMonth, ...periodMonths];
+        } else {
+          const fallbackDuration = Math.max(
+            1,
+            student.planningDurationMonths ?? activePlan?.coverageMonths ?? 3
+          );
+          targetMonths = enumerateCoverageMonths(startMonth, fallbackDuration);
+        }
+      }
       const commitment = {
-        id: makeId("cmt"),
+        id: rootId,
         studentId,
         ownerUid,
         title: input.title,
@@ -30742,6 +30763,7 @@ var StudentBudgetService = class {
         amountMinor: input.amountMinor,
         currencyCode: input.currencyCode,
         kind: input.kind,
+        ...input.kind === "recurring" ? { recurringGroupId: rootId } : {},
         dueDate: input.dueDate,
         status: "unpaid",
         paidDate: null,
@@ -30750,13 +30772,34 @@ var StudentBudgetService = class {
         updatedAt: now
       };
       await tx.saveFixedCommitment(commitment);
+      for (const monthKey of targetMonths) {
+        if (monthKey === startMonth) continue;
+        const occId = `cmt_rec_${rootId}_${monthKey}`;
+        await tx.saveFixedCommitment({
+          id: occId,
+          studentId,
+          ownerUid,
+          title: input.title,
+          categoryName: input.categoryName,
+          amountMinor: input.amountMinor,
+          currencyCode: input.currencyCode,
+          kind: "recurring",
+          recurringGroupId: rootId,
+          dueDate: `${monthKey}-${String(dayPart).padStart(2, "0")}`,
+          status: "unpaid",
+          paidDate: null,
+          paidExpenseId: null,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
       await this.appendAudit(
         tx,
         ownerUid,
         studentId,
         "commitment_created",
         commitment.id,
-        `Added fixed commitment ${commitment.title} (${commitment.amountMinor})`
+        `Added fixed commitment ${commitment.title} (${commitment.amountMinor})${targetMonths.length > 1 ? ` across ${targetMonths.length} months` : ""}`
       );
       return commitment;
     });
@@ -30782,7 +30825,8 @@ var StudentBudgetService = class {
       const nextMonthKey = commitment.kind === "recurring" ? addMonthsToMonthKey(commitment.dueDate.slice(0, 7), 1) : "";
       const dayPart = commitment.kind === "recurring" ? Math.min(28, Math.max(1, Number(commitment.dueDate.slice(8, 10)) || 1)) : 1;
       const nextDueDate = commitment.kind === "recurring" ? `${nextMonthKey}-${String(dayPart).padStart(2, "0")}` : "";
-      const nextCommitmentId = commitment.kind === "recurring" ? `cmt_rec_${commitment.id}_${nextMonthKey}` : "";
+      const groupId = commitment.recurringGroupId || commitment.id;
+      const nextCommitmentId = commitment.kind === "recurring" ? `cmt_rec_${groupId}_${nextMonthKey}` : "";
       const [existingPeriod, existingPeriods, existingNext] = await Promise.all([
         tx.getPeriod(ownerUid, studentId, monthKey),
         tx.listPeriods(ownerUid, studentId),
@@ -30837,6 +30881,7 @@ var StudentBudgetService = class {
           amountMinor: commitment.amountMinor,
           currencyCode: commitment.currencyCode,
           kind: "recurring",
+          recurringGroupId: groupId,
           dueDate: nextDueDate,
           status: "unpaid",
           createdAt: now,

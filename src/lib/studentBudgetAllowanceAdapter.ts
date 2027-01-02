@@ -687,3 +687,170 @@ export function buildSyncedAllowanceOverlay(params: {
     effectiveExpenses: [...baseExpenses, ...syncedStudentExpenses],
   };
 }
+
+export interface CrossModuleDiffItem {
+  metric: string;
+  studentBudgetValue: number | string;
+  monthlyAllowanceValue: number | string;
+  financeOverviewValue: number | string;
+  reason: string;
+}
+
+export interface CrossModuleReconciliationReport {
+  reconciled: boolean;
+  monthKey: string;
+  currencyCode: CurrencyCode;
+  studentId: string;
+  metrics: {
+    baseAllocationMinor: number;
+    carryForwardMinor: number;
+    actualExpensesMinor: number;
+    paidCommitmentsMinor: number;
+    unpaidReservesMinor: number;
+    remainingBalanceMinor: number;
+    flexibleSpendingMinor: number;
+  };
+  diffs: CrossModuleDiffItem[];
+}
+
+/**
+ * Central cross-module reconciliation comparing Student Budget Manager,
+ * Monthly Allowance overlay, and Finance Overview unified expenses for a given
+ * student, month, and currency.
+ */
+export function reconcileCrossModuleLedgers(params: {
+  monthKey: string;
+  period: StudentBudgetPeriod | null;
+  studentExpenses: readonly StudentExpense[];
+  commitments: readonly StudentFixedCommitment[];
+  allowanceContext: SyncedAllowanceContext | null;
+  allowanceExpenses: readonly ExpenseTransaction[];
+  financeOverviewExpenses: readonly ExpenseTransaction[];
+}): CrossModuleReconciliationReport {
+  const {
+    monthKey,
+    period,
+    studentExpenses,
+    commitments,
+    allowanceContext,
+    allowanceExpenses,
+    financeOverviewExpenses,
+  } = params;
+
+  const diffs: CrossModuleDiffItem[] = [];
+  const breakdown = period
+    ? computePeriodCommitmentBreakdown({
+        period,
+        expenses: studentExpenses,
+        commitments,
+      })
+    : {
+        monthKey,
+        baseAllocationMinor: 0,
+        carryForwardMinor: 0,
+        totalAvailableMinor: 0,
+        unpaidCommitmentReserveMinor: 0,
+        paidCommitmentExpensesMinor: 0,
+        otherExpensesMinor: 0,
+        actualExpensesPaidMinor: 0,
+        flexibleSpendingAvailableMinor: 0,
+        remainingBalanceMinor: 0,
+      };
+
+  const sbMonthExpenses = studentExpenses.filter(
+    (e) => !e.reversedAt && e.periodId === monthKey
+  );
+  const sbExpenseSum = sbMonthExpenses.reduce((s, e) => s + e.amountMinorUnits, 0);
+
+  const maMonthExpenses = allowanceExpenses.filter(
+    (e) => !e.deletedAt && (e.date || '').slice(0, 7) === monthKey
+  );
+  const maExpenseSum = maMonthExpenses.reduce((s, e) => s + e.amountPaise, 0);
+
+  const foMonthStudentExpenses = financeOverviewExpenses.filter(
+    (e) =>
+      !e.deletedAt &&
+      (e.date || '').slice(0, 7) === monthKey &&
+      !e.id.startsWith('sb_onetime_') &&
+      (e.sourceModule === 'student_budget' ||
+        sbMonthExpenses.some(
+          (se) => se.sourceModule === 'monthly_allowance' && se.externalSourceId === `ma_exp:${e.id}`
+        ))
+  );
+  const foExpenseSum = foMonthStudentExpenses.reduce((s, e) => s + e.amountPaise, 0);
+
+  if (allowanceContext && allowanceContext.currentMonthKey === monthKey) {
+    if (allowanceContext.baseMonthlyBudgetMinor !== breakdown.baseAllocationMinor) {
+      diffs.push({
+        metric: 'Original Monthly Base',
+        studentBudgetValue: breakdown.baseAllocationMinor,
+        monthlyAllowanceValue: allowanceContext.baseMonthlyBudgetMinor,
+        financeOverviewValue: breakdown.baseAllocationMinor,
+        reason: 'Monthly Allowance base allocation diverges from Student Budget period.',
+      });
+    }
+    if (allowanceContext.carryForwardMinor !== breakdown.carryForwardMinor) {
+      diffs.push({
+        metric: 'Carry Forward',
+        studentBudgetValue: breakdown.carryForwardMinor,
+        monthlyAllowanceValue: allowanceContext.carryForwardMinor,
+        financeOverviewValue: breakdown.carryForwardMinor,
+        reason: 'Carry-forward mismatch between Student Budget and Monthly Allowance.',
+      });
+    }
+    if (allowanceContext.unpaidCommitmentReserveMinor !== breakdown.unpaidCommitmentReserveMinor) {
+      diffs.push({
+        metric: 'Unpaid Reserves',
+        studentBudgetValue: breakdown.unpaidCommitmentReserveMinor,
+        monthlyAllowanceValue: allowanceContext.unpaidCommitmentReserveMinor,
+        financeOverviewValue: breakdown.unpaidCommitmentReserveMinor,
+        reason: 'Unpaid commitment reserve mismatch.',
+      });
+    }
+    if (allowanceContext.flexibleSpendingAvailableMinor !== breakdown.flexibleSpendingAvailableMinor) {
+      diffs.push({
+        metric: 'Flexible Spending',
+        studentBudgetValue: breakdown.flexibleSpendingAvailableMinor,
+        monthlyAllowanceValue: allowanceContext.flexibleSpendingAvailableMinor,
+        financeOverviewValue: breakdown.flexibleSpendingAvailableMinor,
+        reason: 'Flexible spending headroom mismatch.',
+      });
+    }
+    if (maExpenseSum !== sbExpenseSum) {
+      diffs.push({
+        metric: 'Monthly Allowance Expenses',
+        studentBudgetValue: sbExpenseSum,
+        monthlyAllowanceValue: maExpenseSum,
+        financeOverviewValue: foExpenseSum,
+        reason: 'Active Monthly Allowance expenses do not match Student Budget period expenses.',
+      });
+    }
+  }
+
+  if (foExpenseSum !== sbExpenseSum) {
+    diffs.push({
+      metric: 'Finance Overview Expenses',
+      studentBudgetValue: sbExpenseSum,
+      monthlyAllowanceValue: maExpenseSum,
+      financeOverviewValue: foExpenseSum,
+      reason: 'Finance Overview unified expenses do not match Student Budget period expenses.',
+    });
+  }
+
+  return {
+    reconciled: diffs.length === 0,
+    monthKey,
+    currencyCode: period?.currencyCode || 'INR',
+    studentId: period?.studentId || allowanceContext?.studentId || '',
+    metrics: {
+      baseAllocationMinor: breakdown.baseAllocationMinor,
+      carryForwardMinor: breakdown.carryForwardMinor,
+      actualExpensesMinor: sbExpenseSum,
+      paidCommitmentsMinor: breakdown.paidCommitmentExpensesMinor,
+      unpaidReservesMinor: breakdown.unpaidCommitmentReserveMinor,
+      remainingBalanceMinor: breakdown.remainingBalanceMinor,
+      flexibleSpendingMinor: breakdown.flexibleSpendingAvailableMinor,
+    },
+    diffs,
+  };
+}
