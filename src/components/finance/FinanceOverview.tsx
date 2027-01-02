@@ -59,6 +59,7 @@ import {
   Clock,
   Plus,
   Trash2,
+  Edit2,
   Calendar,
   Receipt,
   CreditCard,
@@ -90,7 +91,7 @@ type FinanceSubTab =
   | 'student_budgets';
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAction }) => {
-  const { currency, settings, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab } = useApp();
+  const { currency, settings, refreshKey, triggerRefresh, setTrashModalOpen, setCurrentTab, confirmAction, showToast } = useApp();
   const [subTab, setSubTab] = useState<FinanceSubTab>(() => {
     try {
       const requested = sessionStorage.getItem('focusflow_finance_initial_subtab');
@@ -951,9 +952,64 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                             )}
                           </div>
                         </div>
-                        <span className="font-mono font-bold text-[var(--ff-danger)] shrink-0">
-                          -{formatCurrency(exp.amountPaise, currency)}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold text-[var(--ff-danger)]">
+                            -{formatCurrency(exp.amountPaise, currency)}
+                          </span>
+                          {exp.sourceModule === 'student_budget' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBreakdownModal(null);
+                                setSubTab('student_budgets');
+                              }}
+                              className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-[10px] font-semibold text-cyan-300 transition-colors cursor-pointer"
+                              title="Edit or reverse in Student Budget Manager"
+                            >
+                              Manage
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBreakdownModal(null);
+                                  setSubTab('expenses');
+                                }}
+                                className="p-1 rounded-md text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] transition-colors cursor-pointer"
+                                title="Edit in Expenses"
+                                aria-label={`Edit ${exp.description}`}
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await confirmAction({
+                                    title: 'Delete Expense?',
+                                    message: 'This expense will be moved to Trash and excluded from totals.',
+                                    itemLabel: `${exp.description} · -${formatCurrency(exp.amountPaise, currency)}`,
+                                    confirmLabel: 'Delete',
+                                    tone: 'danger',
+                                  });
+                                  if (!ok) return;
+                                  try {
+                                    await api.deleteExpense(exp.id);
+                                    showToast('Expense moved to Trash', 'info');
+                                    triggerRefresh();
+                                  } catch {
+                                    showToast('Failed to delete expense', 'error');
+                                  }
+                                }}
+                                className="p-1 rounded-md text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)] transition-colors cursor-pointer"
+                                title="Delete expense"
+                                aria-label={`Delete ${exp.description}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1054,9 +1110,16 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                         className="p-2.5 flex items-center justify-between gap-3 text-xs hover:bg-[var(--ff-surface-muted)]/40 transition-colors"
                       >
                         <div className="min-w-0">
-                          <span className="font-semibold text-[var(--ff-text-primary)] truncate block">
-                            {inc.source}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-[var(--ff-text-primary)] truncate">
+                              {inc.source}
+                            </span>
+                            {inc.sourceModule === 'student_budget' && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 font-semibold shrink-0">
+                                Student Budget
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-[var(--ff-text-muted)] flex items-center gap-2 mt-0.5 font-mono">
                             <span>{inc.date}</span>
                             <span aria-hidden="true">·</span>
@@ -1069,9 +1132,64 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
                             )}
                           </div>
                         </div>
-                        <span className="font-mono font-bold text-[var(--ff-success)] shrink-0">
-                          +{formatCurrency(inc.amountPaise, currency)}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold text-[var(--ff-success)]">
+                            +{formatCurrency(inc.amountPaise, currency)}
+                          </span>
+                          {inc.sourceModule === 'student_budget' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBreakdownModal(null);
+                                setSubTab('student_budgets');
+                              }}
+                              className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-[10px] font-semibold text-cyan-300 transition-colors cursor-pointer"
+                              title="Manage in Student Budget Manager"
+                            >
+                              Manage
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBreakdownModal(null);
+                                  setSubTab('income');
+                                }}
+                                className="p-1 rounded-md text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] transition-colors cursor-pointer"
+                                title="Edit in Income"
+                                aria-label={`Edit ${inc.source}`}
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await confirmAction({
+                                    title: 'Delete Income?',
+                                    message: 'This income record will be moved to Trash and excluded from totals.',
+                                    itemLabel: `${inc.source} · +${formatCurrency(inc.amountPaise, currency)}`,
+                                    confirmLabel: 'Delete',
+                                    tone: 'danger',
+                                  });
+                                  if (!ok) return;
+                                  try {
+                                    await api.deleteIncome(inc.id);
+                                    showToast('Income moved to Trash', 'info');
+                                    triggerRefresh();
+                                  } catch {
+                                    showToast('Failed to delete income', 'error');
+                                  }
+                                }}
+                                className="p-1 rounded-md text-[var(--ff-text-muted)] hover:text-[var(--ff-danger)] transition-colors cursor-pointer"
+                                title="Delete income"
+                                aria-label={`Delete ${inc.source}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1081,10 +1199,23 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
           )}
 
           {/* Modal Footer */}
-          <div className="flex items-center justify-between pt-2 border-t border-[var(--ff-border-color)]">
-            <ThemeButton variant="secondary" size="sm" onClick={() => setBreakdownModal(null)}>
-              Close
-            </ThemeButton>
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--ff-border-color)]">
+            <div className="flex items-center gap-2">
+              <ThemeButton variant="secondary" size="sm" onClick={() => setBreakdownModal(null)}>
+                Close
+              </ThemeButton>
+              <ThemeButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const targetTab = breakdownModal === 'income' ? 'income' : 'expenses';
+                  setBreakdownModal(null);
+                  setSubTab(targetTab);
+                }}
+              >
+                Manage All {breakdownModal === 'income' ? 'Income' : 'Expenses'}
+              </ThemeButton>
+            </div>
             <ThemeButton
               variant="primary"
               size="sm"

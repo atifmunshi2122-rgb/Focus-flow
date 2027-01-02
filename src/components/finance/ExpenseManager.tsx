@@ -14,7 +14,7 @@ import {
   reclassifyTransactionWithConfirmation,
   resolveTransactionKind,
 } from '../../lib/loanClassificationEngine.ts';
-import { formatCurrency, toPaise } from '../../lib/currency.ts';
+import { formatCurrency, formatPaiseForInput, toPaise } from '../../lib/currency.ts';
 import { getTodayDateString } from '../../lib/dateTime.ts';
 import { resolveDefaultCategoryForReason } from '../../lib/expenseReasons.ts';
 import {
@@ -122,6 +122,23 @@ export const ExpenseManager: React.FC = () => {
     setVarKind('expense');
     setVarInterest('');
     setVarCounterparty('');
+    setReclassifyConfirmed(false);
+    setFormError(null);
+    setSubmitSuccess(false);
+    setVarModalOpen(true);
+  };
+
+  const openVarEdit = (exp: ExpenseTransaction) => {
+    setEditingVar(exp);
+    setVarDesc(exp.description);
+    setVarAmount(formatPaiseForInput(exp.amountPaise));
+    setVarDate(exp.date);
+    setVarCategory(exp.categoryId || categories[0]?.id || '');
+    setVarMethod(exp.paymentMethod === 'other' ? 'upi_bank' : (exp.paymentMethod || 'upi_bank'));
+    setVarNotes(exp.notes || '');
+    setVarKind(resolveTransactionKind(exp));
+    setVarInterest(exp.interestPaise ? formatPaiseForInput(exp.interestPaise) : '');
+    setVarCounterparty(exp.counterparty || '');
     setReclassifyConfirmed(false);
     setFormError(null);
     setSubmitSuccess(false);
@@ -578,6 +595,16 @@ export const ExpenseManager: React.FC = () => {
                           <span className="text-base font-bold font-mono tabular-nums text-[var(--ff-text-primary)]">
                             -{formatCurrency(exp.amountPaise, currency)}
                           </span>
+
+                          <button
+                            type="button"
+                            onClick={() => openVarEdit(exp)}
+                            className="p-1.5 rounded-lg text-[var(--ff-text-muted)] hover:text-[var(--ff-accent-text)] transition-colors"
+                            title="Edit expense"
+                            aria-label={`Edit ${exp.description}`}
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
 
                           <button
                             type="button"
