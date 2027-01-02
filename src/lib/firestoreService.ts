@@ -1954,31 +1954,44 @@ export const firestoreService = {
 
     const tz = userSettings?.timezone || DEFAULT_TIMEZONE;
     const studentReports: StudentBudgetReportSlice[] = [];
+    const failedStudentProfiles: string[] = [];
+    let sourceHealth: 'complete' | 'partial' | 'failed' = 'complete';
+    let studentBudgetLoadError: string | undefined;
+
     if (auth.currentUser?.uid === userId) {
       try {
         const { studentBudgetApi } = await import('./studentBudgetApi.ts');
-        const profilesRes = await studentBudgetApi.listProfiles().catch(() => ({ profiles: [] }));
-        const profileIds = Array.isArray(profilesRes?.profiles)
-          ? profilesRes.profiles.map((p) => p.student.id)
-          : [];
-        if (profileIds.length > 0) {
+        const profilesRes = await studentBudgetApi.listProfiles();
+        const profileList = Array.isArray(profilesRes?.profiles) ? profilesRes.profiles : [];
+        if (profileList.length > 0) {
           const reports = await Promise.all(
-            profileIds.map((id) => studentBudgetApi.getReport(id).catch(() => null))
+            profileList.map((p) =>
+              studentBudgetApi
+                .getReport(p.student.id)
+                .then((rep) => ({ ok: true as const, rep }))
+                .catch(() => ({ ok: false as const, name: p.student.displayName }))
+            )
           );
-          for (const rep of reports) {
-            if (!rep) continue;
+          for (const entry of reports) {
+            if (!entry.ok) {
+              failedStudentProfiles.push(entry.name);
+              sourceHealth = 'partial';
+              continue;
+            }
             studentReports.push({
-              student: rep.summary.student,
-              receipts: rep.receipts,
-              expenses: rep.expenses,
-              commitments: rep.commitments,
-              recurringRules: rep.recurringRules,
-              savingsMovements: rep.savingsMovements,
+              student: entry.rep.summary.student,
+              receipts: entry.rep.receipts,
+              expenses: entry.rep.expenses,
+              commitments: entry.rep.commitments,
+              recurringRules: entry.rep.recurringRules,
+              savingsMovements: entry.rep.savingsMovements,
             });
           }
         }
-      } catch {
-        // non-fatal: preserve Finance OS summary if Student Budget API is unavailable
+      } catch (err) {
+        sourceHealth = 'failed';
+        studentBudgetLoadError =
+          err instanceof Error ? err.message : 'Failed to load Student Budget data';
       }
     }
 
@@ -1989,6 +2002,11 @@ export const firestoreService = {
       studentReports,
       targetCurrency: userSettings?.currency || 'INR',
     });
+    ledger.integrationMeta.sourceHealth = sourceHealth;
+    ledger.integrationMeta.failedStudentProfiles = failedStudentProfiles;
+    if (studentBudgetLoadError) {
+      ledger.integrationMeta.studentBudgetLoadError = studentBudgetLoadError;
+    }
 
     return computeUnifiedFinanceSummary({
       expenses: ledger.expenses,

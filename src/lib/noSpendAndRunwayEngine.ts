@@ -108,8 +108,9 @@ export function computeCashflowRunway(input: {
   const burn = computeHistoryAwareDailyBurn(expenses, todayStr, cutoff30, 30);
   const avgDailyVariableBurnPaise = burn.avgDailyVariableBurnPaise;
 
+  const horizon30 = addDays(todayStr, 30);
   const upcomingBillsPaise = bills
-    .filter((b) => !b.deletedAt && b.status !== 'PAID')
+    .filter((b) => !b.deletedAt && b.status !== 'PAID' && (!b.dueDate || b.dueDate <= horizon30))
     .reduce((sum, b) => sum + (b.amountPaise || 0), 0);
 
   const monthlySubsPaise = subscriptions
