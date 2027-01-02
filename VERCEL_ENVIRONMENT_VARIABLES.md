@@ -243,3 +243,29 @@ vercel env add VITE_FIREBASE_VAPID_KEY production production
 # Enter your Web Push Certificate Public Key from Firebase Console
 ```
 
+
+---
+
+## Email Delivery & Automated Digest Environment Variables (Server-Side Only)
+
+Configure these variables in **Vercel Dashboard → Settings → Environment Variables** (`Production` and `Preview` separately; **never** prefix secrets with `VITE_`).
+
+| Variable | Required | Scope | Purpose |
+| --- | --- | --- | --- |
+| `RESEND_API_KEY` | Yes (for Resend) | Production / Preview (Secret) | Resend API key with **Sending access** only. |
+| `EMAIL_FROM` | Yes (for Resend) | Production / Preview (Config) | Verified sender address (SPF + DKIM verified), e.g. `FocusFlow <reports@yourdomain.com>`. |
+| `APP_PUBLIC_URL` | Yes | Production / Preview (Config) | Base origin used in email CTA links (no trailing slash). |
+| `EMAIL_WEBHOOK_URL` | Alternative | Production / Preview (Secret) | HTTPS relay URL when not using Resend. |
+| `EMAIL_WEBHOOK_SECRET` | Optional (webhook) | Production / Preview (Secret) | Bearer token sent to `EMAIL_WEBHOOK_URL`. |
+| `CRON_SECRET` | Yes | Production / Preview (Secret) | High-entropy secret protecting `/api/cron/notifications/*` routes. |
+| `VITE_FIREBASE_VAPID_KEY` | Yes (for Web Push) | Production / Preview (Config) | Firebase Cloud Messaging **Web Push certificate** public key. |
+
+### Scheduled Cron Endpoints (`vercel.json`)
+
+- `/api/cron/notifications` (`0 8 * * *`) — daily push notification sweep.
+- `/api/cron/notifications/email-digest/daily` (`5 0 * * *`) — Daily email report.
+- `/api/cron/notifications/email-digest/weekly` (`15 0 * * 1,2`) — ISO weekly email report (Mon & Tue UTC covers all IANA timezones without duplicates).
+- `/api/cron/notifications/email-digest/monthly` (`30 0 1,2 * *`) — Monthly email report (1st & 2nd UTC covers all IANA timezones without duplicates).
+- `/api/cron/notifications/email-retry` (`0 9 * * *`) — Retries due queued emails and recovers stuck `sending` jobs (cancels retries for deleted/disabled accounts).
+
+> **Vercel Hobby Plan Note:** Hobby projects enforce daily cron limits. If Vercel rejects multiple cron entries on Hobby, keep `/api/cron/notifications` + `/api/cron/notifications/email-digest` or trigger the individual endpoints from an external scheduler with `Authorization: Bearer <CRON_SECRET>`.
