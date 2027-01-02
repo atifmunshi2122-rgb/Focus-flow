@@ -14,6 +14,7 @@ import {
 import { useApp } from '../../context/AppContext.tsx';
 import { api } from '../../lib/api.ts';
 import { formatCurrency, formatPaiseForInput, toPaise } from '../../lib/currency.ts';
+import { DEFAULT_TIMEZONE, getDaysInMonth, getTodayDateString } from '../../lib/dateTime.ts';
 import { loadUnifiedFinanceSnapshot } from '../../lib/unifiedFinanceLedger.ts';
 import {
   ExpenseCategory,
@@ -293,9 +294,10 @@ export const BudgetSavingsManager: React.FC<{
     monthlyCapPaise > 0 ? Math.round((spentThisMonthPaise / monthlyCapPaise) * 100) : 0;
   const warnThreshold = settings?.notificationPrefs?.budgetWarningPercent || 80;
 
-  const now = new Date();
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const currentDay = now.getDate();
+  const todayStr = getTodayDateString(settings?.timezone || DEFAULT_TIMEZONE);
+  const [todayYear, todayMonth, todayDay] = todayStr.split('-').map(Number);
+  const daysInMonth = getDaysInMonth(todayYear, todayMonth);
+  const currentDay = todayDay || 1;
   const daysRemaining = Math.max(1, daysInMonth - currentDay + 1);
   const remainingBudgetPaise = Math.max(0, monthlyCapPaise - spentThisMonthPaise);
   const baselineDailyAllowance = Math.round(monthlyCapPaise / daysInMonth);

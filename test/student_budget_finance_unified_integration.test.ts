@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildUnifiedFinanceLedger,
+  computeAllTimeLiquidBalancePaise,
   computeUnifiedFinanceSummary,
   type StudentBudgetReportSlice,
 } from '../src/lib/unifiedFinanceLedger.ts';
@@ -430,4 +431,138 @@ test('Scenario 13: Funding receipt canonical deduplication and potential duplica
   assert.equal(ledger.integrationMeta.deduplicatedReceiptCount, 1);
   assert.equal(ledger.integrationMeta.potentialDuplicateReceiptsCount, 1);
   assert.equal(ledger.incomes.length, 3); // linkedIncome + manualMatchingIncome + separateReceipt (not 4)
+});
+
+test('Scenario 14: Deduplicated funding receipt still projects non-zero one-time college fee', () => {
+  const linkedIncome: IncomeTransaction = {
+    id: 'inc_fee_parent',
+    userId: 'u1',
+    source: 'Parents',
+    amountPaise: 5000000, // ₹50,000
+    date: '2027-01-01',
+    category: 'Student Funding',
+    notes: '',
+    createdAt: '2027-01-01T00:00:00.000Z',
+    sourceModule: 'student_budget',
+    sourceRecordId: 'rcpt_with_fee',
+  };
+
+  const receiptWithFee: FundingReceipt = {
+    id: 'rcpt_with_fee',
+    studentId: 'stu_1',
+    ownerUid: 'u1',
+    receivedAmountMinor: 5000000, // ₹50,000
+    currencyCode: 'INR',
+    receivedDate: '2027-01-01',
+    coverageStartMonth: '2027-01',
+    coverageMonths: 3,
+    allocationMode: 'equal',
+    sourceLabel: 'Parents',
+    oneTimeExpensesMinor: 2000000, // ₹20,000 college fee
+    oneTimeItems: [
+      { categoryName: 'Tuition', amountMinor: 2000000, description: 'College Fee' },
+    ],
+    availableBudgetMinor: 3000000,
+    unallocatedAmountMinor: 0,
+    allocations: [],
+    idempotencyKey: 'idem_rcpt_fee',
+    createdAt: '2027-01-01T00:00:00.000Z',
+    reversedAt: null,
+  };
+
+  const ledger = buildUnifiedFinanceLedger({
+    financeExpenses: [],
+    financeIncomes: [linkedIncome],
+    studentReports: [makeStudentSlice({ receipts: [receiptWithFee] })],
+  });
+
+  assert.equal(ledger.integrationMeta.deduplicatedReceiptCount, 1);
+  assert.equal(ledger.incomes.length, 1); // income not duplicated
+  assert.equal(ledger.expenses.length, 1); // ₹20,000 college fee still projected!
+  assert.equal(ledger.expenses[0].amountPaise, 2000000);
+});
+
+test('Scenario 15: All-time liquid balance is filter-independent and runway excludes bills >30 days out', () => {
+  const janIncome: IncomeTransaction = {
+    id: 'inc_jan',
+    userId: 'u1',
+    source: 'Allowance',
+    amountPaise: 2000000, // ₹20,000
+    date: '2027-01-01',
+    category: 'Allowance',
+    notes: '',
+    createdAt: '2027-01-01T00:00:00.000Z',
+  };
+  const febIncome: IncomeTransaction = {
+    id: 'inc_feb',
+    userId: 'u1',
+    source: 'Bonus',
+    amountPaise: 200000, // ₹2,000
+    date: '2027-02-10',
+    category: 'Bonus',
+    notes: '',
+    createdAt: '2027-02-10T00:00:00.000Z',
+  };
+  const febExpense: ExpenseTransaction = {
+    id: 'exp_feb',
+    userId: 'u1',
+    billId: null,
+    type: 'variable',
+    transactionKind: 'expense',
+    categoryId: 'cat_food',
+    categoryName: 'Food',
+    amountPaise: 100000, // ₹1,000
+    date: '2027-02-10',
+    description: 'Lunch',
+    paymentMethod: 'upi_bank',
+    notes: '',
+    createdAt: '2027-02-10T00:00:00.000Z',
+  };
+
+  const allTimeBalance = computeAllTimeLiquidBalancePaise([febExpense], [janIncome, febIncome]);
+  assert.equal(allTimeBalance, 2100000); // ₹21,000 regardless of Today vs This Month filter
+
+  const todaySummary = computeUnifiedFinanceSummary({
+    expenses: [febExpense],
+    incomes: [janIncome, febIncome],
+    bills: [],
+    categories: CATEGORIES,
+    filter: 'custom',
+    customStart: '2027-02-10',
+    customEnd: '2027-02-10',
+  });
+  assert.equal(todaySummary.remainingBalancePaise, 100000); // period net is ₹1,000, not ₹21,000
+
+  const nearBill = {
+    id: 'b_near',
+    userId: 'u1',
+    recurringExpenseId: null,
+    name: 'Feb Rent',
+    amountPaise: 500000,
+    categoryId: 'housing',
+    dueDate: '2027-02-20',
+    status: 'UNPAID' as const,
+    paymentDate: null,
+    notes: '',
+    periodKey: '2027-02',
+    createdAt: '2027-02-01T00:00:00.000Z',
+    updatedAt: '2027-02-01T00:00:00.000Z',
+  };
+  const farBill = {
+    ...nearBill,
+    id: 'b_far',
+    name: 'Aug Tuition',
+    amountPaise: 1500000,
+    dueDate: '2027-08-15',
+    periodKey: '2027-08',
+  };
+
+  const runway = computeCashflowRunway({
+    availableBalancePaise: allTimeBalance,
+    expenses: [febExpense],
+    bills: [nearBill, farBill],
+    subscriptions: [],
+    todayStr: '2027-02-10',
+  });
+  assert.equal(runway.upcomingBillsPaise, 500000); // only nearBill within 30 days
 });

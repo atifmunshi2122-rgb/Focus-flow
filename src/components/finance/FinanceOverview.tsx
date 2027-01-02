@@ -6,7 +6,10 @@ import { clientDataCache } from '../../lib/dataCache.ts';
 import { FinanceSummaryData } from '../../types/index.ts';
 import { formatCurrency } from '../../lib/currency.ts';
 import { getOrdinarySpendingPaise } from '../../lib/loanClassificationEngine.ts';
-import { loadUnifiedFinanceSnapshot } from '../../lib/unifiedFinanceLedger.ts';
+import {
+  computeAllTimeLiquidBalancePaise,
+  loadUnifiedFinanceSnapshot,
+} from '../../lib/unifiedFinanceLedger.ts';
 import { AnalyticsCharts } from './AnalyticsCharts.tsx';
 import { IncomeManager } from './IncomeManager.tsx';
 import { ExpenseManager } from './ExpenseManager.tsx';
@@ -319,6 +322,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [moreFinanceOpen]);
+
+  const allTimeAvailableBalancePaise = useMemo(
+    () => computeAllTimeLiquidBalancePaise(allExpenses, allIncomes),
+    [allExpenses, allIncomes]
+  );
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--ff-section-gap)' }}>
@@ -756,10 +764,41 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
         </ThemeCard>
       ) : summary ? (
         <>
+          {summary.integrationMeta &&
+            (summary.integrationMeta.sourceHealth === 'partial' ||
+              summary.integrationMeta.sourceHealth === 'failed' ||
+              summary.integrationMeta.excludedMultiCurrencyProfiles.length > 0 ||
+              (summary.integrationMeta.potentialDuplicateReceiptsCount ?? 0) > 0) && (
+              <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 space-y-1">
+                {summary.integrationMeta.sourceHealth === 'failed' && (
+                  <div>
+                    <strong>Partial Finance Data:</strong> Student Budget data could not be loaded ({summary.integrationMeta.studentBudgetLoadError || 'unavailable'}). Totals below reflect Finance OS records only.
+                  </div>
+                )}
+                {summary.integrationMeta.sourceHealth === 'partial' && (
+                  <div>
+                    <strong>Partial Student Budget Data:</strong> Failed to load profile(s):{' '}
+                    {summary.integrationMeta.failedStudentProfiles?.join(', ') || 'Unknown'}. Totals may be incomplete.
+                  </div>
+                )}
+                {summary.integrationMeta.excludedMultiCurrencyProfiles.length > 0 && (
+                  <div>
+                    <strong>Multi-Currency Profiles Excluded:</strong>{' '}
+                    {summary.integrationMeta.excludedMultiCurrencyProfiles.join(', ')} use a different currency than {currency} and are managed separately in Student Budget Manager.
+                  </div>
+                )}
+                {(summary.integrationMeta.potentialDuplicateReceiptsCount ?? 0) > 0 && (
+                  <div>
+                    <strong>Potential Duplicate Funding Inflow:</strong>{' '}
+                    {summary.integrationMeta.potentialDuplicateReceiptsCount} Student Budget funding receipt(s) match a Finance OS income with the same date, amount, and source. Please review to avoid double-counting.
+                  </div>
+                )}
+              </div>
+            )}
           <SmartSpendingInsightsCard expenses={allExpenses} incomes={allIncomes} />
           <CashflowForecastCard expenses={allExpenses} bills={allBills} subscriptions={allSubscriptions} />
           <NoSpendAndRunwayCard
-            availableBalancePaise={summary.remainingBalancePaise}
+            availableBalancePaise={allTimeAvailableBalancePaise}
             expenses={allExpenses}
             bills={allBills}
             subscriptions={allSubscriptions}
@@ -770,7 +809,11 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({ onOpenQuickAct
             todayStr={getTodayDateString()}
             currency={currency}
           />
-          <BudgetSavingsManager showBudgets={true} showSavings={false} summaryOverride={summary} />
+          <BudgetSavingsManager
+            showBudgets={true}
+            showSavings={false}
+            summaryOverride={filter === 'this_month' ? summary : undefined}
+          />
           <AnalyticsCharts data={summary} />
         </>
       ) : null}

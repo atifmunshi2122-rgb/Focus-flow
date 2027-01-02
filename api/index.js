@@ -13654,32 +13654,32 @@ function buildUnifiedFinanceLedger(input) {
       if (rcpt.reversedAt) continue;
       if (seenStudentReceiptIds.has(rcpt.id)) continue;
       const extIncId = rcpt.externalSourceId?.startsWith("fo_inc:") ? rcpt.externalSourceId.slice("fo_inc:".length) : null;
-      if (financeIncomeById.has(`sb_rcpt_${rcpt.id}`) || financeIncomeSourceIds.has(rcpt.id) || extIncId && (financeIncomeById.has(extIncId) || deletedFinanceIncomeIds.has(extIncId))) {
+      const isDuplicateReceiptIncome = financeIncomeById.has(`sb_rcpt_${rcpt.id}`) || financeIncomeSourceIds.has(rcpt.id) || Boolean(extIncId && (financeIncomeById.has(extIncId) || deletedFinanceIncomeIds.has(extIncId)));
+      if (isDuplicateReceiptIncome) {
         deduplicatedReceiptCount += 1;
-        seenStudentReceiptIds.add(rcpt.id);
-        continue;
-      }
-      const rcptLabel = (rcpt.sourceLabel || "").trim().toLowerCase();
-      if (rcptLabel && unifiedIncomes.some(
-        (inc) => inc.sourceModule === "finance_os" && inc.date === rcpt.receivedDate && inc.amountPaise === rcpt.receivedAmountMinor && inc.source.trim().toLowerCase() === rcptLabel
-      )) {
-        potentialDuplicateReceiptsCount += 1;
+      } else {
+        const rcptLabel = (rcpt.sourceLabel || "").trim().toLowerCase();
+        if (rcptLabel && unifiedIncomes.some(
+          (inc) => inc.sourceModule === "finance_os" && inc.date === rcpt.receivedDate && inc.amountPaise === rcpt.receivedAmountMinor && inc.source.trim().toLowerCase() === rcptLabel
+        )) {
+          potentialDuplicateReceiptsCount += 1;
+        }
+        studentBudgetReceiptsIncluded += 1;
+        unifiedIncomes.push({
+          id: `sb_rcpt_${rcpt.id}`,
+          userId: rcpt.ownerUid,
+          source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
+          amountPaise: rcpt.receivedAmountMinor,
+          date: rcpt.receivedDate,
+          category: "Student Funding",
+          notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
+          createdAt: rcpt.createdAt,
+          sourceModule: "student_budget",
+          sourceRecordId: rcpt.id,
+          sourceStudentId: rcpt.studentId
+        });
       }
       seenStudentReceiptIds.add(rcpt.id);
-      studentBudgetReceiptsIncluded += 1;
-      unifiedIncomes.push({
-        id: `sb_rcpt_${rcpt.id}`,
-        userId: rcpt.ownerUid,
-        source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
-        amountPaise: rcpt.receivedAmountMinor,
-        date: rcpt.receivedDate,
-        category: "Student Funding",
-        notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
-        createdAt: rcpt.createdAt,
-        sourceModule: "student_budget",
-        sourceRecordId: rcpt.id,
-        sourceStudentId: rcpt.studentId
-      });
       const items = rcpt.oneTimeItems && rcpt.oneTimeItems.length > 0 ? rcpt.oneTimeItems.map((it, idx) => ({
         key: String(idx),
         categoryName: it.categoryName,
@@ -13695,9 +13695,13 @@ function buildUnifiedFinanceLedger(input) {
       ] : [];
       for (const item of items) {
         if (item.amountMinor <= 0) continue;
+        const oneTimeId = `sb_onetime_${rcpt.id}_${item.key}`;
+        if (financeExpensesById.has(oneTimeId) || deletedFinanceExpenseIds.has(oneTimeId)) {
+          continue;
+        }
         studentBudgetExpensesIncluded += 1;
         unifiedExpenses.push({
-          id: `sb_onetime_${rcpt.id}_${item.key}`,
+          id: oneTimeId,
           userId: rcpt.ownerUid,
           billId: null,
           type: "fixed",
@@ -13760,6 +13764,8 @@ function buildUnifiedFinanceLedger(input) {
     incomes: unifiedIncomes,
     bills: unifiedBills,
     integrationMeta: {
+      sourceHealth: "complete",
+      failedStudentProfiles: [],
       studentBudgetExpensesIncluded,
       studentBudgetReceiptsIncluded,
       deduplicatedMaCount,
@@ -31445,23 +31451,34 @@ financeRouter.get("/finance/summary", asyncHandler(async (req, res) => {
     (c) => c.userId === userId || c.userId === "usr_atif_default"
   );
   const studentReports = [];
+  const failedStudentProfiles = [];
+  let sourceHealth = "complete";
+  let studentBudgetLoadError;
   try {
     const profiles = await studentBudgetService.listProfilesWithSummaries(userId);
     const reports = await Promise.all(
-      profiles.map((p) => studentBudgetService.getStudentReport(userId, p.student.id).catch(() => null))
+      profiles.map(
+        (p) => studentBudgetService.getStudentReport(userId, p.student.id).then((rep) => ({ ok: true, rep })).catch(() => ({ ok: false, name: p.student.displayName }))
+      )
     );
-    for (const rep of reports) {
-      if (!rep) continue;
+    for (const entry of reports) {
+      if (!entry.ok) {
+        failedStudentProfiles.push(entry.name);
+        sourceHealth = "partial";
+        continue;
+      }
       studentReports.push({
-        student: rep.summary.student,
-        receipts: rep.receipts,
-        expenses: rep.expenses,
-        commitments: rep.commitments,
-        recurringRules: rep.recurringRules,
-        savingsMovements: rep.savingsMovements
+        student: entry.rep.summary.student,
+        receipts: entry.rep.receipts,
+        expenses: entry.rep.expenses,
+        commitments: entry.rep.commitments,
+        recurringRules: entry.rep.recurringRules,
+        savingsMovements: entry.rep.savingsMovements
       });
     }
-  } catch {
+  } catch (err) {
+    sourceHealth = "failed";
+    studentBudgetLoadError = err instanceof Error ? err.message : "Failed to load Student Budget data";
   }
   const ledger = buildUnifiedFinanceLedger({
     financeExpenses,
@@ -31470,6 +31487,11 @@ financeRouter.get("/finance/summary", asyncHandler(async (req, res) => {
     studentReports,
     targetCurrency: userSettings?.currency || "INR"
   });
+  ledger.integrationMeta.sourceHealth = sourceHealth;
+  ledger.integrationMeta.failedStudentProfiles = failedStudentProfiles;
+  if (studentBudgetLoadError) {
+    ledger.integrationMeta.studentBudgetLoadError = studentBudgetLoadError;
+  }
   const summary = computeUnifiedFinanceSummary({
     expenses: ledger.expenses,
     incomes: ledger.incomes,
@@ -31519,6 +31541,17 @@ financeRouter.post("/finance/income", asyncHandler(async (req, res, next) => {
     res.status(400).json({ error: "notes must be a string" });
     return;
   }
+  const rawHeaderIdemp = req.headers["idempotency-key"];
+  const idempotencyKey = typeof rawHeaderIdemp === "string" && rawHeaderIdemp.trim() ? rawHeaderIdemp.trim().slice(0, 128) : typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() ? body.idempotencyKey.trim().slice(0, 128) : void 0;
+  if (idempotencyKey) {
+    const existing = db.incomeTransactions.find(
+      (inc) => inc.userId === userId && !inc.deletedAt && inc.idempotencyKey === idempotencyKey
+    );
+    if (existing) {
+      res.status(200).json(existing);
+      return;
+    }
+  }
   const newIncome = {
     id: `inc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     userId,
@@ -31527,6 +31560,7 @@ financeRouter.post("/finance/income", asyncHandler(async (req, res, next) => {
     date: parsedDate,
     category: parsedCategory,
     notes: parsedNotes,
+    ...idempotencyKey ? { idempotencyKey } : {},
     deletedAt: null,
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -31535,6 +31569,8 @@ financeRouter.post("/finance/income", asyncHandler(async (req, res, next) => {
     await dbService.save();
     res.status(201).json(newIncome);
   } catch {
+    const idx = db.incomeTransactions.indexOf(newIncome);
+    if (idx !== -1) db.incomeTransactions.splice(idx, 1);
     res.status(500).json({ error: "Database persistence failed" });
   }
 }));
@@ -31671,14 +31707,15 @@ financeRouter.post("/finance/expenses", asyncHandler(async (req, res, next) => {
   const rawCatName = typeof body.categoryName === "string" && body.categoryName.trim() ? body.categoryName.trim() : null;
   let resolvedCategoryId = null;
   if (typeof categoryId === "string" && categoryId.trim()) {
-    const directMatch = db.categories.find((c) => c.id === categoryId.trim() && (c.userId === userId || c.userId === "usr_atif_default"));
+    const trimmedId = categoryId.trim();
+    const directMatch = db.categories.find(
+      (c) => c.id === trimmedId && (c.userId === userId || c.userId === "usr_atif_default")
+    );
     if (directMatch) {
       resolvedCategoryId = directMatch.id;
     } else {
       const nameMatch = db.categories.find(
-        (c) => (c.userId === userId || c.userId === "usr_atif_default") && c.name.trim().toLowerCase() === categoryId.trim().toLowerCase()
-      ) || db.categories.find(
-        (c) => (c.userId === userId || c.userId === "usr_atif_default") && (c.name.toLowerCase().includes(categoryId.trim().toLowerCase()) || categoryId.trim().toLowerCase().includes(c.name.toLowerCase()))
+        (c) => (c.userId === userId || c.userId === "usr_atif_default") && c.name.trim().toLowerCase() === trimmedId.toLowerCase()
       );
       if (nameMatch) {
         resolvedCategoryId = nameMatch.id;
@@ -31688,8 +31725,6 @@ financeRouter.post("/finance/expenses", asyncHandler(async (req, res, next) => {
   if (!resolvedCategoryId && rawCatName) {
     const nameMatch = db.categories.find(
       (c) => (c.userId === userId || c.userId === "usr_atif_default") && c.name.trim().toLowerCase() === rawCatName.toLowerCase()
-    ) || db.categories.find(
-      (c) => (c.userId === userId || c.userId === "usr_atif_default") && (c.name.toLowerCase().includes(rawCatName.toLowerCase()) || rawCatName.toLowerCase().includes(c.name.toLowerCase()))
     );
     if (nameMatch) {
       resolvedCategoryId = nameMatch.id;
@@ -31697,6 +31732,20 @@ financeRouter.post("/finance/expenses", asyncHandler(async (req, res, next) => {
   }
   if (!resolvedCategoryId) {
     resolvedCategoryId = dbService.getFallbackCategoryId(userId);
+  }
+  const rawHeaderIdemp = req.headers["idempotency-key"];
+  const idempotencyKey = typeof rawHeaderIdemp === "string" && rawHeaderIdemp.trim() ? rawHeaderIdemp.trim().slice(0, 128) : typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() ? body.idempotencyKey.trim().slice(0, 128) : void 0;
+  if (idempotencyKey) {
+    const existing = db.expenseTransactions.find(
+      (exp) => exp.userId === userId && !exp.deletedAt && exp.idempotencyKey === idempotencyKey
+    );
+    if (existing) {
+      res.status(200).json({
+        ...existing,
+        categoryName: db.categories.find((c) => c.id === existing.categoryId)?.name || "Expense"
+      });
+      return;
+    }
   }
   const newExpense = {
     id: `exp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -31709,6 +31758,7 @@ financeRouter.post("/finance/expenses", asyncHandler(async (req, res, next) => {
     description: parsedDesc,
     paymentMethod: parsedMethod,
     notes: parsedNotes,
+    ...idempotencyKey ? { idempotencyKey } : {},
     deletedAt: null,
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -31720,6 +31770,8 @@ financeRouter.post("/finance/expenses", asyncHandler(async (req, res, next) => {
       categoryName: db.categories.find((c) => c.id === newExpense.categoryId)?.name || "Expense"
     });
   } catch {
+    const idx = db.expenseTransactions.indexOf(newExpense);
+    if (idx !== -1) db.expenseTransactions.splice(idx, 1);
     res.status(500).json({ error: "Database persistence failed" });
   }
 }));

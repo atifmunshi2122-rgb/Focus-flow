@@ -49,6 +49,9 @@ export interface UnifiedFinanceLedgerResult {
   incomes: IncomeTransaction[];
   bills: Bill[];
   integrationMeta: {
+    sourceHealth: 'complete' | 'partial' | 'failed';
+    failedStudentProfiles: string[];
+    studentBudgetLoadError?: string;
     studentBudgetExpensesIncluded: number;
     studentBudgetReceiptsIncluded: number;
     deduplicatedMaCount: number;
@@ -56,6 +59,15 @@ export interface UnifiedFinanceLedgerResult {
     potentialDuplicateReceiptsCount: number;
     excludedMultiCurrencyProfiles: string[];
   };
+}
+
+export function computeAllTimeLiquidBalancePaise(
+  expenses: readonly ExpenseTransaction[],
+  incomes: readonly IncomeTransaction[]
+): number {
+  const activeExpenses = expenses.filter((e) => !e.deletedAt);
+  const activeIncomes = incomes.filter((i) => !i.deletedAt);
+  return computePeriodFinancialBreakdown(activeExpenses, activeIncomes).netCashBalancePaise;
 }
 
 /**
@@ -172,47 +184,46 @@ export function buildUnifiedFinanceLedger(
       const extIncId = (rcpt as { externalSourceId?: string }).externalSourceId?.startsWith('fo_inc:')
         ? (rcpt as { externalSourceId?: string }).externalSourceId!.slice('fo_inc:'.length)
         : null;
-      if (
+      const isDuplicateReceiptIncome =
         financeIncomeById.has(`sb_rcpt_${rcpt.id}`) ||
         financeIncomeSourceIds.has(rcpt.id) ||
-        (extIncId && (financeIncomeById.has(extIncId) || deletedFinanceIncomeIds.has(extIncId)))
-      ) {
-        deduplicatedReceiptCount += 1;
-        seenStudentReceiptIds.add(rcpt.id);
-        continue;
-      }
+        Boolean(extIncId && (financeIncomeById.has(extIncId) || deletedFinanceIncomeIds.has(extIncId)));
 
-      // Informational check: flag if a manual Finance OS income matches exact date + amount + source label
-      const rcptLabel = (rcpt.sourceLabel || '').trim().toLowerCase();
-      if (
-        rcptLabel &&
-        unifiedIncomes.some(
-          (inc) =>
-            inc.sourceModule === 'finance_os' &&
-            inc.date === rcpt.receivedDate &&
-            inc.amountPaise === rcpt.receivedAmountMinor &&
-            inc.source.trim().toLowerCase() === rcptLabel
-        )
-      ) {
-        potentialDuplicateReceiptsCount += 1;
+      if (isDuplicateReceiptIncome) {
+        deduplicatedReceiptCount += 1;
+      } else {
+        // Informational check: flag if a manual Finance OS income matches exact date + amount + source label
+        const rcptLabel = (rcpt.sourceLabel || '').trim().toLowerCase();
+        if (
+          rcptLabel &&
+          unifiedIncomes.some(
+            (inc) =>
+              inc.sourceModule === 'finance_os' &&
+              inc.date === rcpt.receivedDate &&
+              inc.amountPaise === rcpt.receivedAmountMinor &&
+              inc.source.trim().toLowerCase() === rcptLabel
+          )
+        ) {
+          potentialDuplicateReceiptsCount += 1;
+        }
+
+        studentBudgetReceiptsIncluded += 1;
+        unifiedIncomes.push({
+          id: `sb_rcpt_${rcpt.id}`,
+          userId: rcpt.ownerUid,
+          source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
+          amountPaise: rcpt.receivedAmountMinor,
+          date: rcpt.receivedDate,
+          category: 'Student Funding',
+          notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
+          createdAt: rcpt.createdAt,
+          sourceModule: 'student_budget',
+          sourceRecordId: rcpt.id,
+          sourceStudentId: rcpt.studentId,
+        });
       }
 
       seenStudentReceiptIds.add(rcpt.id);
-      studentBudgetReceiptsIncluded += 1;
-
-      unifiedIncomes.push({
-        id: `sb_rcpt_${rcpt.id}`,
-        userId: rcpt.ownerUid,
-        source: `${rcpt.sourceLabel} (${slice.student.displayName})`,
-        amountPaise: rcpt.receivedAmountMinor,
-        date: rcpt.receivedDate,
-        category: 'Student Funding',
-        notes: rcpt.note || `Student Budget receipt (${rcpt.coverageMonths}m)`,
-        createdAt: rcpt.createdAt,
-        sourceModule: 'student_budget',
-        sourceRecordId: rcpt.id,
-        sourceStudentId: rcpt.studentId,
-      });
 
       const items: Array<{ key: string; categoryName: string; amountMinor: number; notes?: string }> =
         rcpt.oneTimeItems && rcpt.oneTimeItems.length > 0
@@ -235,9 +246,13 @@ export function buildUnifiedFinanceLedger(
 
       for (const item of items) {
         if (item.amountMinor <= 0) continue;
+        const oneTimeId = `sb_onetime_${rcpt.id}_${item.key}`;
+        if (financeExpensesById.has(oneTimeId) || deletedFinanceExpenseIds.has(oneTimeId)) {
+          continue;
+        }
         studentBudgetExpensesIncluded += 1;
         unifiedExpenses.push({
-          id: `sb_onetime_${rcpt.id}_${item.key}`,
+          id: oneTimeId,
           userId: rcpt.ownerUid,
           billId: null,
           type: 'fixed',
@@ -304,6 +319,8 @@ export function buildUnifiedFinanceLedger(
     incomes: unifiedIncomes,
     bills: unifiedBills,
     integrationMeta: {
+      sourceHealth: 'complete',
+      failedStudentProfiles: [],
       studentBudgetExpensesIncluded,
       studentBudgetReceiptsIncluded,
       deduplicatedMaCount,
@@ -497,7 +514,7 @@ export async function loadUnifiedFinanceSnapshot(params: {
     import('./dataCache.ts'),
   ]);
 
-  const [expsRes, incsRes, billsRes, subsRes, catsRes, goalsRes, profilesRes] =
+  const [expsRes, incsRes, billsRes, subsRes, catsRes, goalsRes, profilesOutcome] =
     await Promise.all([
       api.getExpenses().catch(() => clientDataCache.getExpenses() || []),
       api.getIncomes().catch(() => clientDataCache.getIncomes() || []),
@@ -505,30 +522,47 @@ export async function loadUnifiedFinanceSnapshot(params: {
       api.getSubscriptions().catch(() => clientDataCache.getSubscriptions() || []),
       api.getCategories().catch(() => clientDataCache.getCategories() || []),
       api.getSavingsGoals().catch(() => [] as SavingsGoal[]),
-      studentBudgetApi.listProfiles().catch(() => ({ profiles: [] })),
+      studentBudgetApi
+        .listProfiles()
+        .then((res) => ({ ok: true as const, profiles: res.profiles || [] }))
+        .catch((err) => ({
+          ok: false as const,
+          profiles: [],
+          error: err instanceof Error ? err.message : 'Failed to load Student Budget profiles',
+        })),
     ]);
 
-  const profileIds = Array.isArray(profilesRes?.profiles)
-    ? profilesRes.profiles.map((p) => p.student.id)
-    : [];
+  const failedStudentProfiles: string[] = [];
+  let sourceHealth: 'complete' | 'partial' | 'failed' = profilesOutcome.ok ? 'complete' : 'failed';
+  const studentBudgetLoadError = !profilesOutcome.ok ? profilesOutcome.error : undefined;
 
+  const profileList = Array.isArray(profilesOutcome.profiles) ? profilesOutcome.profiles : [];
   const reportsRaw =
-    profileIds.length > 0
+    profileList.length > 0
       ? await Promise.all(
-          profileIds.map((id) => studentBudgetApi.getReport(id).catch(() => null))
+          profileList.map((p) =>
+            studentBudgetApi
+              .getReport(p.student.id)
+              .then((rep) => ({ ok: true as const, rep }))
+              .catch(() => ({ ok: false as const, name: p.student.displayName }))
+          )
         )
       : [];
 
   const studentReports: StudentBudgetReportSlice[] = [];
-  for (const rep of reportsRaw) {
-    if (!rep) continue;
+  for (const entry of reportsRaw) {
+    if (!entry.ok) {
+      failedStudentProfiles.push(entry.name);
+      if (sourceHealth === 'complete') sourceHealth = 'partial';
+      continue;
+    }
     studentReports.push({
-      student: rep.summary.student,
-      receipts: rep.receipts,
-      expenses: rep.expenses,
-      commitments: rep.commitments,
-      recurringRules: rep.recurringRules,
-      savingsMovements: rep.savingsMovements,
+      student: entry.rep.summary.student,
+      receipts: entry.rep.receipts,
+      expenses: entry.rep.expenses,
+      commitments: entry.rep.commitments,
+      recurringRules: entry.rep.recurringRules,
+      savingsMovements: entry.rep.savingsMovements,
     });
   }
 
@@ -539,6 +573,11 @@ export async function loadUnifiedFinanceSnapshot(params: {
     studentReports,
     targetCurrency: params.currency || 'INR',
   });
+  ledger.integrationMeta.sourceHealth = sourceHealth;
+  ledger.integrationMeta.failedStudentProfiles = failedStudentProfiles;
+  if (studentBudgetLoadError) {
+    ledger.integrationMeta.studentBudgetLoadError = studentBudgetLoadError;
+  }
 
   const categories = Array.isArray(catsRes) ? catsRes : [];
   const summary = computeUnifiedFinanceSummary({
