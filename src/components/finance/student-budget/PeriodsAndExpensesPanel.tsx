@@ -204,7 +204,7 @@ export const PeriodsAndExpensesPanel: React.FC<Props> = ({
         <ThemeCard className="p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-bold text-[var(--ff-text-primary)]">Log Student Expense</h4>
-            <ThemeBadge tone="neutral">Separate from main Finance ledger</ThemeBadge>
+            <ThemeBadge tone="accent">Unified Finance Ledger</ThemeBadge>
           </div>
           <form onSubmit={handleLogExpense} className="space-y-2.5">
             <div className="grid grid-cols-2 gap-2">

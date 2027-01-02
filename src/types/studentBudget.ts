@@ -51,6 +51,7 @@ export interface StudentFixedCommitment {
   amountMinor: number;
   currencyCode: CurrencyCode;
   kind: 'one_time' | 'recurring';
+  recurringGroupId?: string;
   dueDate: string; // YYYY-MM-DD
   status: 'unpaid' | 'paid';
   paidDate?: string | null;
