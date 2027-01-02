@@ -1,4 +1,5 @@
 import { rateLimiter, rateLimitPresets } from '../security.js';
+import { smartNotificationService } from '../services/smartNotificationService.js';
 import {
   Router,
   asyncHandler,
@@ -283,6 +284,27 @@ vaultRouter.post('/joint-vaults/:vaultId/contributions', asyncHandler(async (req
     );
     await dbService.flush();
     const summary = dbService.getVaultSummary(vaultId, auth.userId);
+    const partnerUids = (summary?.members || [])
+      .map((m: { userId?: string; uid?: string }) => m.userId || m.uid || '')
+      .filter((id: string) => id && id !== auth.userId);
+    for (const pUid of partnerUids) {
+      void smartNotificationService
+        .dispatchNotification({
+          ownerUid: pUid,
+          actorUid: auth.userId,
+          actorName: auth.name || 'Your partner',
+          category: 'finance',
+          eventType: 'couple_vault_deposit',
+          title: 'Couple Vault Deposit',
+          body: `${auth.name || 'Your partner'} added a deposit of ₹${(Number(contribution.amountPaise || 0) / 100).toFixed(2)} to your Couple Vault.`,
+          highlightValue: `₹${(Number(contribution.amountPaise || 0) / 100).toFixed(2)}`,
+          severity: 'success',
+          targetTab: 'vaults',
+          targetSubId: vaultId,
+          idempotencyKey: `vault_dep:${contribution.id}:${pUid}`,
+        })
+        .catch(() => {});
+    }
     res.status(201).json({ contribution, summary });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to add contribution';
@@ -325,6 +347,27 @@ vaultRouter.post('/joint-vaults/:vaultId/expenses', asyncHandler(async (req: Req
     );
     await dbService.flush();
     const summary = dbService.getVaultSummary(vaultId, auth.userId);
+    const expPartnerUids = (summary?.members || [])
+      .map((m: { userId?: string; uid?: string }) => m.userId || m.uid || '')
+      .filter((id: string) => id && id !== auth.userId);
+    for (const pUid of expPartnerUids) {
+      void smartNotificationService
+        .dispatchNotification({
+          ownerUid: pUid,
+          actorUid: auth.userId,
+          actorName: auth.name || 'Your partner',
+          category: 'finance',
+          eventType: 'couple_vault_expense',
+          title: 'Couple Vault Transaction',
+          body: `${auth.name || 'Your partner'} logged a shared expense of ₹${(Number(expense.amountPaise || 0) / 100).toFixed(2)}.`,
+          highlightValue: `₹${(Number(expense.amountPaise || 0) / 100).toFixed(2)}`,
+          severity: 'warning',
+          targetTab: 'vaults',
+          targetSubId: vaultId,
+          idempotencyKey: `vault_exp:${expense.id}:${pUid}`,
+        })
+        .catch(() => {});
+    }
     res.status(201).json({ expense, summary });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to add joint expense';

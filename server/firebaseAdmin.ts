@@ -297,17 +297,13 @@ export async function createCustomTokenWithServiceAccount(
 }
 
 /**
- * Looks up a Firebase Auth user via Identity Toolkit REST API using an OAuth2
- * service-account access token (avoids jwks-rsa -> jose ERR_REQUIRE_ESM).
+ * Obtains a short-lived OAuth2 access token for the Identity Toolkit scope
+ * using the active service account RSA private key (avoids jwks-rsa -> jose ERR_REQUIRE_ESM).
  */
-export async function lookupFirebaseUserWithServiceAccount(uid: string): Promise<{
-  uid: string;
-  disabled: boolean;
-  email?: string;
-  displayName?: string;
-  photoURL?: string;
-  providerData?: Array<{ providerId: string }>;
-} | null> {
+async function getIdentityToolkitAccessToken(): Promise<{
+  accessToken: string;
+  projectId: string;
+}> {
   const creds = requireActiveServiceAccountCreds();
   const nowSec = Math.floor(Date.now() / 1000);
   const assertion = signRs256Jwt(
@@ -336,16 +332,95 @@ export async function lookupFirebaseUserWithServiceAccount(uid: string): Promise
   if (!tokenData.access_token) {
     throw new Error('OAuth token response missing access_token');
   }
+  return { accessToken: tokenData.access_token, projectId: creds.projectId };
+}
+
+/**
+ * Permanently deletes a Firebase Auth user via Identity Toolkit REST API
+ * (avoids jwks-rsa -> jose ERR_REQUIRE_ESM). Idempotent if user is already deleted.
+ */
+export async function deleteFirebaseUserWithServiceAccount(
+  uid: string
+): Promise<{ deleted: boolean; alreadyMissing: boolean }> {
+  const { accessToken, projectId } = await getIdentityToolkitAccessToken();
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/accounts:delete`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ localId: uid }),
+    }
+  );
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    if (bodyText.includes('USER_NOT_FOUND')) {
+      return { deleted: true, alreadyMissing: true };
+    }
+    throw new Error(`Identity Toolkit delete failed (${res.status})`);
+  }
+  return { deleted: true, alreadyMissing: false };
+}
+
+/**
+ * Revokes all Firebase refresh tokens for a user by advancing validSince to now
+ * via Identity Toolkit REST API (avoids jwks-rsa -> jose ERR_REQUIRE_ESM).
+ */
+export async function revokeRefreshTokensWithServiceAccount(
+  uid: string
+): Promise<{ revokedAtSec: number }> {
+  const { accessToken, projectId } = await getIdentityToolkitAccessToken();
+  const revokedAtSec = Math.floor(Date.now() / 1000);
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/accounts:update`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        localId: uid,
+        validSince: String(revokedAtSec),
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Identity Toolkit token revocation failed (${res.status})`);
+  }
+  return { revokedAtSec };
+}
+
+/**
+ * Looks up a Firebase Auth user via Identity Toolkit REST API using an OAuth2
+ * service-account access token (avoids jwks-rsa -> jose ERR_REQUIRE_ESM).
+ */
+export async function lookupFirebaseUserWithServiceAccount(uid: string): Promise<{
+  uid: string;
+  disabled: boolean;
+  email?: string;
+  emailVerified?: boolean;
+  displayName?: string;
+  photoURL?: string;
+  providerData?: Array<{ providerId: string }>;
+} | null> {
+  const { accessToken, projectId } = await getIdentityToolkitAccessToken();
 
   const lookupRes = await fetch(
     `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
-      creds.projectId
+      projectId
     )}/accounts:lookup`,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${tokenData.access_token}`,
+        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({ localId: [uid] }),
     }
@@ -359,6 +434,7 @@ export async function lookupFirebaseUserWithServiceAccount(uid: string): Promise
       localId?: string;
       disabled?: boolean;
       email?: string;
+      emailVerified?: boolean;
       displayName?: string;
       photoUrl?: string;
       providerUserInfo?: Array<{ providerId?: string }>;
@@ -371,6 +447,7 @@ export async function lookupFirebaseUserWithServiceAccount(uid: string): Promise
     uid: user.localId || uid,
     disabled: Boolean(user.disabled),
     email: user.email,
+    emailVerified: Boolean(user.emailVerified),
     displayName: user.displayName,
     photoURL: user.photoUrl,
     providerData: Array.isArray(user.providerUserInfo)

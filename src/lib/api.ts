@@ -679,7 +679,14 @@ const runReconcileOfflineOutbox = async (uid: string): Promise<{ reconciled: num
 
   for (const op of ops) {
     if ((op.attempts || 0) >= 12) {
-      offlineOutbox.remove(uid, op.id);
+      // Never silently drop user data — preserve as needs-attention for manual retry/discard in Outbox Inspector.
+      if (!op.lastError?.includes('Max automatic retries reached')) {
+        offlineOutbox.recordError(
+          uid,
+          op.id,
+          'Max automatic retries reached — open Outbox Inspector to retry or discard.'
+        );
+      }
       continue;
     }
     if (!offlineOutbox.isEligibleForRetry(op)) {
@@ -777,15 +784,35 @@ export const api = {
     if (!response.ok) {
       let errorMsg = 'Invalid FocusFlow ID';
       let errorCode: string | undefined;
+      let retryAfterSeconds: number | undefined;
+      let lockedUntil: string | undefined;
+      let escalationStage: number | undefined;
+      let remainingAttemptsBeforeLock: number | undefined;
+      const headerRetry = Number(response.headers.get('Retry-After'));
+      if (Number.isFinite(headerRetry) && headerRetry > 0) {
+        retryAfterSeconds = Math.ceil(headerRetry);
+      }
       try {
         const errorData = (await response.json()) as {
           error?: string;
           code?: string;
           message?: string;
+          retryAfterSeconds?: number;
+          lockedUntil?: string;
+          escalationStage?: number;
+          remainingAttemptsBeforeLock?: number;
         };
         if (errorData.error) errorMsg = errorData.error;
         else if (errorData.message) errorMsg = errorData.message;
         if (typeof errorData.code === 'string') errorCode = errorData.code;
+        if (typeof errorData.retryAfterSeconds === 'number' && errorData.retryAfterSeconds > 0) {
+          retryAfterSeconds = Math.ceil(errorData.retryAfterSeconds);
+        }
+        if (typeof errorData.lockedUntil === 'string') lockedUntil = errorData.lockedUntil;
+        if (typeof errorData.escalationStage === 'number') escalationStage = errorData.escalationStage;
+        if (typeof errorData.remainingAttemptsBeforeLock === 'number') {
+          remainingAttemptsBeforeLock = errorData.remainingAttemptsBeforeLock;
+        }
       } catch {
         if (response.status === 429) {
           errorMsg = 'Too many attempts. Please try again later.';
@@ -793,12 +820,24 @@ export const api = {
           errorMsg = 'Unable to sign in. Please try again later.';
         }
       }
-      throw createApiRequestError(errorMsg, {
+      const apiErr = createApiRequestError(errorMsg, {
         category: 'HTTP',
         status: response.status,
         code: errorCode,
         requestId: responseRequestId,
-      });
+      }) as ReturnType<typeof createApiRequestError> & {
+        retryAfterSeconds?: number;
+        lockedUntil?: string;
+        escalationStage?: number;
+        remainingAttemptsBeforeLock?: number;
+      };
+      if (retryAfterSeconds !== undefined) apiErr.retryAfterSeconds = retryAfterSeconds;
+      if (lockedUntil !== undefined) apiErr.lockedUntil = lockedUntil;
+      if (escalationStage !== undefined) apiErr.escalationStage = escalationStage;
+      if (remainingAttemptsBeforeLock !== undefined) {
+        apiErr.remainingAttemptsBeforeLock = remainingAttemptsBeforeLock;
+      }
+      throw apiErr;
     }
 
     const data = (await response.json()) as { customToken?: string };

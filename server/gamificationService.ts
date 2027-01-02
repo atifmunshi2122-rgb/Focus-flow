@@ -614,6 +614,48 @@ export function awardAuthoritativeXP(
   }
   profile.unlockedAchievementIds = Array.from(unlockedSet);
 
+  // Emit badge unlocked & streak milestone (7/30/100) notifications lazily (avoids circular imports in tests)
+  if (newlyUnlocked.length > 0 || (profile.currentStreak && [7, 30, 100].includes(profile.currentStreak))) {
+    void import('./services/smartNotificationService.ts')
+      .then(({ smartNotificationService }) => {
+        for (const ach of newlyUnlocked) {
+          void smartNotificationService
+            .dispatchNotification({
+              ownerUid: userId,
+              category: 'rpg',
+              eventType: 'rpg_badge_unlocked',
+              title: `Achievement Unlocked: ${ach.title}`,
+              body: ach.description,
+              highlightValue: `+${ach.rewardXP} XP`,
+              severity: 'success',
+              targetTab: 'gamification',
+              targetSubId: ach.id,
+              idempotencyKey: `rpg_ach:${userId}:${ach.id}`,
+              bypassSelfGuard: true,
+            })
+            .catch(() => {});
+        }
+        if (profile.currentStreak && [7, 30, 100].includes(profile.currentStreak)) {
+          const days = profile.currentStreak;
+          void smartNotificationService
+            .dispatchNotification({
+              ownerUid: userId,
+              category: 'focus',
+              eventType: `streak_milestone_${days}`,
+              title: `${days}-Day Focus Streak Milestone!`,
+              body: `Incredible consistency! You hit a ${days}-day streak.`,
+              highlightValue: `${days} Days`,
+              severity: 'success',
+              targetTab: 'gamification',
+              idempotencyKey: `streak_ms:${userId}:${days}`,
+              bypassSelfGuard: true,
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
+
   const xpAdded = createdTransactions.reduce((acc, t) => acc + t.amount, 0);
   const newLevel = profile.level;
 

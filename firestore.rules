@@ -151,6 +151,24 @@ service cloud.firestore {
     }
 
     // ==========================================
+    // FOCUSFLOW ID LOCKOUT STATE (ADMIN SDK ONLY)
+    // ==========================================
+    // Stores progressive login lockout counters/timers keyed by hashed identifier.
+    // Direct client SDK read, list, or write is strictly forbidden.
+    match /focusFlowIdLockouts/{keyHash} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
+    // ACCOUNT DELETION AUDIT LOG (ADMIN SDK ONLY)
+    // ==========================================
+    // Non-PII deletion audit records written exclusively by Admin SDK.
+    // Direct client SDK read, list, or write is strictly forbidden.
+    match /account_deletion_audit/{deletionId} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
     // USER WORKSPACE ROOT
     // ==========================================
     match /users/{userId} {
@@ -2373,6 +2391,106 @@ service cloud.firestore {
 
       match /student_budget_idempotency/{keyId} {
         allow read, write: if false; // Server-only idempotency records
+      }
+
+      // ==========================================
+      // ACCOUNT PRIVACY, BLOCKS, SESSIONS, SECURITY EVENTS & EMAIL OUTBOX
+      // ==========================================
+      // Assumed Data Models:
+      //
+      // Subcollection: users/{userId}/privacy_settings/{docId} (canonical docId: 'state')
+      //   - userId: string (== path userId) [immutable]
+      //   - profileVisibility: 'public' | 'squadmates' | 'private'
+      //   - allowDmsFrom: 'everyone' | 'squadmates' | 'friends' | 'nobody'
+      //   - showOnlineStatus: bool
+      //   - showStudyProgress: bool
+      //   - showActivity: 'public' | 'squadmates' | 'private'
+      //   - showPersonalInfo: bool
+      //   - allowFriendRequests: bool
+      //   - allowRoomInvites: bool
+      //   - updatedAt: ISO date string (<= 64 chars)
+      //
+      // Subcollection: users/{userId}/blocked_users/{targetUid}
+      //   - blockedUid: string (== targetUid, != userId, valid ID) [immutable]
+      //   - reason: optional string (<= 200 chars)
+      //   - createdAt: ISO date string (<= 64 chars) [immutable]
+      //
+      // Subcollection: users/{userId}/sessions/{sessionId} (server-managed, owner read-only)
+      // Subcollection: users/{userId}/security_events/{eventId} (immutable server log, owner read-only)
+      // Subcollection: users/{userId}/email_outbox/{emailId} (server-managed, owner read-only)
+
+      match /privacy_settings/{docId} {
+        function isValidPrivacySettings(data) {
+          let allowedKeys = [
+            'userId',
+            'profileVisibility',
+            'allowDmsFrom',
+            'showOnlineStatus',
+            'showStudyProgress',
+            'showActivity',
+            'showPersonalInfo',
+            'allowFriendRequests',
+            'allowRoomInvites',
+            'updatedAt'
+          ];
+          return data.keys().hasOnly(allowedKeys)
+            && data.keys().hasAll(allowedKeys)
+            && data.userId == userId
+            && data.profileVisibility in ['public', 'squadmates', 'private']
+            && data.allowDmsFrom in ['everyone', 'squadmates', 'friends', 'nobody']
+            && data.showOnlineStatus is bool
+            && data.showStudyProgress is bool
+            && data.showActivity in ['public', 'squadmates', 'private']
+            && data.showPersonalInfo is bool
+            && data.allowFriendRequests is bool
+            && data.allowRoomInvites is bool
+            && isIsoDate(data.updatedAt)
+            && data.updatedAt.size() <= 64;
+        }
+
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(docId)
+          && isValidPrivacySettings(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidId(docId)
+          && isValidPrivacySettings(request.resource.data)
+          && (!('userId' in resource.data) || request.resource.data.userId == resource.data.userId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /blocked_users/{targetUid} {
+        function isValidBlockedUser(data) {
+          return data.keys().hasOnly(['blockedUid', 'reason', 'createdAt'])
+            && data.keys().hasAll(['blockedUid', 'createdAt'])
+            && data.blockedUid == targetUid
+            && (!('reason' in data) || (data.reason is string && data.reason.size() <= 200))
+            && isIsoDate(data.createdAt)
+            && data.createdAt.size() <= 64;
+        }
+
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(targetUid)
+          && targetUid != userId
+          && isValidBlockedUser(request.resource.data);
+        allow update: if false;
+        allow delete: if isOwner(userId) && targetUid != userId;
+      }
+
+      match /sessions/{sessionId} {
+        allow read: if isOwner(userId);
+        allow write: if false; // Server-managed via Admin SDK
+      }
+
+      match /security_events/{eventId} {
+        allow read: if isOwner(userId);
+        allow write: if false; // Immutable server-managed security audit log
+      }
+
+      match /email_outbox/{emailId} {
+        allow read: if isOwner(userId);
+        allow write: if false; // Server-managed email delivery log
       }
     }
 

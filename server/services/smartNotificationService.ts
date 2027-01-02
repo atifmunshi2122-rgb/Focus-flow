@@ -1,8 +1,10 @@
 import crypto from 'crypto';
-import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
+import { getAdminFirestore, hasServiceAccountCredentials, lookupFirebaseUserWithServiceAccount } from '../firebaseAdmin.js';
 import { pushNotificationService } from '../integrations/pushNotificationService.js';
+import { emailNotificationService, type EmailTemplateKey } from './emailNotificationService.js';
 import {
   buildNotificationDeepLink,
+  EVENT_CHANNEL_POLICY,
   evaluateNotificationDelivery,
   normalizeSmartNotificationPreferences,
 } from '../../src/lib/notificationPreferences.js';
@@ -160,7 +162,12 @@ export class SmartNotificationService {
     const notifId = this.buildDeterministicId(ownerUid, idempotencyKey.trim());
     const now = input.now ?? new Date();
     const nowIso = now.toISOString();
-    const priority = resolveNotificationPriority(category, eventType, input.priority);
+    const policy = EVENT_CHANNEL_POLICY[eventType];
+    const priority = resolveNotificationPriority(category, eventType, input.priority ?? policy?.priority);
+    const isMandatory = Boolean(input.mandatory || policy?.mandatory || priority === 'critical');
+    const resolvedEmailCategory = input.emailCategory ?? policy?.emailCategory;
+    const resolvedEmailTemplate = (input.emailTemplateKey ?? policy?.emailTemplateKey) as EmailTemplateKey | undefined;
+    const wantsEmail = Boolean(input.sendEmail ?? policy?.email ?? isMandatory) && Boolean(resolvedEmailTemplate);
 
     // Verify underlying target entity is still valid before sending (prevents stale reminders)
     if (input.validateTarget) {
@@ -171,7 +178,48 @@ export class SmartNotificationService {
     }
 
     const prefs = await this.getPreferences(ownerUid);
-    const decision = evaluateNotificationDelivery(prefs, category, now);
+    const decision = evaluateNotificationDelivery(prefs, category, now, {
+      priority,
+      mandatory: isMandatory,
+      emailCategory: resolvedEmailCategory,
+    });
+
+    // Independent Email Delivery Channel (NEVER conflated with FCM push!)
+    if (wantsEmail && resolvedEmailTemplate && (decision.allowEmail || isMandatory)) {
+      void (async () => {
+        try {
+          let toEmail = input.recipientEmail ?? null;
+          let emailVerified = Boolean(input.recipientEmailVerified);
+          if (!toEmail) {
+            const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
+            toEmail = authUser?.email ?? null;
+            emailVerified = Boolean(authUser?.emailVerified);
+          }
+          await emailNotificationService.sendEmail({
+            ownerUid,
+            toEmail,
+            emailVerified,
+            templateKey: resolvedEmailTemplate,
+            context: {
+              title,
+              message: body,
+              ...(input.actorName ? { actorName: input.actorName } : {}),
+              ...(input.highlightValue ? { highlightValue: input.highlightValue } : {}),
+              categoryLabel: category.toUpperCase(),
+              deepLinkUrl: buildNotificationDeepLink(targetTab, targetSubId),
+              occurredAt: nowIso,
+            },
+            idempotencyKey: `email:${idempotencyKey.trim()}`,
+            mandatory: isMandatory,
+            emailEnabled: prefs.masterEmailEnabled,
+            categoryEmailEnabled: decision.allowEmail,
+            now,
+          });
+        } catch {
+          // Email channel failure must never break in-app or push channels
+        }
+      })();
+    }
 
     // Atomic claim before any persistence/push (prevents concurrent duplicate dispatch)
     const claimRes = await this.claimEventForDispatch(

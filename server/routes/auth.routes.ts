@@ -324,6 +324,23 @@ authRouter.put('/settings', asyncHandler(async (req: Request, res: Response, nex
     settings.dashboardLayout = dashboardLayout as Record<string, unknown>;
   }
 
+  for (const extraKey of [
+    'dashboardLayoutsByViewport',
+    'navigationPrefs',
+    'visualEffectsPrefs',
+    'accessibilityPrefs',
+    'moduleSyncSettings',
+  ] as const) {
+    const val = (req.body as Record<string, unknown>)[extraKey];
+    if (val !== undefined) {
+      if (typeof val !== 'object' || val === null || Array.isArray(val)) {
+        res.status(400).json({ error: `Invalid ${extraKey} object` });
+        return;
+      }
+      (settings as unknown as Record<string, unknown>)[extraKey] = val as Record<string, unknown>;
+    }
+  }
+
   if (notificationPrefs !== undefined) {
     if (typeof notificationPrefs !== 'object' || notificationPrefs === null || Array.isArray(notificationPrefs)) {
       res.status(400).json({ error: 'Invalid notificationPrefs object' });

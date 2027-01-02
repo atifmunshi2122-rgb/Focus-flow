@@ -49,6 +49,7 @@ import { NativeSpreadsheetEditor } from './NativeSpreadsheetEditor.tsx';
 import { ImportToStudyModal } from './ImportToStudyModal.tsx';
 import { ImportToHabitsModal } from './ImportToHabitsModal.tsx';
 import { StudyImportHistoryModal } from './StudyImportHistoryModal.tsx';
+import { SheetConflictModal } from './SheetConflictModal.tsx';
 import {
   flushPendingWritebacks,
   pollAndSyncGoogleSheetsToStudyOS,
@@ -93,6 +94,7 @@ export const SheetHubView: React.FC = () => {
   const [importToHabitsOpen, setImportToHabitsOpen] = useState(false);
   const [importTargetConnection, setImportTargetConnection] = useState<SheetConnection | null>(null);
   const [studyHistoryModalOpen, setStudyHistoryModalOpen] = useState(false);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
 
   // Native Sheet Creation State
   const [createSheetModalOpen, setCreateSheetModalOpen] = useState(false);
@@ -1153,6 +1155,17 @@ export const SheetHubView: React.FC = () => {
             <ThemeButton
               variant="secondary"
               size="sm"
+              onClick={() => setConflictModalOpen(true)}
+              className="flex items-center gap-1.5"
+              title="Inspect and resolve two-way sync conflicts"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+              <span>Conflicts</span>
+            </ThemeButton>
+
+            <ThemeButton
+              variant="secondary"
+              size="sm"
               onClick={() => setSchemaModalOpen(true)}
               className="flex items-center gap-1.5"
             >
@@ -1704,6 +1717,19 @@ export const SheetHubView: React.FC = () => {
             }
           }}
           showToast={showToast}
+        />
+      )}
+
+      {/* TWO-WAY GOOGLE SHEETS CONFLICT RESOLUTION MODAL */}
+      {conflictModalOpen && (
+        <SheetConflictModal
+          userId={activeUserId}
+          connectionId={activeConnection?.id}
+          isOpen={conflictModalOpen}
+          onClose={() => setConflictModalOpen(false)}
+          onResolved={() => {
+            showToast('Conflict resolved.', 'success');
+          }}
         />
       )}
     </>

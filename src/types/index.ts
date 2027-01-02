@@ -38,6 +38,39 @@ export interface DashboardLayoutConfig {
   widgetSizes: Partial<Record<DashboardWidgetId, DashboardWidgetSize>>;
 }
 
+export interface DashboardLayoutsByViewport {
+  desktop?: DashboardLayoutConfig;
+  tablet?: DashboardLayoutConfig;
+  mobile?: DashboardLayoutConfig;
+}
+
+export interface NavigationCustomizationPrefs {
+  hiddenTabs?: string[];
+  pinnedTabs?: string[];
+  defaultLandingTab?: string;
+  sidebarCollapsedByDevice?: {
+    desktop?: boolean;
+    tablet?: boolean;
+  };
+}
+
+export interface VisualEffectsPrefs {
+  grainEnabled?: boolean;
+  ambientGlowEnabled?: boolean;
+  glassBlurEnabled?: boolean;
+  holographicBorders?: boolean;
+}
+
+export interface ModuleSyncPreferences {
+  tasks?: boolean;
+  finance?: boolean;
+  focus?: boolean;
+  study?: boolean;
+  habits?: boolean;
+  autoSync?: boolean;
+  pollIntervalSec?: number;
+}
+
 export interface NotificationPreferences {
   enabled: boolean;
   taskDeadlines: boolean;
@@ -83,6 +116,11 @@ export interface UserSettings {
   studyPlannerSettings?: StudyPlannerSettings;
   avatarConfig?: UserAvatarConfig;
   dashboardLayout?: DashboardLayoutConfig;
+  dashboardLayoutsByViewport?: DashboardLayoutsByViewport;
+  navigationPrefs?: NavigationCustomizationPrefs;
+  visualEffectsPrefs?: VisualEffectsPrefs;
+  accessibilityPrefs?: Record<string, unknown>;
+  moduleSyncSettings?: ModuleSyncPreferences;
   notificationPrefs?: NotificationPreferences;
   favoriteStyleIds?: string[];
   favoriteThemeIds?: string[];

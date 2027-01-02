@@ -17,8 +17,17 @@ import {
   hashFocusFlowIdForKey,
   normalizeFocusFlowId,
   provisionFocusFlowIdForUid,
+  revokeFocusFlowIdForUid,
+  rotateFocusFlowIdForUid,
   type FocusFlowIdServiceDeps,
 } from '../services/focusFlowIdService.js';
+import {
+  createMemoryLockoutStore,
+  defaultFocusFlowIdLockoutService,
+  FocusFlowIdLockoutService,
+  type LockoutStoreAdapter,
+} from '../services/focusFlowIdLockoutService.js';
+import { securityPrivacyService } from '../services/securityPrivacyService.js';
 
 export const PUBLIC_INVALID_ID_ERROR = 'Invalid FocusFlow ID';
 export const PUBLIC_RATE_LIMIT_ERROR = 'Too many attempts. Please try again later.';
@@ -36,6 +45,7 @@ export interface FocusFlowIdRateLimitConfig {
 export interface CreateFocusFlowIdRoutersOptions {
   serviceDeps?: FocusFlowIdServiceDeps;
   rateLimitStore?: RateLimitStore | null;
+  lockoutStore?: LockoutStoreAdapter | null;
   rateLimitConfig?: FocusFlowIdRateLimitConfig;
   now?: () => number;
   logger?: (message: string, payload?: string) => void;
@@ -82,6 +92,15 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
 
   const localWindowMap = new Map<string, LocalWindowRecord>();
   const cooldownMap = new Map<string, CooldownRecord>();
+  const testMemoryLockoutStore =
+    options.lockoutStore === undefined
+      ? options.serviceDeps || options.now || options.rateLimitStore !== undefined
+        ? createMemoryLockoutStore()
+        : null
+      : options.lockoutStore ?? createMemoryLockoutStore();
+  const lockoutService = testMemoryLockoutStore
+    ? new FocusFlowIdLockoutService(testMemoryLockoutStore, nowFn)
+    : defaultFocusFlowIdLockoutService;
 
   function incrementLocalWindow(key: string, windowMs: number): RateLimitResult {
     const now = nowFn();
@@ -263,22 +282,54 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
 
       const ipCooldownKey = `ffid:cd:ip:${clientIp}`;
       const pairCooldownKey = `ffid:cd:pair:${clientIp}:${idHash}`;
+      const lockoutKeys = [
+        `ffid:lock:ip:${clientIp}`,
+        `ffid:lock:id:${idHash}`,
+        `ffid:lock:pair:${clientIp}:${idHash}`,
+      ];
 
-      // 1. Progressive cooldown check (before hitting Firestore/Auth)
+      // 1. Persistent progressive lockout check (Decision 2: 4 fails -> 2m, then 1 fail -> 5m -> 15m -> 30m -> 1h)
+      let lockStatus = {
+        locked: false,
+        retryAfterSeconds: 0,
+        lockedUntilMs: 0,
+        escalationStage: 0,
+        failedAttempts: 0,
+      };
+      try {
+        lockStatus = await lockoutService.checkKeys(lockoutKeys);
+      } catch (err) {
+        logAbuseEvent('lockout_store_unavailable', {
+          ip: clientIp,
+          idHash,
+          error: err instanceof Error ? err.message : 'unknown_error',
+        });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+        return;
+      }
       const activeCooldownSec = Math.max(
+        lockStatus.retryAfterSeconds,
         getActiveCooldownSeconds(ipCooldownKey),
         getActiveCooldownSeconds(pairCooldownKey)
       );
-      if (activeCooldownSec > 0) {
-        res.setHeader('Retry-After', String(activeCooldownSec));
+      if (lockStatus.locked || activeCooldownSec > 0) {
+        const retrySec = Math.max(1, activeCooldownSec);
+        const lockedUntilIso =
+          lockStatus.lockedUntilMs > 0
+            ? new Date(lockStatus.lockedUntilMs).toISOString()
+            : new Date(nowFn() + retrySec * 1000).toISOString();
+        res.setHeader('Retry-After', String(retrySec));
         logAbuseEvent('cooldown_blocked', {
           ip: clientIp,
           idHash,
-          retryAfterSeconds: activeCooldownSec,
+          retryAfterSeconds: retrySec,
+          escalationStage: lockStatus.escalationStage,
         });
         res.status(429).json({
           error: PUBLIC_RATE_LIMIT_ERROR,
-          retryAfterSeconds: activeCooldownSec,
+          retryAfterSeconds: retrySec,
+          lockedUntil: lockedUntilIso,
+          escalationStage: lockStatus.escalationStage,
         });
         return;
       }
@@ -350,6 +401,7 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
 
         clearFailures(ipCooldownKey);
         clearFailures(pairCooldownKey);
+        await lockoutService.resetOnSuccess(lockoutKeys);
 
         res.status(200).json({
           customToken: result.customToken,
@@ -366,16 +418,35 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
             return;
           }
 
-          // Invalid / unknown / revoked / disabled ID -> record failure & return generic error
+          // Invalid / unknown / revoked / disabled ID -> record persistent failure & return generic error
+          const lockFail = await lockoutService.recordFailure(lockoutKeys);
           const ipFail = recordFailure(ipCooldownKey);
           const pairFail = recordFailure(pairCooldownKey);
           logAbuseEvent('login_failed', {
             ip: clientIp,
             idHash,
-            failures: Math.max(ipFail.failures, pairFail.failures),
-            cooldownSeconds: Math.max(ipFail.cooldownSeconds, pairFail.cooldownSeconds),
+            failures: Math.max(lockFail.failedAttempts, ipFail.failures, pairFail.failures),
+            cooldownSeconds: Math.max(
+              lockFail.retryAfterSeconds,
+              ipFail.cooldownSeconds,
+              pairFail.cooldownSeconds
+            ),
+            escalationStage: lockFail.escalationStage,
           });
-          res.status(401).json({ error: PUBLIC_INVALID_ID_ERROR });
+          if (lockFail.locked) {
+            res.setHeader('Retry-After', String(lockFail.retryAfterSeconds));
+            res.status(429).json({
+              error: PUBLIC_RATE_LIMIT_ERROR,
+              retryAfterSeconds: lockFail.retryAfterSeconds,
+              lockedUntil: new Date(lockFail.lockedUntilMs).toISOString(),
+              escalationStage: lockFail.escalationStage,
+            });
+            return;
+          }
+          res.status(401).json({
+            error: PUBLIC_INVALID_ID_ERROR,
+            remainingAttemptsBeforeLock: lockFail.remainingAttemptsBeforeLock,
+          });
           return;
         }
 
@@ -453,12 +524,59 @@ export function createFocusFlowIdRouters(options: CreateFocusFlowIdRoutersOption
     })
   );
 
+  /**
+   * Authenticated endpoint: rotate the caller's FocusFlow ID (revokes old ID immediately).
+   */
+  ownerRouter.post(
+    '/auth/focusflow-id/rotate',
+    asyncHandler(async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const auth = requireAuthUser(req, res);
+      if (!auth) return;
+
+      const rotated = await rotateFocusFlowIdForUid(auth.userId);
+      await securityPrivacyService.recordSecurityEvent({
+        userId: auth.userId,
+        eventType: 'focusflow_id_rotated',
+        summary: 'Rotated FocusFlow ID and revoked the previous ID.',
+        severity: 'warning',
+        notifyEmail: true,
+      });
+      res.status(200).json(rotated);
+    })
+  );
+
+  /**
+   * Authenticated endpoint: revoke the caller's FocusFlow ID (Google Login remains unaffected).
+   */
+  ownerRouter.post(
+    '/auth/focusflow-id/revoke',
+    asyncHandler(async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const auth = requireAuthUser(req, res);
+      if (!auth) return;
+
+      const revoked = await revokeFocusFlowIdForUid(auth.userId);
+      await securityPrivacyService.recordSecurityEvent({
+        userId: auth.userId,
+        eventType: 'focusflow_id_revoked',
+        summary: 'Revoked FocusFlow ID login. Google Login remains active.',
+        severity: 'warning',
+        notifyEmail: true,
+      });
+      res.status(200).json(revoked);
+    })
+  );
+
   return {
     publicRouter,
     ownerRouter,
     resetRateLimitsForTests() {
       localWindowMap.clear();
       cooldownMap.clear();
+      if (testMemoryLockoutStore && 'clear' in testMemoryLockoutStore) {
+        (testMemoryLockoutStore as { clear: () => void }).clear();
+      }
     },
   };
 }

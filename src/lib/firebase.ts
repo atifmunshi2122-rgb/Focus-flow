@@ -186,27 +186,18 @@ export function createSheetHubDualCopyProvider(loginHint?: string | null): Googl
   return provider;
 }
 
-const SESSION_STORAGE_SHEETS_TOKEN_KEY = 'ff_session_sheets_token';
+// Volatile in-memory storage only (never persists plaintext OAuth access tokens to sessionStorage/localStorage)
+let volatileSheetsAccessToken: string | null = null;
 
 function readSessionToken(): string | null {
-  if (typeof sessionStorage !== 'undefined') {
-    try {
-      return sessionStorage.getItem(SESSION_STORAGE_SHEETS_TOKEN_KEY);
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return volatileSheetsAccessToken;
 }
 
 function writeSessionToken(token: string | null): void {
+  volatileSheetsAccessToken = token || null;
   if (typeof sessionStorage !== 'undefined') {
     try {
-      if (token) {
-        sessionStorage.setItem(SESSION_STORAGE_SHEETS_TOKEN_KEY, token);
-      } else {
-        sessionStorage.removeItem(SESSION_STORAGE_SHEETS_TOKEN_KEY);
-      }
+      sessionStorage.removeItem('ff_session_sheets_token');
     } catch {
       // ignore storage access errors
     }

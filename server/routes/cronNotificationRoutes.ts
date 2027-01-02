@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { Router, Request, Response } from 'express';
 import { pushNotificationService } from '../integrations/pushNotificationService.js';
+import { emailNotificationService } from '../services/emailNotificationService.js';
+import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
 
 export const cronNotificationRouter = Router();
 
@@ -92,8 +94,34 @@ const handleSnoozeCron = async (req: Request, res: Response) => {
   }
 };
 
+const handleEmailRetryCron = async (req: Request, res: Response) => {
+  if (!verifyCronSecret(req, res)) return;
+  if (!hasServiceAccountCredentials()) {
+    res.json({ success: true, retried: 0, sent: 0, failed: 0, skipped: 'firestore_unconfigured' });
+    return;
+  }
+  const db = getAdminFirestore();
+  const usersSnap = await db.collection('users').limit(200).get();
+  let retried = 0;
+  let sent = 0;
+  let failed = 0;
+  for (const doc of usersSnap.docs) {
+    const r = await emailNotificationService.retryDueEmailsForUser(doc.id).catch(() => ({
+      retried: 0,
+      sent: 0,
+      failed: 0,
+    }));
+    retried += r.retried;
+    sent += r.sent;
+    failed += r.failed;
+  }
+  res.json({ success: true, timestamp: new Date().toISOString(), retried, sent, failed });
+};
+
 cronNotificationRouter.get('/cron/notifications', handleCron);
 cronNotificationRouter.post('/cron/notifications', handleCron);
 cronNotificationRouter.get('/cron/notifications/snooze', handleSnoozeCron);
 cronNotificationRouter.post('/cron/notifications/snooze', handleSnoozeCron);
+cronNotificationRouter.get('/cron/notifications/email-retry', handleEmailRetryCron);
+cronNotificationRouter.post('/cron/notifications/email-retry', handleEmailRetryCron);
 

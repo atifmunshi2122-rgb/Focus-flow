@@ -47,7 +47,9 @@ import {
   DASHBOARD_LAYOUT_PRESETS,
   DASHBOARD_WIDGET_LABELS,
   normalizeDashboardLayout,
+  resolveDashboardLayoutForViewport,
 } from '../../lib/dashboardIntelligence.ts';
+import { useViewportTier } from '../../hooks/useViewportTier.ts';
 import {
   AlertTriangle,
   ArrowDown,
@@ -345,9 +347,15 @@ export const UnifiedDashboard: React.FC<UnifiedDashboardProps> = ({ onOpenQuickA
     };
   }, [toggleCalmMode]);
 
+  const viewportTier = useViewportTier();
   const layoutConfig = useMemo<DashboardLayoutConfig>(
-    () => normalizeDashboardLayout(settings?.dashboardLayout),
-    [settings?.dashboardLayout]
+    () =>
+      resolveDashboardLayoutForViewport({
+        tier: viewportTier,
+        layoutsByViewport: settings?.dashboardLayoutsByViewport ?? null,
+        legacyLayout: settings?.dashboardLayout ?? null,
+      }),
+    [viewportTier, settings?.dashboardLayoutsByViewport, settings?.dashboardLayout]
   );
 
   const needsStudyData = useMemo(

@@ -746,10 +746,22 @@ const MainContent: React.FC = () => {
   }, [currentTab]);
 
   // Apply persisted accessibility preferences & idle-prefetch core route chunks
+  const [a11yPrefs, setA11yPrefs] = useState(() => loadAccessibilityPrefs());
   useEffect(() => {
-    applyAccessibilityPrefsToDom(loadAccessibilityPrefs());
+    const initial = loadAccessibilityPrefs();
+    setA11yPrefs(initial);
+    applyAccessibilityPrefsToDom(initial);
+    const onA11yChange = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      setA11yPrefs(detail || loadAccessibilityPrefs());
+    };
+    window.addEventListener('ff:a11y-changed', onA11yChange);
     const activeMode = loadWorkspaceMode(firebaseUser?.uid || user?.id || 'usr_guest');
-    return prefetchCoreRoutesOnIdle([], activeMode);
+    const cleanupPrefetch = prefetchCoreRoutesOnIdle([], activeMode);
+    return () => {
+      window.removeEventListener('ff:a11y-changed', onA11yChange);
+      cleanupPrefetch();
+    };
   }, [firebaseUser?.uid, user?.id]);
 
   // Lightweight route-switch timing instrumentation
@@ -857,7 +869,19 @@ const MainContent: React.FC = () => {
   }
 
   return (
-    <MotionConfig reducedMotion={effectiveThemeConfig.animationIntensity === 'none' ? 'always' : 'user'}>
+    <MotionConfig
+      reducedMotion={
+        effectiveThemeConfig.animationIntensity === 'none' || a11yPrefs.reducedMotionOverride
+          ? 'always'
+          : 'user'
+      }
+    >
+      <a
+        href="#ff-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[200] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-[var(--ff-accent)] focus:text-slate-950 focus:font-semibold"
+      >
+        Skip to main content
+      </a>
       <div className="ff-app-shell flex flex-col lg:flex-row">
       {/* Ambient / Atmospheric Layer for Glassmorphism, Cyberpunk & Aurora */}
       <div className="ff-ambient-layer" aria-hidden="true" />

@@ -238,7 +238,7 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
           )}
         </div>
 
-        <div className="grid sm:grid-cols-3 gap-2 text-xs">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
           <label className="flex items-center gap-2 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] cursor-pointer">
             <input
               type="checkbox"
@@ -247,7 +247,17 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
                 void persistSmartPrefs({ ...smartPrefs, masterPushEnabled: e.target.checked })
               }
             />
-            <span className="font-medium">Master Push Delivery</span>
+            <span className="font-medium">FCM Push Notifications</span>
+          </label>
+          <label className="flex items-center gap-2 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={smartPrefs.masterEmailEnabled}
+              onChange={(e) =>
+                void persistSmartPrefs({ ...smartPrefs, masterEmailEnabled: e.target.checked })
+              }
+            />
+            <span className="font-medium">Email Notifications</span>
           </label>
           <label className="flex items-center gap-2 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] cursor-pointer">
             <input
@@ -257,7 +267,7 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
                 void persistSmartPrefs({ ...smartPrefs, inAppEnabled: e.target.checked })
               }
             />
-            <span className="font-medium">In-App Notification Center</span>
+            <span className="font-medium">In-App Center</span>
           </label>
           <label className="flex items-center gap-2 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] cursor-pointer">
             <Moon className="w-3.5 h-3.5 text-indigo-400" />
@@ -276,6 +286,46 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
             </span>
           </label>
         </div>
+
+        {smartPrefs.quietHours.enabled && (
+          <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] text-xs">
+            <label className="inline-flex items-center gap-1.5">
+              <span>Start hour:</span>
+              <select
+                value={smartPrefs.quietHours.startHour}
+                onChange={(e) =>
+                  void persistSmartPrefs({
+                    ...smartPrefs,
+                    quietHours: { ...smartPrefs.quietHours, startHour: Number(e.target.value) },
+                  })
+                }
+                className="rounded border border-[var(--ff-border-color)] bg-[var(--ff-surface)] px-2 py-1"
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>
+                ))}
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <span>End hour:</span>
+              <select
+                value={smartPrefs.quietHours.endHour}
+                onChange={(e) =>
+                  void persistSmartPrefs({
+                    ...smartPrefs,
+                    quietHours: { ...smartPrefs.quietHours, endHour: Number(e.target.value) },
+                  })
+                }
+                className="rounded border border-[var(--ff-border-color)] bg-[var(--ff-surface)] px-2 py-1"
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>
+                ))}
+              </select>
+            </label>
+            <span className="text-[11px] text-[var(--ff-text-muted)]">TZ: {smartPrefs.quietHours.timezone}</span>
+          </div>
+        )}
 
         {/* Privacy Mode & Opt-in Digest */}
         <div className="grid sm:grid-cols-2 gap-2 text-xs">
@@ -324,6 +374,45 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
                 }
               />
               <span>Weekly</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={smartPrefs.digest.missedReminders}
+                onChange={(e) =>
+                  void persistSmartPrefs({
+                    ...smartPrefs,
+                    digest: { ...smartPrefs.digest, missedReminders: e.target.checked },
+                  })
+                }
+              />
+              <span>Missed</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={smartPrefs.digest.studyRevisionSummary}
+                onChange={(e) =>
+                  void persistSmartPrefs({
+                    ...smartPrefs,
+                    digest: { ...smartPrefs.digest, studyRevisionSummary: e.target.checked },
+                  })
+                }
+              />
+              <span>Study</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={smartPrefs.digest.rpgAchievementsSummary}
+                onChange={(e) =>
+                  void persistSmartPrefs({
+                    ...smartPrefs,
+                    digest: { ...smartPrefs.digest, rpgAchievementsSummary: e.target.checked },
+                  })
+                }
+              />
+              <span>RPG</span>
             </label>
           </div>
         </div>
@@ -379,10 +468,76 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
                     />
                     <span>Push</span>
                   </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pref.email !== false}
+                      onChange={(e) =>
+                        void persistSmartPrefs({
+                          ...smartPrefs,
+                          categories: {
+                            ...smartPrefs.categories,
+                            [cat.id]: { ...pref, email: e.target.checked },
+                          },
+                        })
+                      }
+                    />
+                    <span>Email</span>
+                  </label>
                 </div>
               </div>
             );
           })}
+        </div>
+
+        {/* Independent Email Event Categories (Decision 3) */}
+        <div className="p-3 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--ff-text-primary)]">
+              Important Email Categories (Verified email only · separate from FCM Push)
+            </span>
+            <span className="text-[10px] text-[var(--ff-text-muted)]">
+              Security &amp; account deletion emails are mandatory and always enabled.
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            {(
+              [
+                ['messages', 'Personal Messages'],
+                ['coupleVault', 'Couple Vault Events'],
+                ['studySquad', 'Study Squad'],
+                ['xpMilestones', 'XP Milestones'],
+                ['missions', 'Special/Limited Missions'],
+                ['syllabus', 'Syllabus 25/50/75/100%'],
+                ['achievements', 'Badges, Level & Rank'],
+                ['streaks', '7/30/100-Day Streaks'],
+                ['bossDungeon', 'Boss & Dungeon'],
+                ['fitnessPassport', 'Rare+ Fitness Stamps'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={smartPrefs.emailCategories?.[key] !== false}
+                  onChange={(e) =>
+                    void persistSmartPrefs({
+                      ...smartPrefs,
+                      emailCategories: {
+                        ...smartPrefs.emailCategories,
+                        [key]: e.target.checked,
+                        security: true,
+                      },
+                    })
+                  }
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+            <label className="inline-flex items-center gap-1.5 opacity-80 cursor-not-allowed">
+              <input type="checkbox" checked disabled />
+              <span>Security (Locked On)</span>
+            </label>
+          </div>
         </div>
       </div>
 

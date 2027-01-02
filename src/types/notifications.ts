@@ -103,9 +103,38 @@ export type NotificationDeliveryStatus =
   | 'push_skipped'
   | 'push_failed';
 
+export type EmailCategoryKey =
+  | 'messages'
+  | 'coupleVault'
+  | 'studySquad'
+  | 'xpMilestones'
+  | 'missions'
+  | 'syllabus'
+  | 'achievements'
+  | 'streaks'
+  | 'bossDungeon'
+  | 'fitnessPassport'
+  | 'security';
+
 export interface CategoryChannelPreference {
   inApp: boolean;
   push: boolean;
+  email?: boolean;
+}
+
+export interface EmailCategoryPreferences {
+  messages: boolean;
+  coupleVault: boolean;
+  studySquad: boolean;
+  xpMilestones: boolean;
+  missions: boolean;
+  syllabus: boolean;
+  achievements: boolean;
+  streaks: boolean;
+  bossDungeon: boolean;
+  fitnessPassport: boolean;
+  /** Mandatory security & account-deletion emails are always locked ON. */
+  security: true;
 }
 
 export interface QuietHoursConfig {
@@ -118,6 +147,7 @@ export interface QuietHoursConfig {
 export interface SmartNotificationPreferences {
   schemaVersion: 1;
   masterPushEnabled: boolean;
+  masterEmailEnabled: boolean;
   inAppEnabled: boolean;
   soundEnabled: boolean;
   reminderLeadMinutes: number;
@@ -126,6 +156,7 @@ export interface SmartNotificationPreferences {
   digest: DigestPreferences;
   antiSpam: AntiSpamPreferences;
   categories: Record<SmartNotificationCategory, CategoryChannelPreference>;
+  emailCategories: EmailCategoryPreferences;
   updatedAt: string;
 }
 
@@ -177,10 +208,18 @@ export interface SmartNotificationDispatchInput {
   targetSubId?: string | null;
   idempotencyKey: string;
   actorUid?: string | null;
+  actorName?: string | null;
+  highlightValue?: string | null;
   activeFeatureTab?: string | null;
   ttlSeconds?: number;
   xpAmount?: number;
   bypassSelfGuard?: boolean;
+  emailCategory?: EmailCategoryKey;
+  emailTemplateKey?: string;
+  sendEmail?: boolean;
+  mandatory?: boolean;
+  recipientEmail?: string | null;
+  recipientEmailVerified?: boolean;
   validateTarget?: () => Promise<boolean> | boolean;
   now?: Date;
 }

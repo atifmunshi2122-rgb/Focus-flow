@@ -283,6 +283,56 @@ export function computeDashboardGridSpans(
 }
 
 /**
+ * Decision 19 — Resolves the active DashboardLayoutConfig for a specific device tier
+ * (desktop, tablet, or mobile), keeping each tier strictly isolated while falling back
+ * cleanly to the legacy flat `dashboardLayout` when a device tier has not been customized.
+ */
+export function resolveDashboardLayoutForViewport(params: {
+  tier: 'desktop' | 'tablet' | 'mobile';
+  layoutsByViewport?: {
+    desktop?: DashboardLayoutConfig;
+    tablet?: DashboardLayoutConfig;
+    mobile?: DashboardLayoutConfig;
+  } | null;
+  legacyLayout?: DashboardLayoutConfig | null;
+}): DashboardLayoutConfig {
+  const { tier, layoutsByViewport, legacyLayout } = params;
+  const specific = layoutsByViewport?.[tier];
+  if (specific) {
+    return normalizeDashboardLayout(specific);
+  }
+  if (legacyLayout) {
+    return normalizeDashboardLayout(legacyLayout);
+  }
+  return normalizeDashboardLayout(
+    tier === 'mobile'
+      ? DASHBOARD_LAYOUT_PRESETS.focus_first.config
+      : DASHBOARD_LAYOUT_PRESETS.executive.config
+  );
+}
+
+/**
+ * Decision 19 — Updates ONLY the target viewport tier's layout without mutating other tiers.
+ */
+export function setDashboardLayoutForViewport(params: {
+  tier: 'desktop' | 'tablet' | 'mobile';
+  nextLayout: DashboardLayoutConfig;
+  currentMap?: {
+    desktop?: DashboardLayoutConfig;
+    tablet?: DashboardLayoutConfig;
+    mobile?: DashboardLayoutConfig;
+  } | null;
+}): {
+  desktop?: DashboardLayoutConfig;
+  tablet?: DashboardLayoutConfig;
+  mobile?: DashboardLayoutConfig;
+} {
+  const base = params.currentMap ? { ...params.currentMap } : {};
+  base[params.tier] = normalizeDashboardLayout(params.nextLayout);
+  return base;
+}
+
+/**
  * Formats a minute-of-day (0–1440) into a concise 12-hour clock label (e.g. "9:30 AM").
  */
 export function formatMinuteOfDay(minute: number): string {

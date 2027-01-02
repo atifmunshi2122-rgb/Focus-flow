@@ -267,21 +267,78 @@ html[data-reduced-motion='true'] *::after {
 }
 
 html[data-high-contrast='true'] {
-  --ff-border-color: color-mix(in oklab, var(--ff-text-primary) 35%, transparent);
-  --ff-border-strong: color-mix(in oklab, var(--ff-text-primary) 60%, transparent);
-  --ff-text-muted: color-mix(in oklab, var(--ff-text-primary) 78%, transparent);
+  --ff-border-color: color-mix(in oklab, var(--ff-text-primary) 55%, transparent);
+  --ff-border-strong: color-mix(in oklab, var(--ff-text-primary) 85%, transparent);
+  --ff-text-muted: color-mix(in oklab, var(--ff-text-primary) 88%, transparent);
+  --ff-text-secondary: var(--ff-text-primary);
 }
 
 html[data-touch-friendly='true'] button,
 html[data-touch-friendly='true'] a[role='button'],
+html[data-touch-friendly='true'] [role='tab'],
+html[data-touch-friendly='true'] [role='switch'],
 html[data-touch-friendly='true'] input[type='checkbox'],
+html[data-touch-friendly='true'] input[type='radio'],
 html[data-touch-friendly='true'] select {
   min-height: 44px;
+  min-width: 44px;
 }
 
 html[data-enhanced-focus='true'] :focus-visible {
-  outline: 2px solid var(--ff-accent) !important;
+  outline: 3px solid var(--ff-accent) !important;
   outline-offset: 2px !important;
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--ff-bg-primary) 80%, transparent), 0 0 0 7px color-mix(in oklab, var(--ff-accent) 45%, transparent);
+}
+
+html[data-dyslexia-font='true'] body {
+  font-family: 'OpenDyslexic', 'Lexend', 'Comic Sans MS', 'Trebuchet MS', system-ui, sans-serif;
+  letter-spacing: 0.03em;
+  word-spacing: 0.08em;
+}
+
+html[data-a11y-scaled='true'] body,
+html {
+  font-size: calc(16px * var(--ff-a11y-font-scale, 1));
+  line-height: calc(1.5 * var(--ff-a11y-line-height-scale, 1));
+}
+
+html[data-color-blind='protanopia'] {
+  --ff-success: #0ea5e9;
+  --ff-danger: #eab308;
+  --ff-warning: #f97316;
+}
+
+html[data-color-blind='deuteranopia'] {
+  --ff-success: #0284c7;
+  --ff-danger: #d97706;
+  --ff-warning: #ca8a04;
+}
+
+html[data-color-blind='tritanopia'] {
+  --ff-success: #0d9488;
+  --ff-danger: #dc2626;
+  --ff-warning: #db2777;
+}
+
+html[data-non-color-indicators='true'] [data-tone='success']::before,
+html[data-non-color-indicators='true'] [data-tone='warning']::before,
+html[data-non-color-indicators='true'] [data-tone='danger']::before {
+  margin-right: 0.25rem;
+  font-weight: 700;
+}
+html[data-non-color-indicators='true'] [data-tone='success']::before { content: '✓'; }
+html[data-non-color-indicators='true'] [data-tone='warning']::before { content: '!'; }
+html[data-non-color-indicators='true'] [data-tone='danger']::before { content: '×'; }
+
+@media (max-width: 767px) {
+  html[data-one-handed='left'] .ff-app-shell main {
+    padding-right: 14%;
+    padding-bottom: 6.5rem;
+  }
+  html[data-one-handed='right'] .ff-app-shell main {
+    padding-left: 14%;
+    padding-bottom: 6.5rem;
+  }
 }
 
 /* ── FocusFlow Hunter System HUD Animations (GPU transform/opacity only) ── */

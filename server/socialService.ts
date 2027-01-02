@@ -964,6 +964,30 @@ export function sendChatMessage(
     reactionUsers: {},
   };
   db.studyChatMessages!.push(msg);
+
+  // Notify squad / room members (strict recipient isolation, skips sender & blocked users)
+  if (input.squadId) {
+    const members = (db.squadMembers || []).filter(
+      (m) => m.squadId === input.squadId && m.userId !== senderId
+    );
+    for (const member of members) {
+      if (isBlockedBetween(db, senderId, member.userId)) continue;
+      void smartNotificationService
+        .dispatchNotification({
+          ownerUid: member.userId,
+          actorUid: senderId,
+          actorName: msg.senderName,
+          category: 'social',
+          eventType: 'social_chat_message',
+          title: `New message in Study Squad`,
+          body: `${msg.senderName}: ${text.slice(0, 140)}`,
+          targetTab: 'social',
+          targetSubId: input.squadId,
+          idempotencyKey: `squad_msg:${msg.id}:${member.userId}`,
+        })
+        .catch(() => {});
+    }
+  }
   return msg;
 }
 

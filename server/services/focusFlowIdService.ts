@@ -167,6 +167,7 @@ export function isSyntheticOrGuestUid(uid: string): boolean {
   const lower = trimmed.toLowerCase();
   return (
     lower.startsWith('guest_') ||
+    lower.startsWith('gst_') ||
     lower.startsWith('demo_') ||
     lower.startsWith('anon_') ||
     lower.startsWith('anonymous_') ||
@@ -480,4 +481,90 @@ export async function exchangeFocusFlowIdForCustomToken(
       503
     );
   }
+}
+
+/**
+ * Revokes the caller's existing FocusFlow ID immediately so it can no longer sign in.
+ * Does NOT affect Google Login.
+ */
+export async function revokeFocusFlowIdForUid(
+  uid: string,
+  db: Firestore = getAdminFirestore()
+): Promise<{ revoked: boolean; previousFocusFlowId: string | null }> {
+  if (!uid || isSyntheticOrGuestUid(uid)) {
+    throw new FocusFlowIdServiceError('INVALID_UID', 'Authentication required.', 401);
+  }
+  const nowIso = new Date().toISOString();
+  return db.runTransaction(async (tx) => {
+    const userRef = db.collection(USERS_COLLECTION).doc(uid);
+    const userSnap = await tx.get(userRef);
+    const userData = userSnap.exists ? (userSnap.data() as UserFocusFlowDoc) : null;
+    const prevId = userData?.focusFlowId ?? null;
+    if (prevId) {
+      tx.set(
+        db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(prevId),
+        { status: 'revoked', revokedAt: nowIso },
+        { merge: true }
+      );
+    }
+    tx.set(userRef, { focusFlowIdStatus: 'revoked', updatedAt: nowIso }, { merge: true });
+    return { revoked: true, previousFocusFlowId: prevId };
+  });
+}
+
+/**
+ * Rotates the caller's FocusFlow ID to a brand-new unique 6-character ID,
+ * revoking the previous ID in the same Firestore transaction.
+ */
+export async function rotateFocusFlowIdForUid(
+  uid: string,
+  db: Firestore = getAdminFirestore()
+): Promise<{ focusFlowId: string; previousFocusFlowId: string | null; status: 'active' }> {
+  if (!uid || isSyntheticOrGuestUid(uid)) {
+    throw new FocusFlowIdServiceError('INVALID_UID', 'Authentication required.', 401);
+  }
+  const nowIso = new Date().toISOString();
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const candidate = generateFocusFlowIdCandidate();
+    try {
+      const result = await db.runTransaction(async (tx) => {
+        const userRef = db.collection(USERS_COLLECTION).doc(uid);
+        const idxRef = db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(candidate);
+        const [userSnap, idxSnap] = await Promise.all([tx.get(userRef), tx.get(idxRef)]);
+        if (idxSnap.exists) {
+          throw new Error('COLLISION');
+        }
+        const userData = userSnap.exists ? (userSnap.data() as UserFocusFlowDoc) : null;
+        const prevId = userData?.focusFlowId ?? null;
+        if (prevId) {
+          tx.set(
+            db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(prevId),
+            { status: 'revoked', revokedAt: nowIso },
+            { merge: true }
+          );
+        }
+        tx.create(idxRef, {
+          uid,
+          status: 'active',
+          createdAt: nowIso,
+        });
+        tx.set(
+          userRef,
+          {
+            focusFlowId: candidate,
+            focusFlowIdStatus: 'active',
+            focusFlowIdCreatedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+        return { focusFlowId: candidate, previousFocusFlowId: prevId, status: 'active' as const };
+      });
+      return result;
+    } catch (err) {
+      if (err instanceof Error && err.message === 'COLLISION') continue;
+      throw err;
+    }
+  }
+  throw new FocusFlowIdServiceError('GENERATION_EXHAUSTED', 'Unable to rotate FocusFlow ID. Please retry.', 503);
 }

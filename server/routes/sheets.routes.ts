@@ -182,6 +182,7 @@ function sendSheetsError(res: Response, err: unknown, fallbackMessage: string, d
 }
 
 sheetsRouter.post('/sheets/verify', asyncHandler(async (req: Request, res: Response) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -205,6 +206,7 @@ sheetsRouter.post('/sheets/verify', asyncHandler(async (req: Request, res: Respo
 }));
 
 sheetsRouter.post('/sheets/create-workbook', asyncHandler(async (req: Request, res: Response) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -219,6 +221,7 @@ sheetsRouter.post('/sheets/create-workbook', asyncHandler(async (req: Request, r
 }));
 
 sheetsRouter.post('/sheets/sync', asyncHandler(async (req: Request, res: Response) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -239,6 +242,7 @@ sheetsRouter.post('/sheets/sync', asyncHandler(async (req: Request, res: Respons
 }));
 
 sheetsRouter.post('/sheets/apply-formatting', asyncHandler(async (req: Request, res: Response) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -262,6 +266,7 @@ sheetsRouter.post('/sheets/apply-formatting', asyncHandler(async (req: Request, 
 }));
 
 sheetsRouter.post('/sheets/historical-resync', asyncHandler(async (req: Request, res: Response) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: 'Google authorization token header is required.', code: 'SHEETS_AUTH_REQUIRED' });
@@ -289,6 +294,7 @@ sheetsRouter.post('/sheets/historical-resync', asyncHandler(async (req: Request,
 }));
 
 sheetsRouter.post('/sheets/flush-queue', asyncHandler(async (req: Request, res: Response) => {
+  if (!requireAuthUser(req, res)) return;
   const { userId } = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {

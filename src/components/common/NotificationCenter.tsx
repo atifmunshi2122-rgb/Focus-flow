@@ -561,13 +561,29 @@ export const NotificationCenter: React.FC = () => {
 
                             <div className="flex items-center gap-2">
                               {item.source === 'server' && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSnoozeServerItem(item.id, '30m')}
-                                  className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
-                                >
-                                  Snooze 30m
-                                </button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSnoozeServerItem(item.id, '10m')}
+                                    className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                                  >
+                                    10m
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSnoozeServerItem(item.id, '30m')}
+                                    className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                                  >
+                                    30m
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSnoozeServerItem(item.id, 'tomorrow')}
+                                    className="text-[10px] text-[var(--ff-text-muted)] hover:text-[var(--ff-text-primary)]"
+                                  >
+                                    Tomorrow
+                                  </button>
+                                </div>
                               )}
                               <button
                                 type="button"
