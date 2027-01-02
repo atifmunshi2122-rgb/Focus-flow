@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   getAdminFirestore,
+  hasServiceAccountCredentials,
   lookupFirebaseUserWithServiceAccount,
   revokeRefreshTokensWithServiceAccount,
 } from '../firebaseAdmin.js';
@@ -112,6 +113,7 @@ const memEvents = new Map<string, SecurityEventRecord[]>();
 export class SecurityPrivacyService {
   constructor(
     private readonly dbProvider: () => Firestore | null = () => {
+      if (!hasServiceAccountCredentials()) return null;
       try {
         return getAdminFirestore();
       } catch {

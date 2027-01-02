@@ -7091,6 +7091,7 @@ var init_emailNotificationService = __esm({
     defaultMemoryOutbox = /* @__PURE__ */ new Map();
     EmailNotificationService = class {
       constructor(dbProvider = () => {
+        if (!hasServiceAccountCredentials()) return null;
         try {
           return getAdminFirestore();
         } catch {
@@ -7575,16 +7576,17 @@ var init_smartNotificationService = __esm({
           mandatory: isMandatory,
           emailCategory: resolvedEmailCategory
         });
-        if (wantsEmail && resolvedEmailTemplate && (decision.allowEmail || isMandatory)) {
+        if (wantsEmail && resolvedEmailTemplate && (decision.allowEmail || isMandatory) && (this.useFirestore || Boolean(input.recipientEmail))) {
           void (async () => {
             try {
               let toEmail = input.recipientEmail ?? null;
               let emailVerified = Boolean(input.recipientEmailVerified);
-              if (!toEmail) {
+              if (!toEmail && hasServiceAccountCredentials()) {
                 const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
                 toEmail = authUser?.email ?? null;
                 emailVerified = Boolean(authUser?.emailVerified);
               }
+              if (!toEmail) return;
               await emailNotificationService.sendEmail({
                 ownerUid,
                 toEmail,
@@ -47150,6 +47152,7 @@ var memSessions = /* @__PURE__ */ new Map();
 var memEvents = /* @__PURE__ */ new Map();
 var SecurityPrivacyService = class {
   constructor(dbProvider = () => {
+    if (!hasServiceAccountCredentials()) return null;
     try {
       return getAdminFirestore();
     } catch {
