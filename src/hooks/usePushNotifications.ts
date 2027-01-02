@@ -25,8 +25,11 @@ export function usePushNotifications() {
       const status = await fetchPushDeviceStatus();
       setIsRegistered(status.enabled);
       setDeviceCount(status.deviceCount);
-    } catch {
-      // Ignore network errors on passive check
+      if (status.error && status.errorCode !== 'AUTH_REQUIRED') {
+        setError(status.error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check push device status.');
     }
   }, [supported]);
 
@@ -112,8 +115,8 @@ export function usePushNotifications() {
     setError(null);
     try {
       const res = await sendTestPushNotification();
-      if (!res.success) {
-        setError(res.error || 'Failed to send test push');
+      if (!res.success || res.delivered <= 0) {
+        setError(res.error || 'No device received the test notification.');
         return false;
       }
       return true;
