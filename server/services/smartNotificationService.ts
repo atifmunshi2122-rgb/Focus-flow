@@ -193,23 +193,22 @@ export class SmartNotificationService {
       emailCategory: resolvedEmailCategory,
     });
 
-    // Independent Email Delivery Channel (NEVER conflated with FCM push!)
+    // Independent Email Delivery Channel (awaited safely so serverless runtimes do not drop it!)
     if (
       wantsEmail &&
       resolvedEmailTemplate &&
       (decision.allowEmail || isMandatory) &&
       (this.useFirestore || Boolean(input.recipientEmail))
     ) {
-      void (async () => {
-        try {
-          let toEmail = input.recipientEmail ?? null;
-          let emailVerified = Boolean(input.recipientEmailVerified);
-          if (!toEmail && hasServiceAccountCredentials()) {
-            const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
-            toEmail = authUser?.email ?? null;
-            emailVerified = Boolean(authUser?.emailVerified);
-          }
-          if (!toEmail) return;
+      try {
+        let toEmail = input.recipientEmail ?? null;
+        let emailVerified = Boolean(input.recipientEmailVerified);
+        if (!toEmail && hasServiceAccountCredentials()) {
+          const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
+          toEmail = authUser?.email ?? null;
+          emailVerified = Boolean(authUser?.emailVerified);
+        }
+        if (toEmail) {
           await emailNotificationService.sendEmail({
             ownerUid,
             toEmail,
@@ -230,10 +229,15 @@ export class SmartNotificationService {
             categoryEmailEnabled: decision.allowEmail,
             now,
           });
-        } catch {
-          // Email channel failure must never break in-app or push channels
         }
-      })();
+      } catch (err) {
+        // Email channel failure must never break in-app or push channels
+        console.warn('[SmartNotification] Email dispatch failed:', {
+          uidSuffix: ownerUid.slice(-6),
+          eventType,
+          error: err instanceof Error ? err.message : 'email_dispatch_failed',
+        });
+      }
     }
 
     // Atomic claim before any persistence/push (prevents concurrent duplicate dispatch)

@@ -61,11 +61,17 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
   }, []);
 
   const persistSmartPrefs = async (next: SmartNotificationPreferences) => {
+    const previous = smartPrefs;
     setSmartPrefs(next);
     setSavingSmartPrefs(true);
+    setLocalMsg(null);
     try {
       const idToken = await getFirebaseIdToken().catch(() => null);
-      if (!idToken) return;
+      if (!idToken) {
+        setSmartPrefs(previous);
+        showTransientLocalMsg('Could not save notification preferences: please sign in again.');
+        return;
+      }
       const res = await fetch('/api/notifications/preferences', {
         method: 'PUT',
         headers: {
@@ -74,12 +80,26 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
         },
         body: JSON.stringify(next),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { preferences?: SmartNotificationPreferences };
-        if (data.preferences) {
-          setSmartPrefs(normalizeSmartNotificationPreferences(data.preferences));
-        }
+      if (!res.ok) {
+        setSmartPrefs(previous);
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        showTransientLocalMsg(
+          errData.error || `Failed to save notification preferences (HTTP ${res.status}). Reverted.`
+        );
+        return;
       }
+      const data = (await res.json()) as { preferences?: SmartNotificationPreferences };
+      if (data.preferences) {
+        setSmartPrefs(normalizeSmartNotificationPreferences(data.preferences));
+      }
+      showTransientLocalMsg('Notification preferences saved.');
+    } catch (err) {
+      setSmartPrefs(previous);
+      showTransientLocalMsg(
+        err instanceof Error
+          ? `Failed to save preferences: ${err.message}. Reverted.`
+          : 'Network error saving notification preferences. Reverted.'
+      );
     } finally {
       setSavingSmartPrefs(false);
     }

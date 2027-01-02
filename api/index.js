@@ -7838,16 +7838,15 @@ var init_smartNotificationService = __esm({
           emailCategory: resolvedEmailCategory
         });
         if (wantsEmail && resolvedEmailTemplate && (decision.allowEmail || isMandatory) && (this.useFirestore || Boolean(input.recipientEmail))) {
-          void (async () => {
-            try {
-              let toEmail = input.recipientEmail ?? null;
-              let emailVerified = Boolean(input.recipientEmailVerified);
-              if (!toEmail && hasServiceAccountCredentials()) {
-                const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
-                toEmail = authUser?.email ?? null;
-                emailVerified = Boolean(authUser?.emailVerified);
-              }
-              if (!toEmail) return;
+          try {
+            let toEmail = input.recipientEmail ?? null;
+            let emailVerified = Boolean(input.recipientEmailVerified);
+            if (!toEmail && hasServiceAccountCredentials()) {
+              const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
+              toEmail = authUser?.email ?? null;
+              emailVerified = Boolean(authUser?.emailVerified);
+            }
+            if (toEmail) {
               await emailNotificationService.sendEmail({
                 ownerUid,
                 toEmail,
@@ -7868,9 +7867,14 @@ var init_smartNotificationService = __esm({
                 categoryEmailEnabled: decision.allowEmail,
                 now
               });
-            } catch {
             }
-          })();
+          } catch (err) {
+            console.warn("[SmartNotification] Email dispatch failed:", {
+              uidSuffix: ownerUid.slice(-6),
+              eventType,
+              error: err instanceof Error ? err.message : "email_dispatch_failed"
+            });
+          }
         }
         const claimRes = await this.claimEventForDispatch(
           ownerUid,
