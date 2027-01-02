@@ -33,6 +33,17 @@ export interface EnvironmentDetectionParams {
 
 export const PRODUCTION_PROJECT_ID = 'focus-flow-by-atif';
 export const PRODUCTION_DATABASE_ID = '(default)';
+export const KNOWN_PRODUCTION_PROJECT_IDS = new Set<string>([
+  PRODUCTION_PROJECT_ID,
+  'focus-flow-by-atif',
+  'seismic-codex-m01dl',
+  'gen-lang-client-0390447756',
+]);
+
+export function isKnownProductionProjectId(projectId: string | null | undefined): boolean {
+  if (!projectId) return false;
+  return KNOWN_PRODUCTION_PROJECT_IDS.has(projectId.trim());
+}
 
 /**
  * Detects the deployment tier with strict precedence:
@@ -286,27 +297,14 @@ export function resolveFirebaseConfiguration(
       };
     }
 
-    // Safety Gate: Ensure Preview does NOT point to the Production project or database
-    if (
-      projectId === PRODUCTION_PROJECT_ID ||
-      projectId === 'focus-flow-by-atif' ||
-      projectId === 'seismic-codex-m01dl' ||
-      projectId === 'gen-lang-client-0390447756'
-    ) {
+    // Safety Gate: Evaluate complete (projectId, databaseId) identity.
+    // Permit '(default)' when projectId is a dedicated non-production staging project;
+    // reject any known Production project regardless of database ID.
+    if (isKnownProductionProjectId(projectId)) {
       return {
         config: null,
         error: new Error(
-          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firebase Project (${projectId}). Preview must use a dedicated Staging Firebase Project.`
-        ),
-        tier: 'preview',
-      };
-    }
-
-    if (databaseId === PRODUCTION_DATABASE_ID) {
-      return {
-        config: null,
-        error: new Error(
-          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use the Production Firestore Database (${PRODUCTION_DATABASE_ID}). Preview must use a dedicated Staging Firestore Database.`
+          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firebase Project (${projectId}) / Firestore Database (${databaseId}). Preview must use a dedicated Staging Firebase Project.`
         ),
         tier: 'preview',
       };

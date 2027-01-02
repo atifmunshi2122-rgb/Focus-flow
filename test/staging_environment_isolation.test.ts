@@ -272,28 +272,39 @@ describe('Vercel Environment Precedence & Safe Staging Isolation Matrix', () => 
     }
   });
 
-  it('Backend — resolveFirestoreDatabaseId mirrors Vercel environment rules', () => {
+  it('Backend — resolveFirestoreDatabaseId mirrors Vercel environment rules (project+database identity)', () => {
     const origVercel = process.env.VERCEL;
     const origVercelEnv = process.env.VERCEL_ENV;
     const origDb = process.env.VITE_FIREBASE_DATABASE_ID;
+    const origProj = process.env.FIREBASE_PROJECT_ID;
+    const origViteProj = process.env.VITE_FIREBASE_PROJECT_ID;
 
     try {
       // 1. Preview on Vercel without DB -> fails closed
       process.env.VERCEL = '1';
       process.env.VERCEL_ENV = 'preview';
+      process.env.FIREBASE_PROJECT_ID = 'focus-flow-staging';
+      process.env.VITE_FIREBASE_PROJECT_ID = 'focus-flow-staging';
       delete process.env.VITE_FIREBASE_DATABASE_ID;
 
       assert.throws(() => {
         resolveFirestoreDatabaseId();
       }, /PREVIEW_STAGING_CONFIG_MISSING/);
 
-      // 2. Preview on Vercel with production DB -> throws safety violation
+      // 2. Preview on Vercel with '(default)' on a dedicated STAGING project -> ALLOWED
       process.env.VITE_FIREBASE_DATABASE_ID = PRODUCTION_DATABASE_ID;
+      assert.equal(resolveFirestoreDatabaseId(), PRODUCTION_DATABASE_ID);
+
+      // 3. Preview on Vercel with '(default)' on Production project -> REJECTED
+      process.env.FIREBASE_PROJECT_ID = PRODUCTION_PROJECT_ID;
+      process.env.VITE_FIREBASE_PROJECT_ID = PRODUCTION_PROJECT_ID;
       assert.throws(() => {
         resolveFirestoreDatabaseId();
       }, /STAGING_DATA_SAFETY_VIOLATION/);
 
-      // 3. Preview on Vercel with staging DB -> resolves cleanly
+      // 4. Preview on Vercel with named staging DB on staging project -> ALLOWED
+      process.env.FIREBASE_PROJECT_ID = 'focus-flow-staging';
+      process.env.VITE_FIREBASE_PROJECT_ID = 'focus-flow-staging';
       process.env.VITE_FIREBASE_DATABASE_ID = 'staging-named-database';
       assert.equal(resolveFirestoreDatabaseId(), 'staging-named-database');
     } finally {
@@ -303,7 +314,54 @@ describe('Vercel Environment Precedence & Safe Staging Isolation Matrix', () => 
       else delete process.env.VERCEL_ENV;
       if (origDb !== undefined) process.env.VITE_FIREBASE_DATABASE_ID = origDb;
       else delete process.env.VITE_FIREBASE_DATABASE_ID;
+      if (origProj !== undefined) process.env.FIREBASE_PROJECT_ID = origProj;
+      else delete process.env.FIREBASE_PROJECT_ID;
+      if (origViteProj !== undefined) process.env.VITE_FIREBASE_PROJECT_ID = origViteProj;
+      else delete process.env.VITE_FIREBASE_PROJECT_ID;
     }
+  });
+
+  it('Frontend Preview — allows (default) on focus-flow-staging, rejects all known Production projects and missing config', () => {
+    const baseEnv = {
+      VITE_FIREBASE_API_KEY: 'AIzaTestStagingKey',
+      VITE_FIREBASE_AUTH_DOMAIN: 'focus-flow-staging.firebaseapp.com',
+      VITE_FIREBASE_PROJECT_ID: 'focus-flow-staging',
+      VITE_FIREBASE_DATABASE_ID: '(default)',
+    };
+
+    // 1. focus-flow-staging + (default) -> ALLOWED with isStagingIsolated=true
+    const ok = resolveFirebaseConfiguration(baseEnv, 'preview');
+    assert.equal(ok.error, null);
+    assert.equal(ok.tier, 'preview');
+    assert.equal(ok.config?.projectId, 'focus-flow-staging');
+    assert.equal(ok.config?.firestoreDatabaseId, '(default)');
+    assert.equal(ok.config?.isStagingIsolated, true);
+
+    // 2. All known Production projects + (default) -> REJECTED
+    for (const prodId of ['focus-flow-by-atif', 'seismic-codex-m01dl', 'gen-lang-client-0390447756']) {
+      const blocked = resolveFirebaseConfiguration(
+        { ...baseEnv, VITE_FIREBASE_PROJECT_ID: prodId },
+        'preview'
+      );
+      assert.equal(blocked.config, null);
+      assert.match(blocked.error?.message || '', /STAGING_DATA_SAFETY_VIOLATION/);
+    }
+
+    // 3. Missing database ID -> REJECTED
+    const missingDb = resolveFirebaseConfiguration(
+      { ...baseEnv, VITE_FIREBASE_DATABASE_ID: '' },
+      'preview'
+    );
+    assert.equal(missingDb.config, null);
+    assert.match(missingDb.error?.message || '', /PREVIEW_STAGING_CONFIG_MISSING/);
+
+    // 4. Missing project ID -> REJECTED
+    const missingProj = resolveFirebaseConfiguration(
+      { ...baseEnv, VITE_FIREBASE_PROJECT_ID: '' },
+      'preview'
+    );
+    assert.equal(missingProj.config, null);
+    assert.match(missingProj.error?.message || '', /PREVIEW_STAGING_CONFIG_MISSING/);
   });
 
   it('Hostname Mismatch — Preview subdomain running VERCEL_ENV=production fails closed', () => {
