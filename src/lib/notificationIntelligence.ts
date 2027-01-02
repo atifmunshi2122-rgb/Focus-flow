@@ -160,6 +160,10 @@ export function generateDigestSummary(params: {
   const cutoff = now.getTime() - lookbackMs;
 
   let total = 0;
+  let missedCount = 0;
+  let studyRevisionCount = 0;
+  let rpgAchievementCount = 0;
+
   for (const n of notifications) {
     if (!n || isNotificationExpired(n, now)) continue;
     if (!prefs.categories[n.category]?.inApp) continue;
@@ -167,6 +171,15 @@ export function generateDigestSummary(params: {
     if (Number.isFinite(createdMs) && createdMs < cutoff) continue;
     countsByCategory[n.category] += 1;
     total += 1;
+    if (!n.read && (n.eventType.includes('deadline') || n.eventType.includes('reminder') || n.eventType.includes('overdue'))) {
+      missedCount += 1;
+    }
+    if (n.category === 'study' && (n.eventType.includes('revision') || n.eventType.includes('syllabus'))) {
+      studyRevisionCount += 1;
+    }
+    if (n.category === 'rpg' && (n.eventType.includes('achievement') || n.eventType.includes('badge') || n.eventType.includes('level') || n.eventType.includes('rank'))) {
+      rpgAchievementCount += 1;
+    }
   }
 
   if (total === 0) {
@@ -177,10 +190,15 @@ export function generateDigestSummary(params: {
     .filter(([, count]) => count > 0)
     .map(([cat, count]) => `${cat}: ${count}`);
 
+  const extras: string[] = [];
+  if (prefs.digest.missedReminders && missedCount > 0) extras.push(`${missedCount} missed reminders`);
+  if (prefs.digest.studyRevisionSummary && studyRevisionCount > 0) extras.push(`${studyRevisionCount} study/revision updates`);
+  if (prefs.digest.rpgAchievementsSummary && rpgAchievementCount > 0) extras.push(`${rpgAchievementCount} RPG milestones`);
+
   return {
     eligible: true,
     title: kind === 'daily' ? 'Daily FocusFlow Digest' : 'Weekly Productivity Digest',
-    body: `${total} update${total === 1 ? '' : 's'} (${summaryParts.join(', ')}).`,
+    body: `${total} update${total === 1 ? '' : 's'} (${summaryParts.join(', ')})${extras.length ? ` · ${extras.join(' · ')}` : ''}.`,
     countsByCategory,
   };
 }

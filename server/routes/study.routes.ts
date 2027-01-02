@@ -1,3 +1,4 @@
+import { smartNotificationService } from '../services/smartNotificationService.js';
 import {
   Router,
   asyncHandler,
@@ -307,6 +308,54 @@ studyRouter.post('/study/topics', asyncHandler(async (req: Request, res: Respons
       rowIndex,
     });
     await dbService.flush();
+    const justCompletedChapter = Boolean(topicRecord.theory) && !existingTopic?.theory;
+    if (justCompletedChapter) {
+      void smartNotificationService
+        .dispatchNotification({
+          ownerUid: userId,
+          category: 'study',
+          eventType: 'study_chapter_completed',
+          title: 'Chapter Completed',
+          body: `You completed ${topicRecord.subtopic} (${topicRecord.subjectCode}).`,
+          severity: 'success',
+          targetTab: 'study',
+          targetSubId: topicRecord.subjectCode,
+          idempotencyKey: `study_ch:${topicRecord.id}:done`,
+          bypassSelfGuard: true,
+        })
+        .catch(() => {});
+
+      const subjectTopics = dbService.getStudyTopics(userId, topicRecord.subjectCode);
+      if (subjectTopics.length > 0) {
+        const doneCount = subjectTopics.filter((t) => Boolean(t.theory)).length;
+        const pct = Math.floor((doneCount / subjectTopics.length) * 100);
+        for (const threshold of [25, 50, 75, 100] as const) {
+          if (pct >= threshold) {
+            void smartNotificationService
+              .dispatchNotification({
+                ownerUid: userId,
+                category: 'study',
+                eventType: `study_syllabus_${threshold}`,
+                title:
+                  threshold === 100
+                    ? `100% Syllabus Completed — ${topicRecord.subjectCode}!`
+                    : `${threshold}% Syllabus Milestone — ${topicRecord.subjectCode}`,
+                body:
+                  threshold === 100
+                    ? `Congratulations! You finished 100% of your syllabus for ${topicRecord.subjectCode} (${doneCount}/${subjectTopics.length} topics).`
+                    : `Great momentum! You reached ${threshold}% completion in ${topicRecord.subjectCode} (${doneCount}/${subjectTopics.length} topics).`,
+                highlightValue: `${threshold}% Complete`,
+                severity: 'success',
+                targetTab: 'study',
+                targetSubId: topicRecord.subjectCode,
+                idempotencyKey: `study_syllabus_ms:${topicRecord.subjectCode}:${threshold}`,
+                bypassSelfGuard: true,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    }
     res.json(topicRecord);
   } catch (err) {
     res.status(500).json({ error: 'Database persistence failed' });

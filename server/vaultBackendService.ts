@@ -2107,6 +2107,7 @@ export class VaultBackendService {
           .dispatchNotification({
             ownerUid: updated.requestedByUid,
             actorUid: updated.rejectedByUid,
+            actorName: updated.rejectedByName || 'Your partner',
             category: 'finance',
             eventType: 'couple_vault_withdrawal_rejected',
             title: 'Vault Withdrawal Rejected',
@@ -2213,21 +2214,23 @@ export class VaultBackendService {
       tx.set(vaultRef.collection('activity').doc(actId), activity, { merge: false });
       tx.update(vaultRef, { updatedAt: nowIso });
 
-      return updated;
-    }).then((updated) => {
-      if (updated.rejectedByUid && updated.requestedByUid !== updated.rejectedByUid) {
+      return { updated, memberUids: vault.memberUids };
+    }).then(({ updated, memberUids }) => {
+      const recipients = (memberUids || []).filter((uid: string) => uid && uid !== updated.cancelledByUid);
+      for (const recipientUid of recipients) {
         void smartNotificationService
           .dispatchNotification({
-            ownerUid: updated.requestedByUid,
-            actorUid: updated.rejectedByUid,
+            ownerUid: recipientUid,
+            actorUid: updated.cancelledByUid,
+            actorName: updated.requestedByName || 'Your partner',
             category: 'finance',
-            eventType: 'couple_vault_withdrawal_rejected',
-            title: 'Vault Withdrawal Rejected',
-            body: `${updated.rejectedByName || 'Your partner'} declined your Couple Vault withdrawal request.`,
-            severity: 'danger',
+            eventType: 'couple_vault_withdrawal_cancelled',
+            title: 'Vault Withdrawal Cancelled',
+            body: `${updated.requestedByName || 'Your partner'} cancelled their Couple Vault withdrawal request.`,
+            severity: 'info',
             targetTab: 'vaults',
             targetSubId: vaultId,
-            idempotencyKey: `vault_wdr_rej:${updated.id}`,
+            idempotencyKey: `vault_wdr_cancel:${updated.id}:${recipientUid}`,
           })
           .catch(() => {});
       }

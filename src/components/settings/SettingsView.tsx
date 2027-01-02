@@ -66,6 +66,9 @@ import {
 } from 'lucide-react';
 import type { SettingsCategory, CategoryMeta } from './settingsCategories.ts';
 import { SETTINGS_CATEGORIES } from './settingsCategories.ts';
+import { AboutArchitecturePanel } from './AboutArchitecturePanel.tsx';
+import { PrivacySecurityCenter } from './PrivacySecurityCenter.tsx';
+import { PersonalizationStudioPanel } from './PersonalizationStudioPanel.tsx';
 
 export type { SettingsCategory, CategoryMeta };
 export { SETTINGS_CATEGORIES };
@@ -379,10 +382,15 @@ export const SettingsView: React.FC = () => {
     return loaded;
   });
 
-  const toggleA11yPref = (key: keyof AccessibilityPreferences) => {
-    const next: AccessibilityPreferences = { ...a11yPrefs, [key]: !a11yPrefs[key] };
+  const updateA11yPrefs = (patch: Partial<AccessibilityPreferences>) => {
+    const next: AccessibilityPreferences = { ...a11yPrefs, ...patch };
     setA11yPrefs(next);
     saveAccessibilityPrefs(next);
+    void updateSettings({ accessibilityPrefs: next as unknown as Record<string, unknown> }).catch(() => {});
+  };
+
+  const toggleA11yPref = (key: 'reducedMotionOverride' | 'highContrastMode' | 'touchFriendlyTargets' | 'enhancedFocusRings' | 'dyslexiaFont' | 'nonColorIndicators' | 'hapticsEnabled') => {
+    updateA11yPrefs({ [key]: !a11yPrefs[key] });
   };
   const factor = getIntensityFactor(intensity);
 
@@ -1033,36 +1041,7 @@ export const SettingsView: React.FC = () => {
                 transition={{ duration: MOTION_DURATION.card * Math.max(0.5, factor || 0.01) }}
                 className="space-y-6"
               >
-                <ThemeCard className="space-y-4">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
-                    <LayoutDashboard className="w-4 h-4 text-[var(--ff-accent-text)]" />
-                    <span>Dashboard Layout &amp; Card Personalization</span>
-                  </div>
-                  <p className="text-xs text-[var(--ff-text-secondary)] leading-relaxed">
-                    Choose an executive layout preset or customize which metrics appear on your main command center.
-                  </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                    {[
-                      { id: 'executive', title: 'Executive Balanced', desc: 'Equal distribution of focus metrics and financial cashflow.' },
-                      { id: 'focus_first', title: 'Focus First', desc: 'Prioritizes Pomodoro streaks, tasks, and productivity milestones.' },
-                      { id: 'finance_pulse', title: 'Finance Pulse', desc: 'Elevates cashflow, upcoming bills, and envelope budget caps.' },
-                      { id: 'minimal', title: 'Minimal Brief', desc: 'Compact headline metrics with reduced visual density.' },
-                    ].map((preset) => (
-                      <div
-                        key={preset.id}
-                        className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1"
-                      >
-                        <span className="text-xs font-bold text-[var(--ff-text-primary)] block">
-                          {preset.title}
-                        </span>
-                        <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                          {preset.desc}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </ThemeCard>
+                <PersonalizationStudioPanel onOpenThemeStudio={() => setActiveCategory('appearance')} />
               </motion.div>
             )}
 
@@ -1716,43 +1695,7 @@ export const SettingsView: React.FC = () => {
                 transition={{ duration: MOTION_DURATION.card * Math.max(0.5, factor || 0.01) }}
                 className="space-y-6"
               >
-                <ThemeCard className="space-y-4">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
-                    <ShieldCheck className="w-4 h-4 text-[var(--ff-accent-text)]" />
-                    <span>Security &amp; Multi-Tenant Isolation Status</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">RSA-SHA256 Token Auth</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        Server-side signature verification against Google public x509 certs.
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">Sliding-Window Rate Limiting</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        Throttles API requests to 300 req/min per IP to prevent brute-force attacks.
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">Console Log Sanitization</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        Tokens, passwords, and payment identifiers are automatically redacted.
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1">
-                      <span className="font-bold text-[var(--ff-text-primary)] block">Subcollection Isolation</span>
-                      <span className="text-[11px] text-[var(--ff-text-muted)] block">
-                        Cloud Firestore rules enforce strict user-level boundaries across all 15 collections.
-                      </span>
-                    </div>
-                  </div>
-                </ThemeCard>
-
+                <PrivacySecurityCenter onOpenDataExport={() => setActiveCategory('backup')} />
                 {AI_FEATURES_ENABLED && <SonGeminiControlCenter />}
               </motion.div>
             )}
@@ -1900,11 +1843,30 @@ export const SettingsView: React.FC = () => {
                         {
                           key: 'enhancedFocusRings',
                           title: 'High-Contrast Focus Rings',
-                          desc: 'Always-visible :focus-visible outlines for full keyboard-only navigation.',
+                          desc: 'Always-visible dual-ring :focus-visible outlines for keyboard-only navigation.',
                         },
-                      ] as Array<{ key: keyof AccessibilityPreferences; title: string; desc: string }>
+                        {
+                          key: 'dyslexiaFont',
+                          title: 'Dyslexia-Friendly Typography',
+                          desc: 'Enables wider letter/word spacing and accessible sans-serif letterforms.',
+                        },
+                        {
+                          key: 'nonColorIndicators',
+                          title: 'Non-Color Status Indicators',
+                          desc: 'Adds crisp symbol cues (✓ / ! / ×) alongside color badges.',
+                        },
+                        {
+                          key: 'hapticsEnabled',
+                          title: 'Haptic Feedback',
+                          desc: 'Subtle vibration cues on supported mobile browsers (auto-muted under reduced motion).',
+                        },
+                      ] as Array<{
+                        key: 'reducedMotionOverride' | 'highContrastMode' | 'touchFriendlyTargets' | 'enhancedFocusRings' | 'dyslexiaFont' | 'nonColorIndicators' | 'hapticsEnabled';
+                        title: string;
+                        desc: string;
+                      }>
                     ).map((item) => {
-                      const enabled = a11yPrefs[item.key];
+                      const enabled = Boolean(a11yPrefs[item.key]);
                       return (
                         <button
                           key={item.key}
@@ -1934,6 +1896,72 @@ export const SettingsView: React.FC = () => {
                       );
                     })}
                   </div>
+
+                  {/* Text Scaling, Color-Blind Mode, One-Handed Mode & Live Preview */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 text-xs">
+                    <label className="p-3 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1.5 block">
+                      <span className="font-semibold text-[var(--ff-text-primary)] block">
+                        Font Scale ({Math.round(a11yPrefs.fontScale * 100)}%)
+                      </span>
+                      <input
+                        type="range"
+                        min={0.9}
+                        max={1.35}
+                        step={0.05}
+                        value={a11yPrefs.fontScale}
+                        onChange={(e) => updateA11yPrefs({ fontScale: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </label>
+                    <label className="p-3 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1.5 block">
+                      <span className="font-semibold text-[var(--ff-text-primary)] block">
+                        Line Spacing ({a11yPrefs.lineHeightScale.toFixed(2)}×)
+                      </span>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={1.5}
+                        step={0.05}
+                        value={a11yPrefs.lineHeightScale}
+                        onChange={(e) => updateA11yPrefs({ lineHeightScale: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </label>
+                    <label className="p-3 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1.5 block">
+                      <span className="font-semibold text-[var(--ff-text-primary)] block">Color-Blind Mode</span>
+                      <select
+                        value={a11yPrefs.colorBlindMode}
+                        onChange={(e) => updateA11yPrefs({ colorBlindMode: e.target.value as AccessibilityPreferences['colorBlindMode'] })}
+                        className="w-full rounded-lg border border-[var(--ff-border-color)] bg-[var(--ff-surface)] px-2 py-1.5"
+                      >
+                        <option value="none">Default Palette</option>
+                        <option value="protanopia">Protanopia Friendly</option>
+                        <option value="deuteranopia">Deuteranopia Friendly</option>
+                        <option value="tritanopia">Tritanopia Friendly</option>
+                      </select>
+                    </label>
+                    <label className="p-3 rounded-xl border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] space-y-1.5 block">
+                      <span className="font-semibold text-[var(--ff-text-primary)] block">One-Handed Mode</span>
+                      <select
+                        value={a11yPrefs.oneHandedMode}
+                        onChange={(e) => updateA11yPrefs({ oneHandedMode: e.target.value as AccessibilityPreferences['oneHandedMode'] })}
+                        className="w-full rounded-lg border border-[var(--ff-border-color)] bg-[var(--ff-surface)] px-2 py-1.5"
+                      >
+                        <option value="off">Off (Full Width)</option>
+                        <option value="left">Left-Handed Reach</option>
+                        <option value="right">Right-Handed Reach</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl border border-[var(--ff-accent-border)] bg-[var(--ff-surface-elevated)] space-y-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--ff-accent)]">
+                      Live Accessibility Preview
+                    </div>
+                    <p style={{ fontSize: `${Math.round(a11yPrefs.fontScale * 14)}px`, lineHeight: 1.45 * a11yPrefs.lineHeightScale }}>
+                      FocusFlow stays clear, readable, and effortless to navigate across keyboard, touch, and screen readers.
+                    </p>
+                  </div>
                 </ThemeCard>
               </motion.div>
             )}
@@ -1948,40 +1976,7 @@ export const SettingsView: React.FC = () => {
                 transition={{ duration: MOTION_DURATION.card * Math.max(0.5, factor || 0.01) }}
                 className="space-y-6"
               >
-                <ThemeCard className="space-y-4">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--ff-text-muted)]">
-                    <Info className="w-4 h-4 text-[var(--ff-accent-text)]" />
-                    <span>FocusFlow &amp; Finance Platform Overview</span>
-                  </div>
-
-                  <div className="space-y-2 text-xs text-[var(--ff-text-secondary)] leading-relaxed">
-                    <p>
-                      <strong>Version:</strong> v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'unknown'} (Production Release Baseline)
-                    </p>
-                    <p>
-                      <strong>Architecture:</strong> 100% deterministic, zero-AI software engine. Powered by React 19, TypeScript 5, Tailwind CSS v4, Motion, Cloud Firestore, Express security proxy, and Google Sheets API v4.
-                    </p>
-                    <p>
-                      <strong>Technical Guides:</strong>
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-[11px] pt-1">
-                      {[
-                        'README.md',
-                        'CHANGELOG.md',
-                        'RELEASE_PROCESS.md',
-                        'BACKUP_RECOVERY_GUIDE.md',
-                        'MAINTENANCE_GUIDE.md',
-                        'DATABASE_MIGRATION_GUIDE.md',
-                        'INCIDENT_RESPONSE_GUIDE.md',
-                        'SYSTEM_ARCHITECTURE.md',
-                      ].map((doc) => (
-                        <span key={doc} className="p-2 rounded border border-[var(--ff-border-color)] bg-[var(--ff-surface-subtle)] truncate">
-                          {doc}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </ThemeCard>
+                <AboutArchitecturePanel />
               </motion.div>
             )}
           </AnimatePresence>

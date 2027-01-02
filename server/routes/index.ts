@@ -31,6 +31,7 @@ import {
   focusFlowIdPublicRouter,
   focusFlowIdOwnerRouter,
 } from './focusFlowId.routes.js';
+import { accountPrivacyRouter } from './accountPrivacy.routes.js';
 
 export const apiRouter = Router();
 
@@ -53,6 +54,7 @@ apiRouter.use(achievementPassportOwnerRouter);
 
 // Modular domain feature routers
 apiRouter.use(authRouter);
+apiRouter.use(accountPrivacyRouter);
 apiRouter.use(focusFlowIdOwnerRouter);
 apiRouter.use(focusRouter);
 apiRouter.use(financeRouter);

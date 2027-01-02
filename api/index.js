@@ -5286,7 +5286,7 @@ async function createCustomTokenWithServiceAccount(uid) {
     creds.privateKey
   );
 }
-async function lookupFirebaseUserWithServiceAccount(uid) {
+async function getIdentityToolkitAccessToken() {
   const creds = requireActiveServiceAccountCreds();
   const nowSec = Math.floor(Date.now() / 1e3);
   const assertion = signRs256Jwt(
@@ -5314,15 +5314,67 @@ async function lookupFirebaseUserWithServiceAccount(uid) {
   if (!tokenData.access_token) {
     throw new Error("OAuth token response missing access_token");
   }
+  return { accessToken: tokenData.access_token, projectId: creds.projectId };
+}
+async function deleteFirebaseUserWithServiceAccount(uid) {
+  const { accessToken, projectId } = await getIdentityToolkitAccessToken();
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/accounts:delete`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({ localId: uid })
+    }
+  );
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    if (bodyText.includes("USER_NOT_FOUND")) {
+      return { deleted: true, alreadyMissing: true };
+    }
+    throw new Error(`Identity Toolkit delete failed (${res.status})`);
+  }
+  return { deleted: true, alreadyMissing: false };
+}
+async function revokeRefreshTokensWithServiceAccount(uid) {
+  const { accessToken, projectId } = await getIdentityToolkitAccessToken();
+  const revokedAtSec = Math.floor(Date.now() / 1e3);
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/accounts:update`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({
+        localId: uid,
+        validSince: String(revokedAtSec)
+      })
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Identity Toolkit token revocation failed (${res.status})`);
+  }
+  return { revokedAtSec };
+}
+async function lookupFirebaseUserWithServiceAccount(uid) {
+  const { accessToken, projectId } = await getIdentityToolkitAccessToken();
   const lookupRes = await fetch(
     `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
-      creds.projectId
+      projectId
     )}/accounts:lookup`,
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${tokenData.access_token}`
+        Authorization: `Bearer ${accessToken}`
       },
       body: JSON.stringify({ localId: [uid] })
     }
@@ -5337,6 +5389,7 @@ async function lookupFirebaseUserWithServiceAccount(uid) {
     uid: user.localId || uid,
     disabled: Boolean(user.disabled),
     email: user.email,
+    emailVerified: Boolean(user.emailVerified),
     displayName: user.displayName,
     photoURL: user.photoUrl,
     providerData: Array.isArray(user.providerUserInfo) ? user.providerUserInfo.map((p) => ({ providerId: String(p.providerId || "") })) : []
@@ -5925,6 +5978,7 @@ function createDefaultSmartNotificationPreferences(timezone = "Asia/Kolkata") {
   return {
     schemaVersion: 1,
     masterPushEnabled: false,
+    masterEmailEnabled: true,
     inAppEnabled: true,
     soundEnabled: true,
     reminderLeadMinutes: 30,
@@ -5947,13 +6001,14 @@ function createDefaultSmartNotificationPreferences(timezone = "Asia/Kolkata") {
       groupLowPriority: true
     },
     categories: {
-      study: { inApp: true, push: false },
-      focus: { inApp: true, push: false },
-      rpg: { inApp: true, push: false },
-      fitness: { inApp: true, push: false },
-      finance: { inApp: true, push: false },
-      social: { inApp: true, push: false }
+      study: { inApp: true, push: false, email: true },
+      focus: { inApp: true, push: false, email: true },
+      rpg: { inApp: true, push: false, email: true },
+      fitness: { inApp: true, push: false, email: true },
+      finance: { inApp: true, push: false, email: true },
+      social: { inApp: true, push: false, email: true }
     },
+    emailCategories: { ...DEFAULT_EMAIL_CATEGORIES },
     updatedAt: (/* @__PURE__ */ new Date(0)).toISOString()
   };
 }
@@ -5968,10 +6023,22 @@ function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
       if (entry && typeof entry === "object") {
         categories[cat] = {
           inApp: typeof entry.inApp === "boolean" ? entry.inApp : base.categories[cat].inApp,
-          push: typeof entry.push === "boolean" ? entry.push : base.categories[cat].push
+          push: typeof entry.push === "boolean" ? entry.push : base.categories[cat].push,
+          email: typeof entry.email === "boolean" ? entry.email : base.categories[cat].email
         };
       }
     }
+  }
+  const emailCategories = { ...DEFAULT_EMAIL_CATEGORIES };
+  if (r.emailCategories && typeof r.emailCategories === "object") {
+    const ec = r.emailCategories;
+    Object.keys(DEFAULT_EMAIL_CATEGORIES).forEach((k) => {
+      if (k === "security") {
+        emailCategories.security = true;
+      } else if (typeof ec[k] === "boolean") {
+        emailCategories[k] = ec[k];
+      }
+    });
   }
   const qh = r.quietHours;
   const startHour = qh && typeof qh.startHour === "number" && Number.isInteger(qh.startHour) && qh.startHour >= 0 && qh.startHour <= 23 ? qh.startHour : base.quietHours.startHour;
@@ -5979,6 +6046,7 @@ function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
   return {
     schemaVersion: 1,
     masterPushEnabled: typeof r.masterPushEnabled === "boolean" ? r.masterPushEnabled : base.masterPushEnabled,
+    masterEmailEnabled: typeof r.masterEmailEnabled === "boolean" ? r.masterEmailEnabled : base.masterEmailEnabled,
     inAppEnabled: typeof r.inAppEnabled === "boolean" ? r.inAppEnabled : base.inAppEnabled,
     soundEnabled: typeof r.soundEnabled === "boolean" ? r.soundEnabled : base.soundEnabled,
     reminderLeadMinutes: typeof r.reminderLeadMinutes === "number" && r.reminderLeadMinutes >= 5 && r.reminderLeadMinutes <= 1440 ? Math.round(r.reminderLeadMinutes) : base.reminderLeadMinutes,
@@ -6001,6 +6069,7 @@ function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
       groupLowPriority: typeof r.antiSpam?.groupLowPriority === "boolean" ? r.antiSpam.groupLowPriority : base.antiSpam.groupLowPriority
     },
     categories,
+    emailCategories,
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
   };
 }
@@ -6030,19 +6099,25 @@ function isWithinQuietHours2(prefs, now = /* @__PURE__ */ new Date()) {
   }
   return hour >= startHour || hour < endHour;
 }
-function evaluateNotificationDelivery(prefs, category, now = /* @__PURE__ */ new Date()) {
-  const catPref = prefs.categories[category] ?? { inApp: true, push: false };
+function evaluateNotificationDelivery(prefs, category, now = /* @__PURE__ */ new Date(), options) {
+  const isCriticalMandatory = Boolean(options?.mandatory) || options?.priority === "critical";
+  if (isCriticalMandatory) {
+    return { allowInApp: true, allowPush: true, allowEmail: true };
+  }
+  const catPref = prefs.categories[category] ?? { inApp: true, push: false, email: true };
   const allowInApp = prefs.inAppEnabled && catPref.inApp;
+  const emailCatEnabled = options?.emailCategory ? prefs.emailCategories?.[options.emailCategory] !== false : true;
+  const allowEmail = prefs.masterEmailEnabled && catPref.email !== false && emailCatEnabled;
   if (!prefs.masterPushEnabled) {
-    return { allowInApp, allowPush: false, reason: "master_push_disabled" };
+    return { allowInApp, allowPush: false, allowEmail, reason: "master_push_disabled" };
   }
   if (!catPref.push) {
-    return { allowInApp, allowPush: false, reason: "category_push_disabled" };
+    return { allowInApp, allowPush: false, allowEmail, reason: "category_push_disabled" };
   }
   if (isWithinQuietHours2(prefs, now)) {
-    return { allowInApp, allowPush: false, reason: "quiet_hours" };
+    return { allowInApp, allowPush: false, allowEmail, reason: "quiet_hours" };
   }
-  return { allowInApp, allowPush: true };
+  return { allowInApp, allowPush: true, allowEmail };
 }
 function buildNotificationDeepLink(targetTab, targetSubId) {
   const cleanTab = (targetTab || "dashboard").replace(/[^a-zA-Z0-9_-]/g, "");
@@ -6076,7 +6151,7 @@ function mapLegacyCategoryToSmart(legacyCategory) {
       return "study";
   }
 }
-var SMART_NOTIFICATION_CATEGORIES;
+var SMART_NOTIFICATION_CATEGORIES, DEFAULT_EMAIL_CATEGORIES, EVENT_CHANNEL_POLICY;
 var init_notificationPreferences = __esm({
   "src/lib/notificationPreferences.ts"() {
     SMART_NOTIFICATION_CATEGORIES = [
@@ -6087,6 +6162,71 @@ var init_notificationPreferences = __esm({
       "finance",
       "social"
     ];
+    DEFAULT_EMAIL_CATEGORIES = {
+      messages: true,
+      coupleVault: true,
+      studySquad: true,
+      xpMilestones: true,
+      missions: true,
+      syllabus: true,
+      achievements: true,
+      streaks: true,
+      bossDungeon: true,
+      fitnessPassport: true,
+      security: true
+    };
+    EVENT_CHANNEL_POLICY = {
+      // Messages
+      personal_message: { category: "social", emailCategory: "messages", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "personal_message" },
+      social_chat_message: { category: "social", emailCategory: "studySquad", inApp: true, push: true, email: false, priority: "normal" },
+      // Couple Vault
+      couple_vault_deposit: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      couple_vault_expense: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      couple_vault_settlement: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      couple_vault_withdrawal_requested: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      couple_vault_withdrawal_approved: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      couple_vault_withdrawal_rejected: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      couple_vault_withdrawal_cancelled: { category: "finance", emailCategory: "coupleVault", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "couple_vault_event" },
+      // Study Squad
+      squad_invite: { category: "social", emailCategory: "studySquad", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "study_squad_event" },
+      squad_member_update: { category: "social", emailCategory: "studySquad", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "study_squad_event" },
+      squad_activity_important: { category: "social", emailCategory: "studySquad", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "study_squad_event" },
+      // XP (ordinary gain = no email & grouped low priority; milestones/level up = email)
+      rpg_xp_earned: { category: "rpg", inApp: true, push: false, email: false, priority: "low" },
+      rpg_xp_milestone: { category: "rpg", emailCategory: "xpMilestones", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "xp_milestone" },
+      rpg_level_up: { category: "rpg", emailCategory: "achievements", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "level_up" },
+      rpg_rank_up: { category: "rpg", emailCategory: "achievements", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "rank_up" },
+      // Missions
+      mission_special_new: { category: "rpg", emailCategory: "missions", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "mission_special_new" },
+      mission_limited_new: { category: "rpg", emailCategory: "missions", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "mission_special_new" },
+      mission_daily_available: { category: "rpg", inApp: true, push: false, email: false, priority: "low" },
+      mission_completed: { category: "rpg", emailCategory: "missions", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "mission_completed" },
+      mission_reward_claimed: { category: "rpg", inApp: true, push: true, email: false, priority: "low" },
+      mission_deadline_24h: { category: "rpg", emailCategory: "missions", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "mission_deadline_24h" },
+      // Syllabus & Study Progress
+      study_chapter_completed: { category: "study", inApp: true, push: true, email: false, priority: "normal" },
+      study_syllabus_25: { category: "study", emailCategory: "syllabus", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "syllabus_milestone" },
+      study_syllabus_50: { category: "study", emailCategory: "syllabus", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "syllabus_milestone" },
+      study_syllabus_75: { category: "study", emailCategory: "syllabus", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "syllabus_milestone" },
+      study_syllabus_100: { category: "study", emailCategory: "syllabus", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "syllabus_milestone" },
+      study_goal_completed: { category: "study", emailCategory: "syllabus", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "study_goal_completed" },
+      // Achievements & Badges
+      rpg_badge_unlocked: { category: "rpg", emailCategory: "achievements", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "achievement_badge" },
+      // Streaks (7, 30, 100 days)
+      streak_milestone_7: { category: "focus", emailCategory: "streaks", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "streak_milestone" },
+      streak_milestone_30: { category: "focus", emailCategory: "streaks", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "streak_milestone" },
+      streak_milestone_100: { category: "focus", emailCategory: "streaks", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "streak_milestone" },
+      // Boss & Dungeon
+      rpg_boss_defeated: { category: "rpg", emailCategory: "bossDungeon", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "boss_defeated" },
+      rpg_dungeon_completed: { category: "rpg", emailCategory: "bossDungeon", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "dungeon_completed" },
+      // Fitness Passport
+      fitness_passport_rare: { category: "fitness", emailCategory: "fitnessPassport", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "fitness_passport_stamp" },
+      fitness_passport_epic: { category: "fitness", emailCategory: "fitnessPassport", inApp: true, push: true, email: true, priority: "normal", emailTemplateKey: "fitness_passport_stamp" },
+      fitness_passport_legendary: { category: "fitness", emailCategory: "fitnessPassport", inApp: true, push: true, email: true, priority: "high", emailTemplateKey: "fitness_passport_stamp" },
+      // Mandatory Security & Account Deletion (CANNOT be disabled)
+      security_alert: { category: "social", emailCategory: "security", inApp: true, push: true, email: true, mandatory: true, priority: "critical", emailTemplateKey: "security_alert" },
+      account_deletion_confirmation: { category: "social", emailCategory: "security", inApp: true, push: false, email: true, mandatory: true, priority: "critical", emailTemplateKey: "account_deletion_confirmation" }
+    };
   }
 });
 
@@ -6798,6 +6938,378 @@ var init_pushNotificationService = __esm({
   }
 });
 
+// server/services/emailNotificationService.ts
+import crypto6 from "crypto";
+function getEmailProviderConfig() {
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  const fromAddress = process.env.EMAIL_FROM?.trim() || null;
+  if (resendKey && fromAddress) {
+    return { provider: "resend", configured: true, fromAddress, missingEnv: [] };
+  }
+  const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
+  if (webhookUrl) {
+    return { provider: "webhook", configured: true, fromAddress: fromAddress || "noreply@focusflow.app", missingEnv: [] };
+  }
+  const missing = [];
+  if (!resendKey) missing.push("RESEND_API_KEY");
+  if (!fromAddress) missing.push("EMAIL_FROM");
+  return { provider: "unconfigured", configured: false, fromAddress: null, missingEnv: missing };
+}
+function escapeHtml(raw) {
+  return String(raw || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function isValidEmailAddress(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+function sanitizeAppUrl(url) {
+  const base = (process.env.APP_PUBLIC_URL || "https://focus-flow-by-atif.vercel.app").replace(/\/+$/, "");
+  if (!url) return base;
+  if (url.startsWith("/")) return `${base}${url}`;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.toString();
+  } catch {
+  }
+  return base;
+}
+function deterministicEmailId(ownerUid, idempotencyKey) {
+  return `eml_${crypto6.createHash("sha256").update(`${ownerUid}:${idempotencyKey}`).digest("hex").slice(0, 28)}`;
+}
+function renderEmailTemplate(templateKey, context) {
+  const safeLink = sanitizeAppUrl(context.deepLinkUrl);
+  const title = String(context.title || "FocusFlow Notification").trim();
+  const message = String(context.message || "").trim();
+  const category = String(context.categoryLabel || templateKey.replace(/_/g, " ")).trim();
+  const isSpecialSyllabus100 = templateKey === "syllabus_milestone" && /100%/.test(`${title} ${context.highlightValue || ""}`);
+  const subjectPrefix = templateKey === "security_alert" || templateKey === "account_deletion_confirmation" ? "[FocusFlow Security]" : isSpecialSyllabus100 ? "[Congratulations]" : "[FocusFlow]";
+  const subject = `${subjectPrefix} ${title}`.slice(0, 180);
+  const highlightBlock = context.highlightValue ? `<div style="margin:16px 0;padding:12px 16px;border-radius:10px;background:#1e293b;color:#38bdf8;font-size:18px;font-weight:700;">${escapeHtml(context.highlightValue)}</div>` : "";
+  const htmlBody = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#111827;border:1px solid #1f2937;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="padding:20px 24px;background:linear-gradient(135deg,#0f172a,#1e293b);border-bottom:1px solid #1f2937;">
+        <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#38bdf8;font-weight:700;">${escapeHtml(category)}</div>
+        <h1 style="margin:6px 0 0;font-size:20px;color:#f8fafc;">${escapeHtml(title)}</h1>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px;">
+        <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#cbd5e1;">${escapeHtml(message)}</p>
+        ${highlightBlock}
+        ${context.actorName ? `<p style="margin:8px 0 0;font-size:12px;color:#94a3b8;">Triggered by: ${escapeHtml(context.actorName)}</p>` : ""}
+        <div style="margin-top:24px;">
+          <a href="${escapeHtml(safeLink)}" style="display:inline-block;padding:10px 18px;background:#0ea5e9;color:#0f172a;text-decoration:none;border-radius:8px;font-weight:700;font-size:13px;">Open in FocusFlow</a>
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 24px;border-top:1px solid #1f2937;font-size:11px;color:#64748b;">
+        ${templateKey === "security_alert" || templateKey === "account_deletion_confirmation" ? "This is a mandatory FocusFlow security notice and cannot be disabled through notification preferences." : "You are receiving this email based on your FocusFlow notification preferences. Manage preferences in Settings \u2192 Notifications."}
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const textBody = [
+    `${category.toUpperCase()}: ${title}`,
+    "",
+    message,
+    context.highlightValue ? `Highlight: ${context.highlightValue}` : "",
+    context.actorName ? `Triggered by: ${context.actorName}` : "",
+    "",
+    `Open in FocusFlow: ${safeLink}`,
+    "",
+    templateKey === "security_alert" || templateKey === "account_deletion_confirmation" ? "Mandatory FocusFlow security notice." : "Manage preferences in Settings -> Notifications."
+  ].filter(Boolean).join("\n");
+  return { subject, htmlBody, textBody, deepLinkUrl: safeLink };
+}
+function createDefaultTransport() {
+  const cfg = getEmailProviderConfig();
+  if (!cfg.configured) {
+    return { provider: "unconfigured", from: null, transport: null };
+  }
+  if (cfg.provider === "resend") {
+    const apiKey = process.env.RESEND_API_KEY.trim();
+    return {
+      provider: "resend",
+      from: cfg.fromAddress,
+      transport: {
+        async send({ to, from, subject, html, text, idempotencyKey }) {
+          const res = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+              "Idempotency-Key": idempotencyKey
+            },
+            body: JSON.stringify({ from, to: [to], subject, html, text })
+          });
+          if (!res.ok) {
+            const errText = await res.text().catch(() => "");
+            throw new Error(`Resend API error ${res.status}: ${errText.slice(0, 200)}`);
+          }
+          const data = await res.json().catch(() => ({}));
+          return { messageId: data.id ?? null };
+        }
+      }
+    };
+  }
+  const webhookUrl = process.env.EMAIL_WEBHOOK_URL.trim();
+  const webhookSecret = process.env.EMAIL_WEBHOOK_SECRET?.trim();
+  return {
+    provider: "webhook",
+    from: cfg.fromAddress,
+    transport: {
+      async send({ to, from, subject, html, text, idempotencyKey }) {
+        const headers = {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey
+        };
+        if (webhookSecret) {
+          headers.Authorization = `Bearer ${webhookSecret}`;
+        }
+        const res = await fetch(webhookUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ from, to, subject, html, text, idempotencyKey })
+        });
+        if (!res.ok) {
+          throw new Error(`Email webhook error ${res.status}`);
+        }
+        const data = await res.json().catch(() => ({}));
+        return { messageId: data.messageId ?? data.id ?? null };
+      }
+    }
+  };
+}
+var defaultMemoryOutbox, EmailNotificationService, emailNotificationService;
+var init_emailNotificationService = __esm({
+  "server/services/emailNotificationService.ts"() {
+    init_firebaseAdmin();
+    defaultMemoryOutbox = /* @__PURE__ */ new Map();
+    EmailNotificationService = class {
+      constructor(dbProvider = () => {
+        try {
+          return getAdminFirestore();
+        } catch {
+          return null;
+        }
+      }, transportFactory = createDefaultTransport) {
+        this.dbProvider = dbProvider;
+        this.transportFactory = transportFactory;
+      }
+      async getOutboxRecord(ownerUid, id) {
+        const db = this.dbProvider();
+        if (!db) {
+          return defaultMemoryOutbox.get(`${ownerUid}:${id}`) ?? null;
+        }
+        const snap = await db.collection("users").doc(ownerUid).collection("email_outbox").doc(id).get();
+        return snap.exists ? snap.data() : null;
+      }
+      async saveOutboxRecord(rec) {
+        const db = this.dbProvider();
+        if (!db) {
+          defaultMemoryOutbox.set(`${rec.ownerUid}:${rec.id}`, { ...rec });
+          return;
+        }
+        await db.collection("users").doc(rec.ownerUid).collection("email_outbox").doc(rec.id).set(rec);
+      }
+      async sendEmail(input) {
+        const now = input.now ?? /* @__PURE__ */ new Date();
+        const nowIso = now.toISOString();
+        const mandatory = Boolean(input.mandatory);
+        const id = deterministicEmailId(input.ownerUid, input.idempotencyKey);
+        const { provider, from, transport } = this.transportFactory();
+        const existing = await this.getOutboxRecord(input.ownerUid, id);
+        if (existing && (existing.status === "sent" || existing.status === "sending")) {
+          return {
+            id,
+            status: existing.status,
+            provider: existing.provider,
+            deduped: true,
+            providerMessageId: existing.providerMessageId ?? null
+          };
+        }
+        const toEmail = (input.toEmail || "").trim().toLowerCase();
+        const rendered = renderEmailTemplate(input.templateKey, input.context);
+        if (!mandatory && (input.emailEnabled === false || input.categoryEmailEnabled === false)) {
+          const skipped = {
+            id,
+            ownerUid: input.ownerUid,
+            toEmail,
+            emailVerified: input.emailVerified,
+            templateKey: input.templateKey,
+            subject: rendered.subject,
+            htmlBody: rendered.htmlBody,
+            textBody: rendered.textBody,
+            deepLinkUrl: rendered.deepLinkUrl,
+            mandatory,
+            status: "skipped_preference",
+            provider,
+            idempotencyKey: input.idempotencyKey,
+            attemptCount: 0,
+            maxAttempts: 3,
+            createdAt: existing?.createdAt ?? nowIso,
+            updatedAt: nowIso
+          };
+          await this.saveOutboxRecord(skipped);
+          return { id, status: "skipped_preference", provider, deduped: false };
+        }
+        if (!isValidEmailAddress(toEmail) || !mandatory && !input.emailVerified) {
+          const skipped = {
+            id,
+            ownerUid: input.ownerUid,
+            toEmail,
+            emailVerified: input.emailVerified,
+            templateKey: input.templateKey,
+            subject: rendered.subject,
+            htmlBody: rendered.htmlBody,
+            textBody: rendered.textBody,
+            deepLinkUrl: rendered.deepLinkUrl,
+            mandatory,
+            status: "skipped_unverified",
+            provider,
+            idempotencyKey: input.idempotencyKey,
+            attemptCount: 0,
+            maxAttempts: 3,
+            lastError: !isValidEmailAddress(toEmail) ? "Invalid or missing recipient email address." : "Recipient email address is not verified.",
+            createdAt: existing?.createdAt ?? nowIso,
+            updatedAt: nowIso
+          };
+          await this.saveOutboxRecord(skipped);
+          return { id, status: "skipped_unverified", provider, deduped: false, error: skipped.lastError };
+        }
+        if (!transport || !from) {
+          const queued = {
+            id,
+            ownerUid: input.ownerUid,
+            toEmail,
+            emailVerified: input.emailVerified,
+            templateKey: input.templateKey,
+            subject: rendered.subject,
+            htmlBody: rendered.htmlBody,
+            textBody: rendered.textBody,
+            deepLinkUrl: rendered.deepLinkUrl,
+            mandatory,
+            status: "skipped_unconfigured",
+            provider: "unconfigured",
+            idempotencyKey: input.idempotencyKey,
+            attemptCount: 0,
+            maxAttempts: 3,
+            lastError: "Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).",
+            createdAt: existing?.createdAt ?? nowIso,
+            updatedAt: nowIso
+          };
+          await this.saveOutboxRecord(queued);
+          return { id, status: "skipped_unconfigured", provider: "unconfigured", deduped: false, error: queued.lastError };
+        }
+        const attemptCount = (existing?.attemptCount ?? 0) + 1;
+        const sendingRecord = {
+          id,
+          ownerUid: input.ownerUid,
+          toEmail,
+          emailVerified: input.emailVerified,
+          templateKey: input.templateKey,
+          subject: rendered.subject,
+          htmlBody: rendered.htmlBody,
+          textBody: rendered.textBody,
+          deepLinkUrl: rendered.deepLinkUrl,
+          mandatory,
+          status: "sending",
+          provider,
+          idempotencyKey: input.idempotencyKey,
+          attemptCount,
+          maxAttempts: 3,
+          createdAt: existing?.createdAt ?? nowIso,
+          updatedAt: nowIso
+        };
+        await this.saveOutboxRecord(sendingRecord);
+        try {
+          const delivered = await transport.send({
+            to: toEmail,
+            from,
+            subject: rendered.subject,
+            html: rendered.htmlBody,
+            text: rendered.textBody,
+            idempotencyKey: input.idempotencyKey
+          });
+          const sentRec = {
+            ...sendingRecord,
+            status: "sent",
+            providerMessageId: delivered.messageId,
+            sentAt: nowIso,
+            lastError: null,
+            nextRetryAt: null,
+            updatedAt: nowIso
+          };
+          await this.saveOutboxRecord(sentRec);
+          return {
+            id,
+            status: "sent",
+            provider,
+            deduped: false,
+            providerMessageId: delivered.messageId
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Email delivery failed";
+          const backoffMs = Math.min(36e5, 6e4 * Math.pow(3, Math.max(0, attemptCount - 1)));
+          const failedRec = {
+            ...sendingRecord,
+            status: attemptCount >= 3 ? "failed" : "queued",
+            lastError: msg.slice(0, 400),
+            nextRetryAt: attemptCount >= 3 ? null : new Date(now.getTime() + backoffMs).toISOString(),
+            updatedAt: nowIso
+          };
+          await this.saveOutboxRecord(failedRec);
+          return { id, status: failedRec.status, provider, deduped: false, error: failedRec.lastError };
+        }
+      }
+      async listOutbox(ownerUid, limitCount = 50) {
+        const db = this.dbProvider();
+        if (!db) {
+          return [...defaultMemoryOutbox.values()].filter((r) => r.ownerUid === ownerUid).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limitCount);
+        }
+        const snap = await db.collection("users").doc(ownerUid).collection("email_outbox").orderBy("createdAt", "desc").limit(Math.min(100, Math.max(1, limitCount))).get();
+        return snap.docs.map((d) => d.data());
+      }
+      async retryDueEmailsForUser(ownerUid, now = /* @__PURE__ */ new Date()) {
+        const rows = await this.listOutbox(ownerUid, 100);
+        const due = rows.filter(
+          (r) => r.status === "queued" && r.attemptCount < r.maxAttempts && (!r.nextRetryAt || r.nextRetryAt <= now.toISOString())
+        );
+        let retried = 0;
+        let sent = 0;
+        let failed = 0;
+        for (const row of due) {
+          retried++;
+          const res = await this.sendEmail({
+            ownerUid: row.ownerUid,
+            toEmail: row.toEmail,
+            emailVerified: row.emailVerified,
+            templateKey: row.templateKey,
+            context: {
+              title: row.subject.replace(/^\[[^\]]+\]\s*/, ""),
+              message: row.textBody.split("\n\n")[1] || row.textBody,
+              deepLinkUrl: row.deepLinkUrl
+            },
+            idempotencyKey: row.idempotencyKey,
+            mandatory: row.mandatory,
+            emailEnabled: true,
+            categoryEmailEnabled: true,
+            now
+          });
+          if (res.status === "sent") sent++;
+          else if (res.status === "failed" || res.status === "queued") failed++;
+        }
+        return { retried, sent, failed };
+      }
+    };
+    emailNotificationService = new EmailNotificationService();
+  }
+});
+
 // src/lib/notificationIntelligence.ts
 function resolveNotificationPriority(category, eventType, explicitPriority) {
   if (explicitPriority) return explicitPriority;
@@ -6900,6 +7412,9 @@ function generateDigestSummary(params) {
   const lookbackMs = (kind === "daily" ? 24 : 7 * 24) * 60 * 6e4;
   const cutoff = now.getTime() - lookbackMs;
   let total = 0;
+  let missedCount = 0;
+  let studyRevisionCount = 0;
+  let rpgAchievementCount = 0;
   for (const n of notifications) {
     if (!n || isNotificationExpired(n, now)) continue;
     if (!prefs.categories[n.category]?.inApp) continue;
@@ -6907,15 +7422,28 @@ function generateDigestSummary(params) {
     if (Number.isFinite(createdMs) && createdMs < cutoff) continue;
     countsByCategory[n.category] += 1;
     total += 1;
+    if (!n.read && (n.eventType.includes("deadline") || n.eventType.includes("reminder") || n.eventType.includes("overdue"))) {
+      missedCount += 1;
+    }
+    if (n.category === "study" && (n.eventType.includes("revision") || n.eventType.includes("syllabus"))) {
+      studyRevisionCount += 1;
+    }
+    if (n.category === "rpg" && (n.eventType.includes("achievement") || n.eventType.includes("badge") || n.eventType.includes("level") || n.eventType.includes("rank"))) {
+      rpgAchievementCount += 1;
+    }
   }
   if (total === 0) {
     return { eligible: false, reason: "no_items_in_window", title: "", body: "", countsByCategory };
   }
   const summaryParts = Object.entries(countsByCategory).filter(([, count]) => count > 0).map(([cat, count]) => `${cat}: ${count}`);
+  const extras = [];
+  if (prefs.digest.missedReminders && missedCount > 0) extras.push(`${missedCount} missed reminders`);
+  if (prefs.digest.studyRevisionSummary && studyRevisionCount > 0) extras.push(`${studyRevisionCount} study/revision updates`);
+  if (prefs.digest.rpgAchievementsSummary && rpgAchievementCount > 0) extras.push(`${rpgAchievementCount} RPG milestones`);
   return {
     eligible: true,
     title: kind === "daily" ? "Daily FocusFlow Digest" : "Weekly Productivity Digest",
-    body: `${total} update${total === 1 ? "" : "s"} (${summaryParts.join(", ")}).`,
+    body: `${total} update${total === 1 ? "" : "s"} (${summaryParts.join(", ")})${extras.length ? ` \xB7 ${extras.join(" \xB7 ")}` : ""}.`,
     countsByCategory
   };
 }
@@ -6925,12 +7453,18 @@ var init_notificationIntelligence = __esm({
 });
 
 // server/services/smartNotificationService.ts
-import crypto6 from "crypto";
+var smartNotificationService_exports = {};
+__export(smartNotificationService_exports, {
+  SmartNotificationService: () => SmartNotificationService,
+  smartNotificationService: () => smartNotificationService
+});
+import crypto7 from "crypto";
 var memoryPreferences, memoryNotifications, memoryDuplicatesPrevented, memoryHourlyPushBuckets, memoryNotificationClaims, memorySnoozeClaims, CLAIM_LEASE_MS, SmartNotificationService, smartNotificationService;
 var init_smartNotificationService = __esm({
   "server/services/smartNotificationService.ts"() {
     init_firebaseAdmin();
     init_pushNotificationService();
+    init_emailNotificationService();
     init_notificationPreferences();
     init_notificationIntelligence();
     init_dateTime2();
@@ -7007,7 +7541,7 @@ var init_smartNotificationService = __esm({
         return next;
       }
       buildDeterministicId(ownerUid, idempotencyKey) {
-        return `ntf_${crypto6.createHash("sha256").update(`${ownerUid}:${idempotencyKey}`).digest("hex").slice(0, 28)}`;
+        return `ntf_${crypto7.createHash("sha256").update(`${ownerUid}:${idempotencyKey}`).digest("hex").slice(0, 28)}`;
       }
       async dispatchNotification(input) {
         const { ownerUid, category, eventType, title, body, targetTab, targetSubId, idempotencyKey } = input;
@@ -7023,7 +7557,12 @@ var init_smartNotificationService = __esm({
         const notifId = this.buildDeterministicId(ownerUid, idempotencyKey.trim());
         const now = input.now ?? /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
-        const priority = resolveNotificationPriority(category, eventType, input.priority);
+        const policy = EVENT_CHANNEL_POLICY[eventType];
+        const priority = resolveNotificationPriority(category, eventType, input.priority ?? policy?.priority);
+        const isMandatory = Boolean(input.mandatory || policy?.mandatory || priority === "critical");
+        const resolvedEmailCategory = input.emailCategory ?? policy?.emailCategory;
+        const resolvedEmailTemplate = input.emailTemplateKey ?? policy?.emailTemplateKey;
+        const wantsEmail = Boolean(input.sendEmail ?? policy?.email ?? isMandatory) && Boolean(resolvedEmailTemplate);
         if (input.validateTarget) {
           const stillValid = await Promise.resolve(input.validateTarget()).catch(() => false);
           if (!stillValid) {
@@ -7031,7 +7570,45 @@ var init_smartNotificationService = __esm({
           }
         }
         const prefs = await this.getPreferences(ownerUid);
-        const decision = evaluateNotificationDelivery(prefs, category, now);
+        const decision = evaluateNotificationDelivery(prefs, category, now, {
+          priority,
+          mandatory: isMandatory,
+          emailCategory: resolvedEmailCategory
+        });
+        if (wantsEmail && resolvedEmailTemplate && (decision.allowEmail || isMandatory)) {
+          void (async () => {
+            try {
+              let toEmail = input.recipientEmail ?? null;
+              let emailVerified = Boolean(input.recipientEmailVerified);
+              if (!toEmail) {
+                const authUser = await lookupFirebaseUserWithServiceAccount(ownerUid).catch(() => null);
+                toEmail = authUser?.email ?? null;
+                emailVerified = Boolean(authUser?.emailVerified);
+              }
+              await emailNotificationService.sendEmail({
+                ownerUid,
+                toEmail,
+                emailVerified,
+                templateKey: resolvedEmailTemplate,
+                context: {
+                  title,
+                  message: body,
+                  ...input.actorName ? { actorName: input.actorName } : {},
+                  ...input.highlightValue ? { highlightValue: input.highlightValue } : {},
+                  categoryLabel: category.toUpperCase(),
+                  deepLinkUrl: buildNotificationDeepLink(targetTab, targetSubId),
+                  occurredAt: nowIso
+                },
+                idempotencyKey: `email:${idempotencyKey.trim()}`,
+                mandatory: isMandatory,
+                emailEnabled: prefs.masterEmailEnabled,
+                categoryEmailEnabled: decision.allowEmail,
+                now
+              });
+            } catch {
+            }
+          })();
+        }
         const claimRes = await this.claimEventForDispatch(
           ownerUid,
           notifId,
@@ -7453,7 +8030,7 @@ var init_smartNotificationService = __esm({
       async claimDueSnooze(ownerUid, notificationId, snoozeStamp, now = /* @__PURE__ */ new Date()) {
         const nowIso = now.toISOString();
         const leaseExpiresAt = new Date(now.getTime() + CLAIM_LEASE_MS).toISOString();
-        const attemptId = crypto6.randomUUID();
+        const attemptId = crypto7.randomUUID();
         const idempotencyKey = `snooze_fire:${notificationId}:${snoozeStamp}`;
         const claimId = this.buildDeterministicId(ownerUid, idempotencyKey);
         const evaluate = (notif2, existing2) => {
@@ -7833,7 +8410,7 @@ var init_smartNotificationService = __esm({
       async claimEventForDispatch(ownerUid, notifId, idempotencyKey, now = /* @__PURE__ */ new Date(), requiresInApp = true) {
         const nowIso = now.toISOString();
         const leaseExpiresAt = new Date(now.getTime() + CLAIM_LEASE_MS).toISOString();
-        const attemptId = crypto6.randomUUID();
+        const attemptId = crypto7.randomUUID();
         const evaluateExisting = (existing2) => {
           const inAppDone = !requiresInApp || existing2.inAppPersisted === true;
           if (existing2.state === "sent" && inAppDone) {
@@ -8048,7 +8625,7 @@ __export(vaultBackendService_exports, {
   resolveServiceAccount: () => resolveServiceAccount,
   vaultBackendService: () => vaultBackendService
 });
-import crypto7 from "crypto";
+import crypto8 from "crypto";
 import fs4 from "fs";
 import path4 from "path";
 function __setServiceAccountForTesting(sa) {
@@ -8283,7 +8860,7 @@ async function getGoogleOAuthAccessToken(sa) {
   const headerB64 = Buffer.from(JSON.stringify(header)).toString("base64url");
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const unsignedToken = `${headerB64}.${payloadB64}`;
-  const signer = crypto7.createSign("RSA-SHA256");
+  const signer = crypto8.createSign("RSA-SHA256");
   signer.update(unsignedToken);
   signer.end();
   const signature = signer.sign(sa.private_key, "base64url");
@@ -9371,7 +9948,7 @@ var init_vaultBackendService = __esm({
           );
         }
         const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
-        const settlementId = reqId ? `vstl_${crypto7.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}`;
+        const settlementId = reqId ? `vstl_${crypto8.createHash("sha256").update(`${vaultId}:${fromUser.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vstl_${Date.now()}_${crypto8.randomBytes(4).toString("hex")}`;
         const adminDb = getAdminFirestore();
         const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
         const settleRef = vaultRef.collection("settlements").doc(settlementId);
@@ -9449,7 +10026,7 @@ var init_vaultBackendService = __esm({
             notes,
             createdAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -9487,7 +10064,7 @@ var init_vaultBackendService = __esm({
           );
         }
         const reqId = typeof data.requestId === "string" && data.requestId.trim() ? data.requestId.trim().slice(0, 128) : void 0;
-        const withdrawalId = reqId ? `vwdr_${crypto7.createHash("sha256").update(`${vaultId}:${user.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vwdr_${Date.now()}_${crypto7.randomBytes(4).toString("hex")}`;
+        const withdrawalId = reqId ? `vwdr_${crypto8.createHash("sha256").update(`${vaultId}:${user.id}:${reqId}`).digest("hex").slice(0, 24)}` : `vwdr_${Date.now()}_${crypto8.randomBytes(4).toString("hex")}`;
         const adminDb = getAdminFirestore();
         const vaultRef = adminDb.collection("sharedVaults").doc(vaultId);
         const reqRef = vaultRef.collection("withdrawalRequests").doc(withdrawalId);
@@ -9545,7 +10122,7 @@ var init_vaultBackendService = __esm({
             updatedAt: nowIso,
             ...reqId ? { requestId: reqId } : {}
           };
-          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -9668,7 +10245,7 @@ var init_vaultBackendService = __esm({
             updatedAt: nowIso,
             ...actionReqId ? { approvalRequestId: actionReqId } : {}
           };
-          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -9769,7 +10346,7 @@ var init_vaultBackendService = __esm({
             ...rejectionReason ? { rejectionReason } : {},
             updatedAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -9795,6 +10372,7 @@ var init_vaultBackendService = __esm({
             void smartNotificationService.dispatchNotification({
               ownerUid: updated.requestedByUid,
               actorUid: updated.rejectedByUid,
+              actorName: updated.rejectedByName || "Your partner",
               category: "finance",
               eventType: "couple_vault_withdrawal_rejected",
               title: "Vault Withdrawal Rejected",
@@ -9865,7 +10443,7 @@ var init_vaultBackendService = __esm({
             cancelledAt: nowIso,
             updatedAt: nowIso
           };
-          const actId = `act_${Date.now()}_${crypto7.randomBytes(3).toString("hex")}`;
+          const actId = `act_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`;
           const activity = {
             id: actId,
             vaultId,
@@ -9884,20 +10462,22 @@ var init_vaultBackendService = __esm({
           tx.set(reqRef, updated, { merge: false });
           tx.set(vaultRef.collection("activity").doc(actId), activity, { merge: false });
           tx.update(vaultRef, { updatedAt: nowIso });
-          return updated;
-        }).then((updated) => {
-          if (updated.rejectedByUid && updated.requestedByUid !== updated.rejectedByUid) {
+          return { updated, memberUids: vault.memberUids };
+        }).then(({ updated, memberUids }) => {
+          const recipients = (memberUids || []).filter((uid) => uid && uid !== updated.cancelledByUid);
+          for (const recipientUid of recipients) {
             void smartNotificationService.dispatchNotification({
-              ownerUid: updated.requestedByUid,
-              actorUid: updated.rejectedByUid,
+              ownerUid: recipientUid,
+              actorUid: updated.cancelledByUid,
+              actorName: updated.requestedByName || "Your partner",
               category: "finance",
-              eventType: "couple_vault_withdrawal_rejected",
-              title: "Vault Withdrawal Rejected",
-              body: `${updated.rejectedByName || "Your partner"} declined your Couple Vault withdrawal request.`,
-              severity: "danger",
+              eventType: "couple_vault_withdrawal_cancelled",
+              title: "Vault Withdrawal Cancelled",
+              body: `${updated.requestedByName || "Your partner"} cancelled their Couple Vault withdrawal request.`,
+              severity: "info",
               targetTab: "vaults",
               targetSubId: vaultId,
-              idempotencyKey: `vault_wdr_rej:${updated.id}`
+              idempotencyKey: `vault_wdr_cancel:${updated.id}:${recipientUid}`
             }).catch(() => {
             });
           }
@@ -14880,6 +15460,43 @@ function awardAuthoritativeXP(db, userId, req) {
     }
   }
   profile.unlockedAchievementIds = Array.from(unlockedSet);
+  if (newlyUnlocked.length > 0 || profile.currentStreak && [7, 30, 100].includes(profile.currentStreak)) {
+    void Promise.resolve().then(() => (init_smartNotificationService(), smartNotificationService_exports)).then(({ smartNotificationService: smartNotificationService2 }) => {
+      for (const ach of newlyUnlocked) {
+        void smartNotificationService2.dispatchNotification({
+          ownerUid: userId,
+          category: "rpg",
+          eventType: "rpg_badge_unlocked",
+          title: `Achievement Unlocked: ${ach.title}`,
+          body: ach.description,
+          highlightValue: `+${ach.rewardXP} XP`,
+          severity: "success",
+          targetTab: "gamification",
+          targetSubId: ach.id,
+          idempotencyKey: `rpg_ach:${userId}:${ach.id}`,
+          bypassSelfGuard: true
+        }).catch(() => {
+        });
+      }
+      if (profile.currentStreak && [7, 30, 100].includes(profile.currentStreak)) {
+        const days = profile.currentStreak;
+        void smartNotificationService2.dispatchNotification({
+          ownerUid: userId,
+          category: "focus",
+          eventType: `streak_milestone_${days}`,
+          title: `${days}-Day Focus Streak Milestone!`,
+          body: `Incredible consistency! You hit a ${days}-day streak.`,
+          highlightValue: `${days} Days`,
+          severity: "success",
+          targetTab: "gamification",
+          idempotencyKey: `streak_ms:${userId}:${days}`,
+          bypassSelfGuard: true
+        }).catch(() => {
+        });
+      }
+    }).catch(() => {
+    });
+  }
   const xpAdded = createdTransactions.reduce((acc, t) => acc + t.amount, 0);
   const newLevel = profile.level;
   return {
@@ -15694,6 +16311,27 @@ function sendChatMessage(db, senderId, input) {
     reactionUsers: {}
   };
   db.studyChatMessages.push(msg);
+  if (input.squadId) {
+    const members = (db.squadMembers || []).filter(
+      (m) => m.squadId === input.squadId && m.userId !== senderId
+    );
+    for (const member of members) {
+      if (isBlockedBetween(db, senderId, member.userId)) continue;
+      void smartNotificationService.dispatchNotification({
+        ownerUid: member.userId,
+        actorUid: senderId,
+        actorName: msg.senderName,
+        category: "social",
+        eventType: "social_chat_message",
+        title: `New message in Study Squad`,
+        body: `${msg.senderName}: ${text.slice(0, 140)}`,
+        targetTab: "social",
+        targetSubId: input.squadId,
+        idempotencyKey: `squad_msg:${msg.id}:${member.userId}`
+      }).catch(() => {
+      });
+    }
+  }
   return msg;
 }
 function reactToChatMessage(db, userId, messageId, emoji) {
@@ -19090,7 +19728,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes/shared.ts
-import crypto13 from "crypto";
+import crypto14 from "crypto";
 
 // server/v18StorageService.ts
 init_firebaseAdmin();
@@ -21434,7 +22072,7 @@ async function ensureDriveProgressTrackerTab(spreadsheetId, accessToken, topics,
 }
 
 // server/appsScriptBridgeWorker.ts
-import crypto8 from "node:crypto";
+import crypto9 from "node:crypto";
 var AppsScriptBridgeError = class extends Error {
   constructor(message, status = 500, code = "APPS_SCRIPT_ERROR") {
     super(message);
@@ -21465,7 +22103,7 @@ function toCanonicalJson(data) {
   return JSON.stringify(canonicalizeJsonValue(data, true));
 }
 function computeAppsScriptHmac(canonicalString, secret) {
-  return crypto8.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
+  return crypto9.createHmac("sha256", secret).update(canonicalString, "utf8").digest("hex");
 }
 var KNOWN_TEST_SPREADSHEETS = /* @__PURE__ */ new Set([
   "FocusFlow Writeback Test",
@@ -21524,7 +22162,7 @@ async function dispatchAppsScriptWriteback(update, options = {}) {
     );
   }
   const timestamp = Date.now();
-  const nonce = crypto8.randomBytes(12).toString("hex");
+  const nonce = crypto9.randomBytes(12).toString("hex");
   const payloadData = {
     action: "write_cell",
     colLetter,
@@ -21632,10 +22270,10 @@ import { Router } from "express";
 
 // server/integrations/googleCalendarService.ts
 init_firebaseAdmin();
-import crypto10 from "crypto";
+import crypto11 from "crypto";
 
 // server/crypto.ts
-import crypto9 from "crypto";
+import crypto10 from "crypto";
 var ALGORITHM = "aes-256-gcm";
 var IV_LENGTH = 12;
 function resolveEncryptionKey() {
@@ -21644,7 +22282,7 @@ function resolveEncryptionKey() {
     if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
       return Buffer.from(envKey, "hex");
     }
-    return crypto9.createHash("sha256").update(envKey, "utf8").digest();
+    return crypto10.createHash("sha256").update(envKey, "utf8").digest();
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
@@ -21652,15 +22290,15 @@ function resolveEncryptionKey() {
     );
   }
   const fallbackSeed = "focusflow-development-integration-encryption-key-seed";
-  return crypto9.createHash("sha256").update(fallbackSeed, "utf8").digest();
+  return crypto10.createHash("sha256").update(fallbackSeed, "utf8").digest();
 }
 function encryptToken(plainText, customKey) {
   if (!plainText) {
     throw new Error("Cannot encrypt empty or null token");
   }
   const key = customKey || resolveEncryptionKey();
-  const iv = crypto9.randomBytes(IV_LENGTH);
-  const cipher = crypto9.createCipheriv(ALGORITHM, key, iv);
+  const iv = crypto10.randomBytes(IV_LENGTH);
+  const cipher = crypto10.createCipheriv(ALGORITHM, key, iv);
   let encrypted = cipher.update(plainText, "utf8", "hex");
   encrypted += cipher.final("hex");
   const tag = cipher.getAuthTag().toString("hex");
@@ -21677,7 +22315,7 @@ function decryptToken(payload, customKey) {
   const key = customKey || resolveEncryptionKey();
   const iv = Buffer.from(payload.iv, "hex");
   const tag = Buffer.from(payload.tag, "hex");
-  const decipher = crypto9.createDecipheriv(ALGORITHM, key, iv);
+  const decipher = crypto10.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(tag);
   let decrypted = decipher.update(payload.encrypted, "hex", "utf8");
   decrypted += decipher.final("utf8");
@@ -21786,7 +22424,7 @@ var GoogleCalendarService = class {
     }
     const { clientId, redirectUri: defaultRedirectUri } = this.getOAuthCredentials();
     const redirectUri = this.resolveValidatedRedirectUri(redirectUriOverride, defaultRedirectUri);
-    const stateId = crypto10.randomBytes(32).toString("hex");
+    const stateId = crypto11.randomBytes(32).toString("hex");
     const now = Date.now();
     const expiresAt = now + 10 * 60 * 1e3;
     await this.firestore.collection("oauth_states").doc(stateId).set({
@@ -22377,7 +23015,7 @@ ID: ${rev.id || d.id}`
       const description = `Priority: ${priority}
 Status: ${status}
 FocusFlow Task ID: ${task.id}`;
-      const checksum = crypto10.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
+      const checksum = crypto11.createHash("sha256").update(`${title}|${dueDateYmd}|${endDateYmd}|${status}|${priority}`).digest("hex");
       try {
         await upsertManagedEvent({
           linkKey: task.id,
@@ -22451,7 +23089,7 @@ Status: ${block.completed ? "Completed" : "Planned"}
 FocusFlow TimeBlock ID: ${block.id}`;
       const startIso = formatMinutesToIso(block.date, block.startMinute, userTimezone);
       const endIso = formatMinutesToIso(block.date, block.endMinute, userTimezone);
-      const checksum = crypto10.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
+      const checksum = crypto11.createHash("sha256").update(`${title}|${startIso}|${endIso}|${userTimezone}|${block.completed ? "1" : "0"}|${block.category || ""}`).digest("hex");
       const linkKey = `tb_${block.id}`;
       const existingLink = linkMap.get(linkKey) || linkMap.get(block.id);
       try {
@@ -22473,7 +23111,7 @@ FocusFlow TimeBlock ID: ${block.id}`;
     }
     for (const item of studyDeadlines) {
       const endDateYmd = addDays(item.dateYmd, 1);
-      const checksum = crypto10.createHash("sha256").update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`).digest("hex");
+      const checksum = crypto11.createHash("sha256").update(`${item.title}|${item.dateYmd}|${endDateYmd}|${item.description}`).digest("hex");
       try {
         await upsertManagedEvent({
           linkKey: item.sourceId,
@@ -22533,7 +23171,7 @@ var googleCalendarService = new GoogleCalendarService();
 // server/routes/googleCalendarOAuthCallback.ts
 init_security();
 var googleCalendarOAuthCallbackRouter = Router();
-function escapeHtml(value) {
+function escapeHtml2(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 function serializeJsString(value) {
@@ -22554,7 +23192,7 @@ googleCalendarOAuthCallbackRouter.get(
           <head><title>Google Calendar Authorization Failed</title></head>
           <body style="font-family: system-ui, sans-serif; text-align: center; padding: 40px;">
             <h2>Authorization Denied</h2>
-            <p>Google authorization error: ${escapeHtml(escapedErr)}</p>
+            <p>Google authorization error: ${escapeHtml2(escapedErr)}</p>
             <script>
               if (window.opener) {
                 window.opener.postMessage({ type: 'GOOGLE_CALENDAR_AUTH_ERROR', error: ${serializeJsString(escapedErr)} }, window.location.origin);
@@ -22602,7 +23240,7 @@ googleCalendarOAuthCallbackRouter.get(
           <head><title>Google Calendar Connection Failed</title></head>
           <body style="font-family: system-ui, sans-serif; text-align: center; padding: 40px;">
             <h2 style="color: #dc2626;">Connection Failed</h2>
-            <p>${escapeHtml(errMsg)}</p>
+            <p>${escapeHtml2(errMsg)}</p>
             <script>
               if (window.opener) {
                 window.opener.postMessage({ type: 'GOOGLE_CALENDAR_AUTH_ERROR', error: ${serializeJsString(errMsg)} }, window.location.origin);
@@ -23054,14 +23692,16 @@ pushRouter.get("/notifications/analytics", async (req, res) => {
 
 // server/routes/cronNotificationRoutes.ts
 init_pushNotificationService();
-import crypto11 from "node:crypto";
+init_emailNotificationService();
+init_firebaseAdmin();
+import crypto12 from "node:crypto";
 import { Router as Router4 } from "express";
 var cronNotificationRouter = Router4();
 function safeSecretEqual(candidate, expected) {
   if (!candidate || !expected) return false;
-  const candidateDigest = crypto11.createHash("sha256").update(candidate, "utf8").digest();
-  const expectedDigest = crypto11.createHash("sha256").update(expected, "utf8").digest();
-  return crypto11.timingSafeEqual(candidateDigest, expectedDigest);
+  const candidateDigest = crypto12.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto12.createHash("sha256").update(expected, "utf8").digest();
+  return crypto12.timingSafeEqual(candidateDigest, expectedDigest);
 }
 function verifyCronSecret(req, res) {
   const expectedSecret = process.env.CRON_SECRET?.trim();
@@ -23124,15 +23764,40 @@ var handleSnoozeCron = async (req, res) => {
     res.status(500).json({ error: msg });
   }
 };
+var handleEmailRetryCron = async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  if (!hasServiceAccountCredentials()) {
+    res.json({ success: true, retried: 0, sent: 0, failed: 0, skipped: "firestore_unconfigured" });
+    return;
+  }
+  const db = getAdminFirestore();
+  const usersSnap = await db.collection("users").limit(200).get();
+  let retried = 0;
+  let sent = 0;
+  let failed = 0;
+  for (const doc of usersSnap.docs) {
+    const r = await emailNotificationService.retryDueEmailsForUser(doc.id).catch(() => ({
+      retried: 0,
+      sent: 0,
+      failed: 0
+    }));
+    retried += r.retried;
+    sent += r.sent;
+    failed += r.failed;
+  }
+  res.json({ success: true, timestamp: (/* @__PURE__ */ new Date()).toISOString(), retried, sent, failed });
+};
 cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
 cronNotificationRouter.get("/cron/notifications/snooze", handleSnoozeCron);
 cronNotificationRouter.post("/cron/notifications/snooze", handleSnoozeCron);
+cronNotificationRouter.get("/cron/notifications/email-retry", handleEmailRetryCron);
+cronNotificationRouter.post("/cron/notifications/email-retry", handleEmailRetryCron);
 
 // server/routes/wellbeingConnect.ts
 init_firebaseAdmin();
 init_security();
-import crypto12 from "crypto";
+import crypto13 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
 import { Router as Router5 } from "express";
@@ -23238,7 +23903,7 @@ function normalizeConnectionCode(raw) {
 }
 function generateRandomConnectionCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto12.randomBytes(8);
+  const bytes = crypto13.randomBytes(8);
   let raw = "";
   for (let i = 0; i < 8; i++) {
     raw += alphabet[bytes[i] % alphabet.length];
@@ -23246,7 +23911,7 @@ function generateRandomConnectionCode() {
   return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 function hashDeviceToken(token) {
-  return crypto12.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+  return crypto13.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
 }
 function getAuthUser(req) {
   const auth = req.auth;
@@ -23511,7 +24176,7 @@ async function redeemConnectionCode(params) {
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
     return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
   }
-  const deviceToken = crypto12.randomBytes(32).toString("base64url");
+  const deviceToken = crypto13.randomBytes(32).toString("base64url");
   const tokenHash = hashDeviceToken(deviceToken);
   const tokenRecord = {
     tokenHash,
@@ -24096,6 +24761,22 @@ authRouter.put("/settings", asyncHandler(async (req, res, next) => {
       return;
     }
     settings.dashboardLayout = dashboardLayout;
+  }
+  for (const extraKey of [
+    "dashboardLayoutsByViewport",
+    "navigationPrefs",
+    "visualEffectsPrefs",
+    "accessibilityPrefs",
+    "moduleSyncSettings"
+  ]) {
+    const val = req.body[extraKey];
+    if (val !== void 0) {
+      if (typeof val !== "object" || val === null || Array.isArray(val)) {
+        res.status(400).json({ error: `Invalid ${extraKey} object` });
+        return;
+      }
+      settings[extraKey] = val;
+    }
   }
   if (notificationPrefs !== void 0) {
     if (typeof notificationPrefs !== "object" || notificationPrefs === null || Array.isArray(notificationPrefs)) {
@@ -28737,7 +29418,7 @@ focusRouter.post("/doomscroll-tax", asyncHandler(async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -29026,7 +29707,7 @@ init_unifiedFinanceLedger();
 // server/services/studentBudgetService.ts
 init_smartNotificationService();
 init_studentBudgetEngine();
-import crypto15 from "node:crypto";
+import crypto16 from "node:crypto";
 
 // server/repositories/studentBudgetRepository.ts
 init_firebaseAdmin();
@@ -29593,10 +30274,10 @@ var studentBudgetRepository = new StudentBudgetRepository();
 
 // server/services/studentBudgetService.ts
 function makeId(prefix) {
-  return `${prefix}_${crypto15.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  return `${prefix}_${crypto16.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 function hashPayload(payload) {
-  return crypto15.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  return crypto16.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 function getCurrentDateString(timezone = "Asia/Kolkata") {
   try {
@@ -35788,6 +36469,7 @@ gamificationRouter.post("/gamification/weekly-dungeon", asyncHandler(async (req,
 }));
 
 // server/routes/study.routes.ts
+init_smartNotificationService();
 var studyRouter = Router6();
 studyRouter.get("/study/tiers", (req, res) => {
   const { userId } = getAuth(req);
@@ -35974,6 +36656,45 @@ studyRouter.post("/study/topics", asyncHandler(async (req, res, next) => {
       rowIndex
     });
     await dbService.flush();
+    const justCompletedChapter = Boolean(topicRecord.theory) && !existingTopic?.theory;
+    if (justCompletedChapter) {
+      void smartNotificationService.dispatchNotification({
+        ownerUid: userId,
+        category: "study",
+        eventType: "study_chapter_completed",
+        title: "Chapter Completed",
+        body: `You completed ${topicRecord.subtopic} (${topicRecord.subjectCode}).`,
+        severity: "success",
+        targetTab: "study",
+        targetSubId: topicRecord.subjectCode,
+        idempotencyKey: `study_ch:${topicRecord.id}:done`,
+        bypassSelfGuard: true
+      }).catch(() => {
+      });
+      const subjectTopics = dbService.getStudyTopics(userId, topicRecord.subjectCode);
+      if (subjectTopics.length > 0) {
+        const doneCount = subjectTopics.filter((t) => Boolean(t.theory)).length;
+        const pct = Math.floor(doneCount / subjectTopics.length * 100);
+        for (const threshold of [25, 50, 75, 100]) {
+          if (pct >= threshold) {
+            void smartNotificationService.dispatchNotification({
+              ownerUid: userId,
+              category: "study",
+              eventType: `study_syllabus_${threshold}`,
+              title: threshold === 100 ? `100% Syllabus Completed \u2014 ${topicRecord.subjectCode}!` : `${threshold}% Syllabus Milestone \u2014 ${topicRecord.subjectCode}`,
+              body: threshold === 100 ? `Congratulations! You finished 100% of your syllabus for ${topicRecord.subjectCode} (${doneCount}/${subjectTopics.length} topics).` : `Great momentum! You reached ${threshold}% completion in ${topicRecord.subjectCode} (${doneCount}/${subjectTopics.length} topics).`,
+              highlightValue: `${threshold}% Complete`,
+              severity: "success",
+              targetTab: "study",
+              targetSubId: topicRecord.subjectCode,
+              idempotencyKey: `study_syllabus_ms:${topicRecord.subjectCode}:${threshold}`,
+              bypassSelfGuard: true
+            }).catch(() => {
+            });
+          }
+        }
+      }
+    }
     res.json(topicRecord);
   } catch (err) {
     res.status(500).json({ error: "Database persistence failed" });
@@ -36184,7 +36905,7 @@ studyRouter.post("/skill-nodes", asyncHandler(async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -36292,7 +37013,7 @@ studyRouter.post("/whiteboard", asyncHandler(async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -36396,7 +37117,7 @@ studyRouter.post("/exam-simulations", asyncHandler(async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -36499,7 +37220,7 @@ studyRouter.post("/decisions", asyncHandler(async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -36652,7 +37373,7 @@ studyRouter.post("/time-capsules", asyncHandler(async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -36806,7 +37527,7 @@ studyRouter.post("/life-milestones", asyncHandler(async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto13.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,
@@ -37236,6 +37957,7 @@ function sendSheetsError(res, err, fallbackMessage, defaultStatus = 502) {
   res.status(defaultStatus).json({ error: message });
 }
 sheetsRouter.post("/sheets/verify", asyncHandler(async (req, res) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -37258,6 +37980,7 @@ sheetsRouter.post("/sheets/verify", asyncHandler(async (req, res) => {
   }
 }));
 sheetsRouter.post("/sheets/create-workbook", asyncHandler(async (req, res) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -37271,6 +37994,7 @@ sheetsRouter.post("/sheets/create-workbook", asyncHandler(async (req, res) => {
   }
 }));
 sheetsRouter.post("/sheets/sync", asyncHandler(async (req, res) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -37290,6 +38014,7 @@ sheetsRouter.post("/sheets/sync", asyncHandler(async (req, res) => {
   }
 }));
 sheetsRouter.post("/sheets/apply-formatting", asyncHandler(async (req, res) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -37312,6 +38037,7 @@ sheetsRouter.post("/sheets/apply-formatting", asyncHandler(async (req, res) => {
   }
 }));
 sheetsRouter.post("/sheets/historical-resync", asyncHandler(async (req, res) => {
+  if (!requireAuthUser(req, res)) return;
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
     res.status(401).json({ error: "Google authorization token header is required.", code: "SHEETS_AUTH_REQUIRED" });
@@ -37336,6 +38062,7 @@ sheetsRouter.post("/sheets/historical-resync", asyncHandler(async (req, res) => 
   }
 }));
 sheetsRouter.post("/sheets/flush-queue", asyncHandler(async (req, res) => {
+  if (!requireAuthUser(req, res)) return;
   const { userId } = getAuth(req);
   const accessToken = extractGoogleAccessToken(req);
   if (!accessToken) {
@@ -37819,6 +38546,7 @@ sheetsRouter.get("/sheet-hub/sample-semester3", asyncHandler(async (_req, res) =
 
 // server/routes/vault.routes.ts
 init_security();
+init_smartNotificationService();
 var vaultRouter = Router6();
 vaultRouter.get("/joint-vaults", (req, res) => {
   const { userId } = getAuth(req);
@@ -37986,6 +38714,24 @@ vaultRouter.post("/joint-vaults/:vaultId/contributions", asyncHandler(async (req
     );
     await dbService.flush();
     const summary = dbService.getVaultSummary(vaultId, auth.userId);
+    const partnerUids = (summary?.members || []).map((m) => m.userId || m.uid || "").filter((id) => id && id !== auth.userId);
+    for (const pUid of partnerUids) {
+      void smartNotificationService.dispatchNotification({
+        ownerUid: pUid,
+        actorUid: auth.userId,
+        actorName: auth.name || "Your partner",
+        category: "finance",
+        eventType: "couple_vault_deposit",
+        title: "Couple Vault Deposit",
+        body: `${auth.name || "Your partner"} added a deposit of \u20B9${(Number(contribution.amountPaise || 0) / 100).toFixed(2)} to your Couple Vault.`,
+        highlightValue: `\u20B9${(Number(contribution.amountPaise || 0) / 100).toFixed(2)}`,
+        severity: "success",
+        targetTab: "vaults",
+        targetSubId: vaultId,
+        idempotencyKey: `vault_dep:${contribution.id}:${pUid}`
+      }).catch(() => {
+      });
+    }
     res.status(201).json({ contribution, summary });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to add contribution";
@@ -38024,6 +38770,24 @@ vaultRouter.post("/joint-vaults/:vaultId/expenses", asyncHandler(async (req, res
     );
     await dbService.flush();
     const summary = dbService.getVaultSummary(vaultId, auth.userId);
+    const expPartnerUids = (summary?.members || []).map((m) => m.userId || m.uid || "").filter((id) => id && id !== auth.userId);
+    for (const pUid of expPartnerUids) {
+      void smartNotificationService.dispatchNotification({
+        ownerUid: pUid,
+        actorUid: auth.userId,
+        actorName: auth.name || "Your partner",
+        category: "finance",
+        eventType: "couple_vault_expense",
+        title: "Couple Vault Transaction",
+        body: `${auth.name || "Your partner"} logged a shared expense of \u20B9${(Number(expense.amountPaise || 0) / 100).toFixed(2)}.`,
+        highlightValue: `\u20B9${(Number(expense.amountPaise || 0) / 100).toFixed(2)}`,
+        severity: "warning",
+        targetTab: "vaults",
+        targetSubId: vaultId,
+        idempotencyKey: `vault_exp:${expense.id}:${pUid}`
+      }).catch(() => {
+      });
+    }
     res.status(201).json({ expense, summary });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to add joint expense";
@@ -45718,7 +46482,7 @@ init_security();
 
 // server/services/focusFlowIdService.ts
 init_firebaseAdmin();
-import crypto20 from "crypto";
+import crypto21 from "crypto";
 var FOCUSFLOW_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 var FOCUSFLOW_ID_LENGTH = 6;
 var MAX_GENERATION_ATTEMPTS = 12;
@@ -45746,9 +46510,9 @@ function isValidGeneratedFocusFlowId(raw) {
 }
 function hashFocusFlowIdForKey(raw) {
   const normalized = normalizeFocusFlowId(raw);
-  return crypto20.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
+  return crypto21.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
 }
-function generateFocusFlowIdCandidate(randomBytesFn = crypto20.randomBytes) {
+function generateFocusFlowIdCandidate(randomBytesFn = crypto21.randomBytes) {
   const bytes = randomBytesFn(FOCUSFLOW_ID_LENGTH);
   let out = "";
   for (let i = 0; i < FOCUSFLOW_ID_LENGTH; i++) {
@@ -45760,7 +46524,7 @@ function isSyntheticOrGuestUid(uid) {
   const trimmed = uid.trim();
   if (!trimmed) return true;
   const lower = trimmed.toLowerCase();
-  return lower.startsWith("guest_") || lower.startsWith("demo_") || lower.startsWith("anon_") || lower.startsWith("anonymous_") || lower === "guest" || lower === "demo";
+  return lower.startsWith("guest_") || lower.startsWith("gst_") || lower.startsWith("demo_") || lower.startsWith("anon_") || lower.startsWith("anonymous_") || lower === "guest" || lower === "demo";
 }
 function createFirestoreFocusFlowIdStore(db = getAdminFirestore()) {
   return {
@@ -45999,6 +46763,665 @@ async function exchangeFocusFlowIdForCustomToken(rawFocusFlowId, deps = {}) {
     );
   }
 }
+async function revokeFocusFlowIdForUid(uid, db = getAdminFirestore()) {
+  if (!uid || isSyntheticOrGuestUid(uid)) {
+    throw new FocusFlowIdServiceError("INVALID_UID", "Authentication required.", 401);
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  return db.runTransaction(async (tx) => {
+    const userRef = db.collection(USERS_COLLECTION).doc(uid);
+    const userSnap = await tx.get(userRef);
+    const userData = userSnap.exists ? userSnap.data() : null;
+    const prevId = userData?.focusFlowId ?? null;
+    if (prevId) {
+      tx.set(
+        db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(prevId),
+        { status: "revoked", revokedAt: nowIso },
+        { merge: true }
+      );
+    }
+    tx.set(userRef, { focusFlowIdStatus: "revoked", updatedAt: nowIso }, { merge: true });
+    return { revoked: true, previousFocusFlowId: prevId };
+  });
+}
+async function rotateFocusFlowIdForUid(uid, db = getAdminFirestore()) {
+  if (!uid || isSyntheticOrGuestUid(uid)) {
+    throw new FocusFlowIdServiceError("INVALID_UID", "Authentication required.", 401);
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const candidate = generateFocusFlowIdCandidate();
+    try {
+      const result = await db.runTransaction(async (tx) => {
+        const userRef = db.collection(USERS_COLLECTION).doc(uid);
+        const idxRef = db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(candidate);
+        const [userSnap, idxSnap] = await Promise.all([tx.get(userRef), tx.get(idxRef)]);
+        if (idxSnap.exists) {
+          throw new Error("COLLISION");
+        }
+        const userData = userSnap.exists ? userSnap.data() : null;
+        const prevId = userData?.focusFlowId ?? null;
+        if (prevId) {
+          tx.set(
+            db.collection(FOCUSFLOW_ID_INDEX_COLLECTION).doc(prevId),
+            { status: "revoked", revokedAt: nowIso },
+            { merge: true }
+          );
+        }
+        tx.create(idxRef, {
+          uid,
+          status: "active",
+          createdAt: nowIso
+        });
+        tx.set(
+          userRef,
+          {
+            focusFlowId: candidate,
+            focusFlowIdStatus: "active",
+            focusFlowIdCreatedAt: nowIso,
+            updatedAt: nowIso
+          },
+          { merge: true }
+        );
+        return { focusFlowId: candidate, previousFocusFlowId: prevId, status: "active" };
+      });
+      return result;
+    } catch (err) {
+      if (err instanceof Error && err.message === "COLLISION") continue;
+      throw err;
+    }
+  }
+  throw new FocusFlowIdServiceError("GENERATION_EXHAUSTED", "Unable to rotate FocusFlow ID. Please retry.", 503);
+}
+
+// server/services/focusFlowIdLockoutService.ts
+init_firebaseAdmin();
+import crypto22 from "crypto";
+var INITIAL_ALLOWED_ATTEMPTS = 4;
+var LOCKOUT_LADDER_MS = [
+  2 * 6e4,
+  // Stage 1: 2 minutes (after 4th failed attempt)
+  5 * 6e4,
+  // Stage 2: 5 minutes (1 attempt after 1st lock expires)
+  15 * 6e4,
+  // Stage 3: 15 minutes (1 attempt after 2nd lock expires)
+  30 * 6e4,
+  // Stage 4: 30 minutes (1 attempt after 3rd lock expires)
+  60 * 6e4
+  // Stage 5+: 1 hour cap (1 attempt after each subsequent lock)
+];
+var LOCKOUT_COLLECTION = "focusFlowIdLockouts";
+function hashLockoutKey(rawKey) {
+  return crypto22.createHash("sha256").update(rawKey).digest("hex").slice(0, 32);
+}
+function evaluateLockoutStatus(record, nowMs) {
+  if (!record) {
+    return {
+      locked: false,
+      retryAfterSeconds: 0,
+      lockedUntilMs: 0,
+      escalationStage: 0,
+      failedAttempts: 0
+    };
+  }
+  if (record.lockedUntilMs > nowMs) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.max(1, Math.ceil((record.lockedUntilMs - nowMs) / 1e3)),
+      lockedUntilMs: record.lockedUntilMs,
+      escalationStage: record.escalationStage,
+      failedAttempts: record.failedAttempts
+    };
+  }
+  return {
+    locked: false,
+    retryAfterSeconds: 0,
+    lockedUntilMs: 0,
+    escalationStage: record.escalationStage,
+    failedAttempts: record.failedAttempts
+  };
+}
+function applyFailedAttempt(keyHash, current, nowMs) {
+  const prev = current ?? {
+    keyHash,
+    failedAttempts: 0,
+    escalationStage: 0,
+    lockedUntilMs: 0,
+    lastFailureAtMs: 0,
+    updatedAt: new Date(nowMs).toISOString()
+  };
+  if (prev.lockedUntilMs > nowMs) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((prev.lockedUntilMs - nowMs) / 1e3));
+    return {
+      next: prev,
+      result: {
+        locked: true,
+        retryAfterSeconds,
+        lockedUntilMs: prev.lockedUntilMs,
+        escalationStage: prev.escalationStage,
+        failedAttempts: prev.failedAttempts,
+        remainingAttemptsBeforeLock: 0,
+        justLocked: false
+      }
+    };
+  }
+  const nextFailedAttempts = prev.failedAttempts + 1;
+  if (prev.escalationStage === 0) {
+    if (nextFailedAttempts < INITIAL_ALLOWED_ATTEMPTS) {
+      const next3 = {
+        keyHash,
+        failedAttempts: nextFailedAttempts,
+        escalationStage: 0,
+        lockedUntilMs: 0,
+        lastFailureAtMs: nowMs,
+        updatedAt: new Date(nowMs).toISOString()
+      };
+      return {
+        next: next3,
+        result: {
+          locked: false,
+          retryAfterSeconds: 0,
+          lockedUntilMs: 0,
+          escalationStage: 0,
+          failedAttempts: nextFailedAttempts,
+          remainingAttemptsBeforeLock: INITIAL_ALLOWED_ATTEMPTS - nextFailedAttempts,
+          justLocked: false
+        }
+      };
+    }
+    const durationMs2 = LOCKOUT_LADDER_MS[0];
+    const lockedUntilMs2 = nowMs + durationMs2;
+    const next2 = {
+      keyHash,
+      failedAttempts: nextFailedAttempts,
+      escalationStage: 1,
+      lockedUntilMs: lockedUntilMs2,
+      lastFailureAtMs: nowMs,
+      updatedAt: new Date(nowMs).toISOString()
+    };
+    return {
+      next: next2,
+      result: {
+        locked: true,
+        retryAfterSeconds: Math.ceil(durationMs2 / 1e3),
+        lockedUntilMs: lockedUntilMs2,
+        escalationStage: 1,
+        failedAttempts: nextFailedAttempts,
+        remainingAttemptsBeforeLock: 0,
+        justLocked: true
+      }
+    };
+  }
+  const nextStage = Math.min(prev.escalationStage + 1, LOCKOUT_LADDER_MS.length);
+  const ladderIndex = Math.min(prev.escalationStage, LOCKOUT_LADDER_MS.length - 1);
+  const durationMs = LOCKOUT_LADDER_MS[ladderIndex];
+  const lockedUntilMs = nowMs + durationMs;
+  const next = {
+    keyHash,
+    failedAttempts: nextFailedAttempts,
+    escalationStage: nextStage,
+    lockedUntilMs,
+    lastFailureAtMs: nowMs,
+    updatedAt: new Date(nowMs).toISOString()
+  };
+  return {
+    next,
+    result: {
+      locked: true,
+      retryAfterSeconds: Math.ceil(durationMs / 1e3),
+      lockedUntilMs,
+      escalationStage: nextStage,
+      failedAttempts: nextFailedAttempts,
+      remainingAttemptsBeforeLock: 0,
+      justLocked: true
+    }
+  };
+}
+function createMemoryLockoutStore() {
+  const data = /* @__PURE__ */ new Map();
+  const chains = /* @__PURE__ */ new Map();
+  return {
+    clear() {
+      data.clear();
+      chains.clear();
+    },
+    async get(keyHash) {
+      const rec = data.get(keyHash);
+      return rec ? { ...rec } : null;
+    },
+    async runAtomic(keyHash, fn) {
+      const prevChain = chains.get(keyHash) ?? Promise.resolve();
+      let resolveOut;
+      let rejectOut;
+      const out = new Promise((res, rej) => {
+        resolveOut = res;
+        rejectOut = rej;
+      });
+      const nextChain = prevChain.catch(() => {
+      }).then(() => {
+        const current = data.get(keyHash) ?? null;
+        const { next, result } = fn(current ? { ...current } : null);
+        if (next === null) {
+          data.delete(keyHash);
+        } else {
+          data.set(keyHash, { ...next });
+        }
+        resolveOut(result);
+      }).catch((err) => {
+        rejectOut(err);
+      });
+      chains.set(keyHash, nextChain);
+      return out;
+    }
+  };
+}
+function createFirestoreLockoutStore(db = getAdminFirestore()) {
+  const col = db.collection(LOCKOUT_COLLECTION);
+  return {
+    async get(keyHash) {
+      const snap = await col.doc(keyHash).get();
+      return snap.exists ? snap.data() : null;
+    },
+    async runAtomic(keyHash, fn) {
+      const ref = col.doc(keyHash);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const current = snap.exists ? snap.data() : null;
+        const { next, result } = fn(current);
+        if (next === null) {
+          if (snap.exists) tx.delete(ref);
+        } else {
+          tx.set(ref, next);
+        }
+        return result;
+      });
+    }
+  };
+}
+var defaultLockoutStore = null;
+var memoryFallback = createMemoryLockoutStore();
+function getDefaultLockoutStore() {
+  if (!hasServiceAccountCredentials()) {
+    return memoryFallback;
+  }
+  if (defaultLockoutStore) return defaultLockoutStore;
+  try {
+    defaultLockoutStore = createFirestoreLockoutStore();
+    return defaultLockoutStore;
+  } catch {
+    return memoryFallback;
+  }
+}
+var FocusFlowIdLockoutService = class {
+  constructor(store = getDefaultLockoutStore(), now = () => Date.now()) {
+    this.store = store;
+    this.now = now;
+  }
+  async checkKeys(rawKeys) {
+    const nowMs = this.now();
+    let worst = {
+      locked: false,
+      retryAfterSeconds: 0,
+      lockedUntilMs: 0,
+      escalationStage: 0,
+      failedAttempts: 0
+    };
+    for (const rawKey of rawKeys) {
+      const rec = await this.store.get(hashLockoutKey(rawKey));
+      const status = evaluateLockoutStatus(rec, nowMs);
+      if (status.locked && status.retryAfterSeconds > worst.retryAfterSeconds) {
+        worst = status;
+      } else if (!worst.locked && status.escalationStage > worst.escalationStage) {
+        worst = status;
+      }
+    }
+    return worst;
+  }
+  async recordFailure(rawKeys) {
+    const nowMs = this.now();
+    let worst = {
+      locked: false,
+      retryAfterSeconds: 0,
+      lockedUntilMs: 0,
+      escalationStage: 0,
+      failedAttempts: 0,
+      remainingAttemptsBeforeLock: INITIAL_ALLOWED_ATTEMPTS,
+      justLocked: false
+    };
+    for (const rawKey of rawKeys) {
+      const keyHash = hashLockoutKey(rawKey);
+      const outcome = await this.store.runAtomic(
+        keyHash,
+        (current) => applyFailedAttempt(keyHash, current, nowMs)
+      );
+      if (outcome.locked && outcome.retryAfterSeconds >= worst.retryAfterSeconds) {
+        worst = outcome;
+      } else if (!worst.locked && outcome.failedAttempts >= worst.failedAttempts) {
+        worst = outcome;
+      }
+    }
+    return worst;
+  }
+  async resetOnSuccess(rawKeys) {
+    for (const rawKey of rawKeys) {
+      const keyHash = hashLockoutKey(rawKey);
+      await this.store.runAtomic(keyHash, () => ({ next: null, result: void 0 }));
+    }
+  }
+};
+var defaultFocusFlowIdLockoutService = new FocusFlowIdLockoutService();
+
+// server/services/securityPrivacyService.ts
+init_firebaseAdmin();
+init_emailNotificationService();
+import crypto23 from "crypto";
+function defaultPrivacySettings(userId) {
+  return {
+    userId,
+    profileVisibility: "squadmates",
+    allowDmsFrom: "squadmates",
+    showOnlineStatus: true,
+    showStudyProgress: true,
+    showActivity: "squadmates",
+    showPersonalInfo: false,
+    allowFriendRequests: true,
+    allowRoomInvites: true,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function maskIpPrefix(ip) {
+  if (!ip) return "";
+  const trimmed = ip.trim();
+  if (trimmed.includes(":")) {
+    return `${trimmed.split(":").slice(0, 3).join(":")}::*`;
+  }
+  const parts = trimmed.split(".");
+  if (parts.length === 4) {
+    return `${parts[0]}.${parts[1]}.${parts[2]}.*`;
+  }
+  return "unknown";
+}
+function sanitizeUserAgent(ua) {
+  return String(ua || "").replace(/[\r\n\t]+/g, " ").slice(0, 180);
+}
+var memPrivacy = /* @__PURE__ */ new Map();
+var memBlocked = /* @__PURE__ */ new Map();
+var memSessions = /* @__PURE__ */ new Map();
+var memEvents = /* @__PURE__ */ new Map();
+var SecurityPrivacyService = class {
+  constructor(dbProvider = () => {
+    try {
+      return getAdminFirestore();
+    } catch {
+      return null;
+    }
+  }) {
+    this.dbProvider = dbProvider;
+  }
+  async getPrivacySettings(uid) {
+    const db = this.dbProvider();
+    if (!db) {
+      return memPrivacy.get(uid) ?? defaultPrivacySettings(uid);
+    }
+    const snap = await db.collection("users").doc(uid).collection("privacy_settings").doc("state").get();
+    if (!snap.exists) {
+      return defaultPrivacySettings(uid);
+    }
+    return { ...defaultPrivacySettings(uid), ...snap.data(), userId: uid };
+  }
+  async updatePrivacySettings(uid, patch) {
+    const current = await this.getPrivacySettings(uid);
+    const allowedVisibility = /* @__PURE__ */ new Set(["public", "squadmates", "private"]);
+    const allowedDm = /* @__PURE__ */ new Set(["everyone", "squadmates", "friends", "nobody"]);
+    const allowedActivity = /* @__PURE__ */ new Set(["public", "squadmates", "private"]);
+    const next = {
+      userId: uid,
+      profileVisibility: patch.profileVisibility && allowedVisibility.has(patch.profileVisibility) ? patch.profileVisibility : current.profileVisibility,
+      allowDmsFrom: patch.allowDmsFrom && allowedDm.has(patch.allowDmsFrom) ? patch.allowDmsFrom : current.allowDmsFrom,
+      showOnlineStatus: typeof patch.showOnlineStatus === "boolean" ? patch.showOnlineStatus : current.showOnlineStatus,
+      showStudyProgress: typeof patch.showStudyProgress === "boolean" ? patch.showStudyProgress : current.showStudyProgress,
+      showActivity: patch.showActivity && allowedActivity.has(patch.showActivity) ? patch.showActivity : current.showActivity,
+      showPersonalInfo: typeof patch.showPersonalInfo === "boolean" ? patch.showPersonalInfo : current.showPersonalInfo,
+      allowFriendRequests: typeof patch.allowFriendRequests === "boolean" ? patch.allowFriendRequests : current.allowFriendRequests,
+      allowRoomInvites: typeof patch.allowRoomInvites === "boolean" ? patch.allowRoomInvites : current.allowRoomInvites,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const db = this.dbProvider();
+    if (!db) {
+      memPrivacy.set(uid, next);
+    } else {
+      await db.collection("users").doc(uid).collection("privacy_settings").doc("state").set(next, { merge: true });
+      const lbRef = db.collection("leaderboard_profiles").doc(uid);
+      const lbSnap = await lbRef.get().catch(() => null);
+      if (lbSnap?.exists) {
+        await lbRef.set({ isPublic: next.profileVisibility === "public", updatedAt: next.updatedAt }, { merge: true }).catch(() => {
+        });
+      }
+    }
+    await this.recordSecurityEvent({
+      userId: uid,
+      eventType: "privacy_updated",
+      summary: "Updated privacy and visibility preferences.",
+      severity: "info"
+    });
+    return next;
+  }
+  async listBlockedUsers(uid) {
+    const db = this.dbProvider();
+    if (!db) {
+      const m = memBlocked.get(uid);
+      return m ? [...m.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
+    }
+    const snap = await db.collection("users").doc(uid).collection("blocked_users").orderBy("createdAt", "desc").get();
+    return snap.docs.map((d) => d.data());
+  }
+  async blockUser(uid, targetUid, reason) {
+    const cleanTarget = targetUid.trim();
+    if (!cleanTarget || cleanTarget === uid) {
+      throw new Error("Cannot block self or empty user ID.");
+    }
+    const rec = {
+      blockedUid: cleanTarget,
+      ...reason ? { reason: String(reason).slice(0, 200) } : {},
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const db = this.dbProvider();
+    if (!db) {
+      if (!memBlocked.has(uid)) memBlocked.set(uid, /* @__PURE__ */ new Map());
+      memBlocked.get(uid).set(cleanTarget, rec);
+    } else {
+      await db.collection("users").doc(uid).collection("blocked_users").doc(cleanTarget).set(rec);
+    }
+    await this.recordSecurityEvent({
+      userId: uid,
+      eventType: "user_blocked",
+      summary: "Blocked a user from messaging and interactions.",
+      severity: "info"
+    });
+    return rec;
+  }
+  async unblockUser(uid, targetUid) {
+    const cleanTarget = targetUid.trim();
+    const db = this.dbProvider();
+    if (!db) {
+      memBlocked.get(uid)?.delete(cleanTarget);
+    } else {
+      await db.collection("users").doc(uid).collection("blocked_users").doc(cleanTarget).delete();
+    }
+    await this.recordSecurityEvent({
+      userId: uid,
+      eventType: "user_unblocked",
+      summary: "Unblocked a user.",
+      severity: "info"
+    });
+    return { unblocked: true };
+  }
+  async isBlockedBetween(uidA, uidB) {
+    const db = this.dbProvider();
+    if (!db) {
+      return Boolean(memBlocked.get(uidA)?.has(uidB) || memBlocked.get(uidB)?.has(uidA));
+    }
+    const [aSnap, bSnap] = await Promise.all([
+      db.collection("users").doc(uidA).collection("blocked_users").doc(uidB).get(),
+      db.collection("users").doc(uidB).collection("blocked_users").doc(uidA).get()
+    ]);
+    return aSnap.exists || bSnap.exists;
+  }
+  async registerOrTouchSession(params) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const sessionId = params.sessionId && /^[a-zA-Z0-9_-]{8,80}$/.test(params.sessionId) ? params.sessionId : `ses_${crypto23.randomBytes(12).toString("hex")}`;
+    const db = this.dbProvider();
+    const existing = db ? await db.collection("users").doc(params.userId).collection("sessions").doc(sessionId).get().then((s) => s.exists ? s.data() : null) : memSessions.get(params.userId)?.get(sessionId) ?? null;
+    const record = {
+      sessionId,
+      userId: params.userId,
+      deviceLabel: String(params.deviceLabel || existing?.deviceLabel || "Web Browser").slice(0, 80),
+      platform: String(params.platform || existing?.platform || "Web").slice(0, 40),
+      authMethod: params.authMethod || existing?.authMethod || "unknown",
+      ipPrefix: maskIpPrefix(params.ip) || existing?.ipPrefix || "unknown",
+      userAgent: sanitizeUserAgent(params.userAgent) || existing?.userAgent || "",
+      createdAt: existing?.createdAt ?? nowIso,
+      lastActiveAt: nowIso,
+      revokedAt: null
+    };
+    if (!db) {
+      if (!memSessions.has(params.userId)) memSessions.set(params.userId, /* @__PURE__ */ new Map());
+      memSessions.get(params.userId).set(sessionId, record);
+    } else {
+      await db.collection("users").doc(params.userId).collection("sessions").doc(sessionId).set(record);
+    }
+    if (!existing) {
+      await this.recordSecurityEvent({
+        userId: params.userId,
+        eventType: "login_success",
+        summary: `New session signed in via ${record.authMethod} on ${record.deviceLabel}.`,
+        authMethod: record.authMethod,
+        ipPrefix: record.ipPrefix,
+        userAgent: record.userAgent,
+        severity: "info"
+      });
+    }
+    return record;
+  }
+  async listSessions(uid) {
+    const db = this.dbProvider();
+    if (!db) {
+      const m = memSessions.get(uid);
+      return m ? [...m.values()].sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt)) : [];
+    }
+    const snap = await db.collection("users").doc(uid).collection("sessions").orderBy("lastActiveAt", "desc").limit(50).get();
+    return snap.docs.map((d) => d.data());
+  }
+  async revokeSession(uid, sessionId) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const db = this.dbProvider();
+    if (!db) {
+      const s = memSessions.get(uid)?.get(sessionId);
+      if (s) memSessions.get(uid).set(sessionId, { ...s, revokedAt: nowIso });
+    } else {
+      await db.collection("users").doc(uid).collection("sessions").doc(sessionId).set({ revokedAt: nowIso }, { merge: true });
+    }
+    await this.recordSecurityEvent({
+      userId: uid,
+      eventType: "session_revoked",
+      summary: `Revoked session ${sessionId.slice(0, 12)}\u2026.`,
+      severity: "warning"
+    });
+    return { revoked: true };
+  }
+  async revokeAllSessions(uid) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const sessions = await this.listSessions(uid);
+    const active = sessions.filter((s) => !s.revokedAt);
+    const db = this.dbProvider();
+    if (!db) {
+      for (const s of active) {
+        memSessions.get(uid)?.set(s.sessionId, { ...s, revokedAt: nowIso });
+      }
+    } else {
+      const batch = db.batch();
+      for (const s of active) {
+        batch.set(
+          db.collection("users").doc(uid).collection("sessions").doc(s.sessionId),
+          { revokedAt: nowIso },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+    }
+    let authTokensRevoked = false;
+    try {
+      await revokeRefreshTokensWithServiceAccount(uid);
+      authTokensRevoked = true;
+    } catch {
+      authTokensRevoked = false;
+    }
+    await this.recordSecurityEvent({
+      userId: uid,
+      eventType: "all_sessions_revoked",
+      summary: `Signed out all active devices (${active.length} sessions revoked).`,
+      severity: "critical",
+      notifyEmail: true
+    });
+    return { revokedCount: active.length, authTokensRevoked };
+  }
+  async recordSecurityEvent(params) {
+    const id = `sec_${Date.now()}_${crypto23.randomBytes(6).toString("hex")}`;
+    const rec = {
+      id,
+      userId: params.userId,
+      eventType: params.eventType,
+      summary: params.summary.slice(0, 300),
+      ...params.authMethod ? { authMethod: params.authMethod.slice(0, 40) } : {},
+      ...params.ipPrefix ? { ipPrefix: params.ipPrefix.slice(0, 40) } : {},
+      ...params.userAgent ? { userAgent: sanitizeUserAgent(params.userAgent) } : {},
+      severity: params.severity,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const db = this.dbProvider();
+    if (!db) {
+      if (!memEvents.has(params.userId)) memEvents.set(params.userId, []);
+      memEvents.get(params.userId).unshift(rec);
+    } else {
+      await db.collection("users").doc(params.userId).collection("security_events").doc(id).set(rec);
+    }
+    if (params.notifyEmail || params.severity === "critical") {
+      void (async () => {
+        try {
+          const authUser = await lookupFirebaseUserWithServiceAccount(params.userId).catch(() => null);
+          if (authUser?.email) {
+            await emailNotificationService.sendEmail({
+              ownerUid: params.userId,
+              toEmail: authUser.email,
+              emailVerified: Boolean(authUser.emailVerified),
+              templateKey: "security_alert",
+              context: {
+                title: "Security Alert on Your FocusFlow Account",
+                message: rec.summary,
+                categoryLabel: "Account Security",
+                highlightValue: params.eventType.replace(/_/g, " ").toUpperCase(),
+                deepLinkUrl: "/?tab=settings&section=security#settings"
+              },
+              idempotencyKey: `sec_email:${id}`,
+              mandatory: true
+            });
+          }
+        } catch {
+        }
+      })();
+    }
+    return rec;
+  }
+  async listSecurityEvents(uid, limitCount = 50) {
+    const db = this.dbProvider();
+    if (!db) {
+      return (memEvents.get(uid) ?? []).slice(0, limitCount);
+    }
+    const snap = await db.collection("users").doc(uid).collection("security_events").orderBy("createdAt", "desc").limit(Math.min(100, Math.max(1, limitCount))).get();
+    return snap.docs.map((d) => d.data());
+  }
+};
+var securityPrivacyService = new SecurityPrivacyService();
 
 // server/routes/focusFlowId.routes.ts
 var PUBLIC_INVALID_ID_ERROR = "Invalid FocusFlow ID";
@@ -46035,6 +47458,8 @@ function createFocusFlowIdRouters(options = {}) {
   });
   const localWindowMap = /* @__PURE__ */ new Map();
   const cooldownMap = /* @__PURE__ */ new Map();
+  const testMemoryLockoutStore = options.lockoutStore === void 0 ? options.serviceDeps || options.now || options.rateLimitStore !== void 0 ? createMemoryLockoutStore() : null : options.lockoutStore ?? createMemoryLockoutStore();
+  const lockoutService = testMemoryLockoutStore ? new FocusFlowIdLockoutService(testMemoryLockoutStore, nowFn) : defaultFocusFlowIdLockoutService;
   function incrementLocalWindow(key, windowMs) {
     const now = nowFn();
     let rec = localWindowMap.get(key);
@@ -46167,20 +47592,49 @@ function createFocusFlowIdRouters(options = {}) {
       const idHash = hashFocusFlowIdForKey(normalized || "invalid_empty");
       const ipCooldownKey = `ffid:cd:ip:${clientIp}`;
       const pairCooldownKey = `ffid:cd:pair:${clientIp}:${idHash}`;
+      const lockoutKeys = [
+        `ffid:lock:ip:${clientIp}`,
+        `ffid:lock:id:${idHash}`,
+        `ffid:lock:pair:${clientIp}:${idHash}`
+      ];
+      let lockStatus = {
+        locked: false,
+        retryAfterSeconds: 0,
+        lockedUntilMs: 0,
+        escalationStage: 0,
+        failedAttempts: 0
+      };
+      try {
+        lockStatus = await lockoutService.checkKeys(lockoutKeys);
+      } catch (err) {
+        logAbuseEvent("lockout_store_unavailable", {
+          ip: clientIp,
+          idHash,
+          error: err instanceof Error ? err.message : "unknown_error"
+        });
+        res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
+        return;
+      }
       const activeCooldownSec = Math.max(
+        lockStatus.retryAfterSeconds,
         getActiveCooldownSeconds(ipCooldownKey),
         getActiveCooldownSeconds(pairCooldownKey)
       );
-      if (activeCooldownSec > 0) {
-        res.setHeader("Retry-After", String(activeCooldownSec));
+      if (lockStatus.locked || activeCooldownSec > 0) {
+        const retrySec = Math.max(1, activeCooldownSec);
+        const lockedUntilIso = lockStatus.lockedUntilMs > 0 ? new Date(lockStatus.lockedUntilMs).toISOString() : new Date(nowFn() + retrySec * 1e3).toISOString();
+        res.setHeader("Retry-After", String(retrySec));
         logAbuseEvent("cooldown_blocked", {
           ip: clientIp,
           idHash,
-          retryAfterSeconds: activeCooldownSec
+          retryAfterSeconds: retrySec,
+          escalationStage: lockStatus.escalationStage
         });
         res.status(429).json({
           error: PUBLIC_RATE_LIMIT_ERROR,
-          retryAfterSeconds: activeCooldownSec
+          retryAfterSeconds: retrySec,
+          lockedUntil: lockedUntilIso,
+          escalationStage: lockStatus.escalationStage
         });
         return;
       }
@@ -46245,6 +47699,7 @@ function createFocusFlowIdRouters(options = {}) {
         );
         clearFailures(ipCooldownKey);
         clearFailures(pairCooldownKey);
+        await lockoutService.resetOnSuccess(lockoutKeys);
         res.status(200).json({
           customToken: result.customToken
         });
@@ -46259,15 +47714,34 @@ function createFocusFlowIdRouters(options = {}) {
             res.status(503).json({ error: PUBLIC_UNAVAILABLE_ERROR });
             return;
           }
+          const lockFail = await lockoutService.recordFailure(lockoutKeys);
           const ipFail = recordFailure(ipCooldownKey);
           const pairFail = recordFailure(pairCooldownKey);
           logAbuseEvent("login_failed", {
             ip: clientIp,
             idHash,
-            failures: Math.max(ipFail.failures, pairFail.failures),
-            cooldownSeconds: Math.max(ipFail.cooldownSeconds, pairFail.cooldownSeconds)
+            failures: Math.max(lockFail.failedAttempts, ipFail.failures, pairFail.failures),
+            cooldownSeconds: Math.max(
+              lockFail.retryAfterSeconds,
+              ipFail.cooldownSeconds,
+              pairFail.cooldownSeconds
+            ),
+            escalationStage: lockFail.escalationStage
           });
-          res.status(401).json({ error: PUBLIC_INVALID_ID_ERROR });
+          if (lockFail.locked) {
+            res.setHeader("Retry-After", String(lockFail.retryAfterSeconds));
+            res.status(429).json({
+              error: PUBLIC_RATE_LIMIT_ERROR,
+              retryAfterSeconds: lockFail.retryAfterSeconds,
+              lockedUntil: new Date(lockFail.lockedUntilMs).toISOString(),
+              escalationStage: lockFail.escalationStage
+            });
+            return;
+          }
+          res.status(401).json({
+            error: PUBLIC_INVALID_ID_ERROR,
+            remainingAttemptsBeforeLock: lockFail.remainingAttemptsBeforeLock
+          });
           return;
         }
         logAbuseEvent("unexpected_error", {
@@ -46329,18 +47803,787 @@ function createFocusFlowIdRouters(options = {}) {
       });
     })
   );
+  ownerRouter.post(
+    "/auth/focusflow-id/rotate",
+    asyncHandler(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const auth = requireAuthUser(req, res);
+      if (!auth) return;
+      const rotated = await rotateFocusFlowIdForUid(auth.userId);
+      await securityPrivacyService.recordSecurityEvent({
+        userId: auth.userId,
+        eventType: "focusflow_id_rotated",
+        summary: "Rotated FocusFlow ID and revoked the previous ID.",
+        severity: "warning",
+        notifyEmail: true
+      });
+      res.status(200).json(rotated);
+    })
+  );
+  ownerRouter.post(
+    "/auth/focusflow-id/revoke",
+    asyncHandler(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const auth = requireAuthUser(req, res);
+      if (!auth) return;
+      const revoked = await revokeFocusFlowIdForUid(auth.userId);
+      await securityPrivacyService.recordSecurityEvent({
+        userId: auth.userId,
+        eventType: "focusflow_id_revoked",
+        summary: "Revoked FocusFlow ID login. Google Login remains active.",
+        severity: "warning",
+        notifyEmail: true
+      });
+      res.status(200).json(revoked);
+    })
+  );
   return {
     publicRouter,
     ownerRouter,
     resetRateLimitsForTests() {
       localWindowMap.clear();
       cooldownMap.clear();
+      if (testMemoryLockoutStore && "clear" in testMemoryLockoutStore) {
+        testMemoryLockoutStore.clear();
+      }
     }
   };
 }
 var defaultRouters = createFocusFlowIdRouters();
 var focusFlowIdPublicRouter = defaultRouters.publicRouter;
 var focusFlowIdOwnerRouter = defaultRouters.ownerRouter;
+
+// server/routes/accountPrivacy.routes.ts
+import { Router as Router9 } from "express";
+init_security();
+
+// server/services/accountDeletionService.ts
+init_firebaseAdmin();
+init_db();
+init_emailNotificationService();
+import crypto24 from "crypto";
+import { getStorage } from "firebase-admin/storage";
+var DELETED_USER_LABEL = "Deleted User";
+async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
+  const cleanUid = uid.trim();
+  if (!cleanUid) {
+    throw new Error("Authenticated user ID is required.");
+  }
+  if (confirmationPhrase !== "DELETE PERMANENTLY") {
+    throw new Error('Confirmation phrase must be exactly "DELETE PERMANENTLY".');
+  }
+  const db = deps.db ?? getAdminFirestore();
+  const lookupUser = deps.lookupUser ?? lookupFirebaseUserWithServiceAccount;
+  const deleteAuthUser = deps.deleteAuthUser ?? deleteFirebaseUserWithServiceAccount;
+  const revokeTokens = deps.revokeTokens ?? revokeRefreshTokensWithServiceAccount;
+  const sendEmail = deps.sendConfirmationEmail ?? ((input) => emailNotificationService.sendEmail(input));
+  const deleteStoragePrefix = deps.deleteStoragePrefix ?? (async (prefix) => {
+    try {
+      const app2 = getFirebaseAdminApp();
+      const bucket = getStorage(app2).bucket();
+      await bucket.deleteFiles({ prefix });
+    } catch {
+    }
+  });
+  const deletionId = `del_${Date.now()}_${crypto24.randomBytes(6).toString("hex")}`;
+  const uidHash = crypto24.createHash("sha256").update(cleanUid).digest("hex").slice(0, 32);
+  const completedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const steps = [];
+  let confirmationEmailStatus = "skipped_no_email";
+  let userEmail = null;
+  let userEmailVerified = false;
+  let focusFlowId = null;
+  let passportTokenHash = null;
+  try {
+    const authUser = await lookupUser(cleanUid).catch(() => null);
+    if (authUser?.email) {
+      userEmail = authUser.email;
+      userEmailVerified = Boolean(authUser.emailVerified);
+    }
+    const [userSnap, passportSnap] = await Promise.all([
+      db.collection("users").doc(cleanUid).get(),
+      db.collection("users").doc(cleanUid).collection("privateSettings").doc("achievementPassport").get()
+    ]);
+    if (userSnap.exists) {
+      const uData = userSnap.data();
+      if (typeof uData.focusFlowId === "string") focusFlowId = uData.focusFlowId;
+      if (!userEmail && typeof uData.email === "string") userEmail = uData.email;
+    }
+    if (passportSnap.exists) {
+      const pData = passportSnap.data();
+      if (typeof pData.tokenHash === "string") passportTokenHash = pData.tokenHash;
+    }
+    steps.push({ step: "read_metadata", ok: true });
+  } catch (err) {
+    steps.push({ step: "read_metadata", ok: false, detail: err instanceof Error ? err.message : "failed" });
+  }
+  try {
+    await anonymizeSharedVaultsForDeletedUser(db, cleanUid, completedAt);
+    steps.push({ step: "anonymize_shared_vaults", ok: true });
+  } catch (err) {
+    steps.push({ step: "anonymize_shared_vaults", ok: false, detail: err instanceof Error ? err.message : "failed" });
+  }
+  try {
+    await anonymizeStudySquadsForDeletedUser(db, cleanUid, completedAt);
+    steps.push({ step: "anonymize_study_squads", ok: true });
+  } catch (err) {
+    steps.push({ step: "anonymize_study_squads", ok: false, detail: err instanceof Error ? err.message : "failed" });
+  }
+  try {
+    await anonymizeStudyDmsForDeletedUser(db, cleanUid);
+    steps.push({ step: "anonymize_study_dms", ok: true });
+  } catch (err) {
+    steps.push({ step: "anonymize_study_dms", ok: false, detail: err instanceof Error ? err.message : "failed" });
+  }
+  try {
+    anonymizeLocalDbSharedDataForDeletedUser(cleanUid, completedAt);
+    steps.push({ step: "anonymize_local_db", ok: true });
+  } catch (err) {
+    steps.push({ step: "anonymize_local_db", ok: false, detail: err instanceof Error ? err.message : "failed" });
+  }
+  try {
+    if (passportTokenHash) {
+      await db.collection("publicAchievementPassports").doc(passportTokenHash).delete();
+    }
+    if (focusFlowId) {
+      await db.collection("focusFlowIdIndex").doc(focusFlowId).delete();
+    }
+    const ffidMatches = await db.collection("focusFlowIdIndex").where("uid", "==", cleanUid).get();
+    for (const d of ffidMatches.docs) await d.ref.delete();
+    await db.collection("leaderboard_profiles").doc(cleanUid).delete();
+    const [wbCodes, wbTokens, driveOps, oauthStates] = await Promise.all([
+      db.collection("wellbeing_connect_codes").where("ownerUid", "==", cleanUid).get(),
+      db.collection("wellbeing_device_tokens").where("ownerUid", "==", cleanUid).get(),
+      db.collection("driveIdempotency").where("ownerUid", "==", cleanUid).get(),
+      db.collection("oauth_states").where("userId", "==", cleanUid).get()
+    ]);
+    for (const colSnap of [wbCodes, wbTokens, driveOps, oauthStates]) {
+      for (const doc of colSnap.docs) await doc.ref.delete();
+    }
+    steps.push({ step: "delete_top_level_personal_docs", ok: true });
+  } catch (err) {
+    steps.push({
+      step: "delete_top_level_personal_docs",
+      ok: false,
+      detail: err instanceof Error ? err.message : "failed"
+    });
+  }
+  try {
+    await deleteStoragePrefix(`users/${cleanUid}/`);
+    steps.push({ step: "delete_storage_objects", ok: true });
+  } catch (err) {
+    steps.push({
+      step: "delete_storage_objects",
+      ok: false,
+      detail: err instanceof Error ? err.message : "failed"
+    });
+  }
+  if (userEmail) {
+    try {
+      const emailRes = await sendEmail({
+        ownerUid: cleanUid,
+        toEmail: userEmail,
+        emailVerified: userEmailVerified,
+        templateKey: "account_deletion_confirmation",
+        context: {
+          title: "Your FocusFlow Account Has Been Permanently Deleted",
+          message: 'Your permanent account deletion request has been processed immediately with no recovery period. Your personal profile, private data, tokens, and sessions have been removed. Shared records (such as Couple Vaults and Study Squads) remain preserved for other participants with your identity replaced by "Deleted User".',
+          categoryLabel: "Account Security",
+          highlightValue: "PERMANENTLY DELETED",
+          deepLinkUrl: "/"
+        },
+        idempotencyKey: `account_deleted:${uidHash}:${completedAt.slice(0, 10)}`,
+        mandatory: true
+      });
+      confirmationEmailStatus = emailRes.status;
+      steps.push({ step: "send_confirmation_email", ok: true, detail: emailRes.status });
+    } catch (err) {
+      confirmationEmailStatus = "failed";
+      steps.push({
+        step: "send_confirmation_email",
+        ok: false,
+        detail: err instanceof Error ? err.message : "failed"
+      });
+    }
+  }
+  try {
+    await revokeTokens(cleanUid).catch(() => {
+    });
+    if (typeof db.recursiveDelete === "function") {
+      await db.recursiveDelete(db.collection("users").doc(cleanUid));
+    } else {
+      await db.collection("users").doc(cleanUid).delete();
+    }
+    steps.push({ step: "delete_user_firestore_tree", ok: true });
+  } catch (err) {
+    steps.push({
+      step: "delete_user_firestore_tree",
+      ok: false,
+      detail: err instanceof Error ? err.message : "failed"
+    });
+  }
+  try {
+    const authDel = await deleteAuthUser(cleanUid);
+    steps.push({
+      step: "delete_firebase_auth_account",
+      ok: true,
+      detail: authDel.alreadyMissing ? "already_deleted" : "deleted"
+    });
+  } catch (err) {
+    steps.push({
+      step: "delete_firebase_auth_account",
+      ok: false,
+      detail: err instanceof Error ? err.message : "failed"
+    });
+  }
+  const criticalFailed = steps.some(
+    (s) => !s.ok && (s.step === "delete_user_firestore_tree" || s.step === "delete_firebase_auth_account")
+  );
+  try {
+    await db.collection("account_deletion_audit").doc(deletionId).set({
+      deletionId,
+      uidHash,
+      completedAt,
+      status: criticalFailed ? "partial_retry_needed" : "completed",
+      steps,
+      confirmationEmailStatus
+    });
+  } catch {
+  }
+  return {
+    deleted: !criticalFailed,
+    deletionId,
+    completedAt,
+    steps,
+    confirmationEmailStatus
+  };
+}
+async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
+  const vaultSnap = await db.collection("sharedVaults").where("memberUids", "array-contains", uid).get();
+  for (const vaultDoc of vaultSnap.docs) {
+    const vault = vaultDoc.data();
+    const memberUids = Array.isArray(vault.memberUids) ? vault.memberUids : [];
+    const remaining = memberUids.filter((m) => m !== uid);
+    const updates = {
+      memberUids: remaining,
+      updatedAt: nowIso
+    };
+    if (vault.createdBy === uid && remaining.length > 0) {
+      updates.createdBy = remaining[0];
+    }
+    if (remaining.length === 1) {
+      updates.targetRatio = { [remaining[0]]: 100 };
+    } else if (remaining.length === 0) {
+      updates.status = "archived";
+      updates.archivedAt = nowIso;
+    }
+    await vaultDoc.ref.set(updates, { merge: true });
+    await vaultDoc.ref.collection("members").doc(uid).set(
+      {
+        uid,
+        name: DELETED_USER_LABEL,
+        email: "",
+        avatarUrl: "",
+        status: "left",
+        isDeletedUser: true,
+        leftAt: nowIso
+      },
+      { merge: true }
+    );
+    const contribs = await vaultDoc.ref.collection("contributions").where("contributedByUid", "==", uid).get();
+    for (const c of contribs.docs) {
+      await c.ref.set({ contributorName: DELETED_USER_LABEL }, { merge: true });
+    }
+    const expenses = await vaultDoc.ref.collection("expenses").where("paidByUid", "==", uid).get();
+    for (const e of expenses.docs) {
+      await e.ref.set({ payerName: DELETED_USER_LABEL }, { merge: true });
+    }
+    const acts = await vaultDoc.ref.collection("activity").where("actorUid", "==", uid).get();
+    for (const a of acts.docs) {
+      await a.ref.set({ actorName: DELETED_USER_LABEL }, { merge: true });
+    }
+    const reqs = await vaultDoc.ref.collection("withdrawalRequests").get();
+    for (const r of reqs.docs) {
+      const data = r.data();
+      const patch = {};
+      if (data.requestedByUid === uid) {
+        patch.requesterName = DELETED_USER_LABEL;
+        if (data.status === "pending") {
+          patch.status = "cancelled";
+          patch.cancelledAt = nowIso;
+          patch.cancelReason = "Requester account permanently deleted";
+        }
+      }
+      if (data.approvedByUid === uid) patch.approverName = DELETED_USER_LABEL;
+      if (data.rejectedByUid === uid) patch.rejectorName = DELETED_USER_LABEL;
+      if (Object.keys(patch).length > 0) await r.ref.set(patch, { merge: true });
+    }
+    const invs = await vaultDoc.ref.collection("invitations").where("invitedByUid", "==", uid).get();
+    for (const inv of invs.docs) {
+      const d = inv.data();
+      await inv.ref.set(
+        {
+          invitedByName: DELETED_USER_LABEL,
+          ...d.status === "pending" ? { status: "revoked", revokedAt: nowIso } : {}
+        },
+        { merge: true }
+      );
+    }
+  }
+  const topInvs = await db.collection("vaultInvitations").where("invitedByUid", "==", uid).get();
+  for (const inv of topInvs.docs) {
+    const d = inv.data();
+    await inv.ref.set(
+      {
+        invitedByName: DELETED_USER_LABEL,
+        ...d.status === "pending" ? { status: "revoked", revokedAt: nowIso } : {}
+      },
+      { merge: true }
+    );
+  }
+}
+async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
+  const squads = await db.collection("study_squads").where("memberUids", "array-contains", uid).get();
+  for (const sqDoc of squads.docs) {
+    const sq = sqDoc.data();
+    const members = Array.isArray(sq.memberUids) ? sq.memberUids : [];
+    const remaining = members.filter((m) => m !== uid);
+    const msgs = await sqDoc.ref.collection("messages").where("senderId", "==", uid).get();
+    for (const m of msgs.docs) {
+      await m.ref.set({ senderName: DELETED_USER_LABEL, senderAvatar: "" }, { merge: true });
+    }
+    await sqDoc.ref.collection("typing").doc(uid).delete().catch(() => {
+    });
+    if (remaining.length === 0) {
+      const invites = await db.collection("squad_invites").where("squadId", "==", sqDoc.id).get();
+      for (const inv of invites.docs) await inv.ref.delete();
+      await sqDoc.ref.delete();
+    } else {
+      const updates = {
+        memberUids: remaining,
+        updatedAt: nowIso
+      };
+      if (sq.ownerUid === uid) {
+        updates.ownerUid = remaining[0];
+        const invites = await db.collection("squad_invites").where("squadId", "==", sqDoc.id).get();
+        for (const inv of invites.docs) {
+          await inv.ref.set({ ownerUid: remaining[0] }, { merge: true });
+        }
+      }
+      await sqDoc.ref.set(updates, { merge: true });
+    }
+  }
+}
+async function anonymizeStudyDmsForDeletedUser(db, uid) {
+  const dms = await db.collection("study_dms").where("participantUids", "array-contains", uid).get();
+  for (const dmDoc of dms.docs) {
+    const msgs = await dmDoc.ref.collection("messages").where("senderId", "==", uid).get();
+    for (const m of msgs.docs) {
+      await m.ref.set({ senderName: DELETED_USER_LABEL, senderAvatar: "" }, { merge: true });
+    }
+    await dmDoc.ref.collection("typing").doc(uid).delete().catch(() => {
+    });
+  }
+}
+function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
+  const raw = dbService.getRaw();
+  if (!raw) return;
+  if (Array.isArray(raw.users)) {
+    raw.users = raw.users.filter((u) => u.id !== uid);
+  }
+  if (Array.isArray(raw.userSettings)) {
+    raw.userSettings = raw.userSettings.filter((s) => s.userId !== uid);
+  }
+  if (Array.isArray(raw.userPrivacySettings)) {
+    raw.userPrivacySettings = raw.userPrivacySettings.filter((p) => p.userId !== uid);
+  }
+  if (Array.isArray(raw.studyChatMessages)) {
+    raw.studyChatMessages = raw.studyChatMessages.map(
+      (m) => m.senderId === uid ? { ...m, senderName: DELETED_USER_LABEL, senderAvatar: "" } : m
+    );
+  }
+  if (Array.isArray(raw.socialActivities)) {
+    raw.socialActivities = raw.socialActivities.map(
+      (a) => a.userId === uid ? { ...a, userName: DELETED_USER_LABEL, userAvatar: "" } : a
+    );
+  }
+  if (Array.isArray(raw.groupSessions)) {
+    raw.groupSessions = raw.groupSessions.map((gs) => ({
+      ...gs,
+      participantIds: Array.isArray(gs.participantIds) ? gs.participantIds.filter((pid) => pid !== uid) : [],
+      ...gs.hostId === uid ? { hostName: DELETED_USER_LABEL } : {}
+    }));
+  }
+  if (Array.isArray(raw.squadMembers)) {
+    raw.squadMembers = raw.squadMembers.filter((m) => m.userId !== uid);
+  }
+  if (Array.isArray(raw.vaultWithdrawalRequests)) {
+    raw.vaultWithdrawalRequests = raw.vaultWithdrawalRequests.map(
+      (r) => r.requestedByUid === uid ? {
+        ...r,
+        requesterName: DELETED_USER_LABEL,
+        ...r.status === "pending" ? { status: "cancelled", cancelledAt: nowIso } : {}
+      } : r
+    );
+  }
+}
+
+// server/routes/accountPrivacy.routes.ts
+init_emailNotificationService();
+
+// server/version.ts
+init_security();
+init_firebaseAdmin();
+import fs8 from "node:fs";
+import path7 from "node:path";
+import { fileURLToPath } from "node:url";
+var __filename = fileURLToPath(import.meta.url);
+var __dirname = path7.dirname(__filename);
+var cachedPackageVersion = null;
+function readPackageJsonVersion() {
+  const candidates = [
+    path7.resolve(process.cwd(), "package.json"),
+    path7.resolve(__dirname, "..", "package.json")
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (!fs8.existsSync(candidate)) continue;
+      const parsed = JSON.parse(fs8.readFileSync(candidate, "utf8"));
+      if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+        return parsed.version.trim();
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function getCanonicalAppVersion() {
+  if (cachedPackageVersion) return cachedPackageVersion;
+  cachedPackageVersion = readPackageJsonVersion() || process.env.APP_VERSION?.trim() || process.env.npm_package_version?.trim() || "2.1.0";
+  return cachedPackageVersion;
+}
+function getDeploymentSha() {
+  const raw = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || process.env.GIT_COMMIT_SHA?.trim() || process.env.GITHUB_SHA?.trim() || "";
+  if (!raw || !/^[a-fA-F0-9]{7,40}$/.test(raw)) {
+    return null;
+  }
+  return raw.slice(0, 7).toLowerCase();
+}
+function buildHealthPayload(options = {}) {
+  const rlStatus = getRateLimitStoreStatus();
+  const sha = getDeploymentSha();
+  const payload = {
+    status: "healthy",
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    version: getCanonicalAppVersion(),
+    rateLimitStore: rlStatus.status
+  };
+  if (options.platform) {
+    payload.platform = options.platform;
+  }
+  if (options.includeEnvironment) {
+    payload.environment = process.env.NODE_ENV || "development";
+  }
+  if (sha) {
+    payload.deploymentSha = sha;
+  }
+  return payload;
+}
+function buildReadinessPayload(options = {}) {
+  const rlStatus = getRateLimitStoreStatus();
+  const sha = getDeploymentSha();
+  const firebaseProjectConfigured = Boolean(
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || process.env.GCLOUD_PROJECT?.trim()
+  );
+  const firebaseAdminConfigured = hasServiceAccountCredentials();
+  return {
+    status: rlStatus.status === "unavailable" ? "degraded" : "ready",
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    version: getCanonicalAppVersion(),
+    ...options.platform ? { platform: options.platform } : {},
+    ...sha ? { deploymentSha: sha } : {},
+    checks: {
+      firebaseProjectConfigured,
+      firebaseAdminConfigured,
+      rateLimitStore: rlStatus.status,
+      sharedRateLimitConfigured: rlStatus.configured
+    }
+  };
+}
+function isProductionDeployment() {
+  return process.env.VERCEL_ENV === "production" || process.env.VERCEL === "1" && process.env.NODE_ENV === "production" || process.env.NODE_ENV === "production";
+}
+async function evaluateReadiness(options = {}) {
+  const rlStatus = getRateLimitStoreStatus();
+  const sha = getDeploymentSha();
+  const firebaseProjectConfigured = Boolean(
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || process.env.GCLOUD_PROJECT?.trim()
+  );
+  const firebaseAdminConfigured = hasServiceAccountCredentials();
+  const timeoutMs = Math.max(200, Math.min(options.timeoutMs ?? 2500, 1e4));
+  let firestoreReachable = null;
+  if (options.probeFirestore || firebaseAdminConfigured) {
+    let timer;
+    try {
+      const probe = options.probeFirestore ? options.probeFirestore() : getAdminFirestore().doc("_health/readiness").get().then(() => void 0);
+      await Promise.race([
+        probe,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("readiness_timeout")), timeoutMs);
+        })
+      ]);
+      firestoreReachable = true;
+    } catch {
+      firestoreReachable = false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  const isProd = isProductionDeployment();
+  const firebaseMissingOrUnreachable = !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
+  const rateLimitUnavailable = rlStatus.status === "unavailable" || isProd && (!rlStatus.configured || rlStatus.status !== "shared");
+  const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
+  const httpStatus = failingRequiredProd || rateLimitUnavailable ? 503 : 200;
+  const status = failingRequiredProd ? "not_ready" : rateLimitUnavailable ? "degraded" : "ready";
+  return {
+    httpStatus,
+    payload: {
+      status,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      version: getCanonicalAppVersion(),
+      ...options.platform ? { platform: options.platform } : {},
+      ...sha ? { deploymentSha: sha } : {},
+      checks: {
+        firebaseProjectConfigured,
+        firebaseAdminConfigured,
+        firestoreReachable,
+        rateLimitStore: rlStatus.status,
+        sharedRateLimitConfigured: rlStatus.configured
+      }
+    }
+  };
+}
+
+// server/routes/accountPrivacy.routes.ts
+var accountPrivacyRouter = Router9();
+accountPrivacyRouter.post(
+  "/account/delete-permanently",
+  asyncHandler(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const confirmationPhrase = typeof body.confirmationPhrase === "string" ? body.confirmationPhrase : "";
+    const reauthenticatedAt = typeof body.reauthenticatedAt === "number" ? body.reauthenticatedAt : 0;
+    if (confirmationPhrase !== "DELETE PERMANENTLY") {
+      res.status(400).json({ error: 'Please type "DELETE PERMANENTLY" to confirm permanent account deletion.' });
+      return;
+    }
+    if (reauthenticatedAt && Date.now() - reauthenticatedAt > 10 * 6e4) {
+      res.status(401).json({ error: "Reauthentication expired. Please reauthenticate and try again." });
+      return;
+    }
+    const result = await permanentlyDeleteAccount(auth.userId, confirmationPhrase);
+    res.status(result.deleted ? 200 : 207).json(result);
+  })
+);
+accountPrivacyRouter.get(
+  "/privacy-security/privacy",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json(await securityPrivacyService.getPrivacySettings(auth.userId));
+  })
+);
+accountPrivacyRouter.put(
+  "/privacy-security/privacy",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const updated = await securityPrivacyService.updatePrivacySettings(auth.userId, body);
+    res.json(updated);
+  })
+);
+accountPrivacyRouter.get(
+  "/privacy-security/blocked",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json({ blockedUsers: await securityPrivacyService.listBlockedUsers(auth.userId) });
+  })
+);
+accountPrivacyRouter.post(
+  "/privacy-security/blocked",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const targetUid = typeof body.targetUid === "string" ? body.targetUid : "";
+    const reason = typeof body.reason === "string" ? body.reason : void 0;
+    if (!targetUid.trim() || targetUid.trim() === auth.userId) {
+      res.status(400).json({ error: "Valid targetUid is required." });
+      return;
+    }
+    res.status(201).json(await securityPrivacyService.blockUser(auth.userId, targetUid, reason));
+  })
+);
+accountPrivacyRouter.delete(
+  "/privacy-security/blocked/:targetUid",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json(await securityPrivacyService.unblockUser(auth.userId, req.params.targetUid));
+  })
+);
+accountPrivacyRouter.get(
+  "/privacy-security/sessions",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json({ sessions: await securityPrivacyService.listSessions(auth.userId) });
+  })
+);
+accountPrivacyRouter.post(
+  "/privacy-security/sessions/heartbeat",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const session = await securityPrivacyService.registerOrTouchSession({
+      userId: auth.userId,
+      sessionId: typeof body.sessionId === "string" ? body.sessionId : void 0,
+      deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : void 0,
+      platform: typeof body.platform === "string" ? body.platform : void 0,
+      authMethod: body.authMethod === "google" || body.authMethod === "focusflow_id" || body.authMethod === "email" ? body.authMethod : "unknown",
+      ip: resolveClientIp(req),
+      userAgent: req.headers["user-agent"]
+    });
+    res.json({ session });
+  })
+);
+accountPrivacyRouter.delete(
+  "/privacy-security/sessions/:sessionId",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json(await securityPrivacyService.revokeSession(auth.userId, req.params.sessionId));
+  })
+);
+accountPrivacyRouter.post(
+  "/privacy-security/sessions/revoke-all",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json(await securityPrivacyService.revokeAllSessions(auth.userId));
+  })
+);
+accountPrivacyRouter.get(
+  "/privacy-security/events",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    res.json({ events: await securityPrivacyService.listSecurityEvents(auth.userId, limit) });
+  })
+);
+accountPrivacyRouter.post(
+  "/privacy-security/events/password-activity",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const action = body.action === "password_reset_requested" ? "password_reset_requested" : "password_changed";
+    const event = await securityPrivacyService.recordSecurityEvent({
+      userId: auth.userId,
+      eventType: action,
+      summary: action === "password_changed" ? "Account password was changed." : "Password reset email was requested.",
+      severity: "critical",
+      notifyEmail: true
+    });
+    res.status(201).json({ event });
+  })
+);
+accountPrivacyRouter.get(
+  "/notifications/email/status",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const cfg = getEmailProviderConfig();
+    const recent = await emailNotificationService.listOutbox(auth.userId, 25);
+    res.json({
+      provider: cfg.provider,
+      configured: cfg.configured,
+      missingEnv: cfg.missingEnv,
+      recent: recent.map((r) => ({
+        id: r.id,
+        templateKey: r.templateKey,
+        subject: r.subject,
+        status: r.status,
+        mandatory: r.mandatory,
+        attemptCount: r.attemptCount,
+        sentAt: r.sentAt ?? null,
+        lastError: r.lastError ?? null,
+        createdAt: r.createdAt
+      }))
+    });
+  })
+);
+accountPrivacyRouter.get(
+  "/system/info",
+  asyncHandler(async (_req, res) => {
+    const health = buildHealthPayload();
+    const readiness = buildReadinessPayload();
+    const emailCfg = getEmailProviderConfig();
+    const hasRedis = Boolean(
+      process.env.UPSTASH_REDIS_REST_URL?.trim() && process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+    );
+    const hasGoogleCalendarOAuth = Boolean(
+      process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
+    );
+    const checks = readiness.checks && typeof readiness.checks === "object" ? readiness.checks : {};
+    const firebaseAdminOk = checks.firebaseAdminConfigured === true;
+    const rateLimitStoreStatus = typeof checks.rateLimitStore === "string" ? checks.rateLimitStore : "unknown";
+    res.json({
+      appName: "FocusFlow & Finance",
+      version: getCanonicalAppVersion(),
+      deploymentSha: getDeploymentSha(),
+      environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "development",
+      runtime: `Node ${process.version}`,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      healthStatus: health.status,
+      readinessStatus: readiness.status,
+      integrations: {
+        firestoreAdmin: {
+          connected: firebaseAdminOk,
+          detail: firebaseAdminOk ? "Firebase Admin configured" : "Firebase Admin credentials missing"
+        },
+        fcmPush: {
+          connected: firebaseAdminOk,
+          detail: firebaseAdminOk ? "Firebase Admin initialized" : "Requires Firebase Admin credentials"
+        },
+        emailDelivery: {
+          connected: emailCfg.configured,
+          provider: emailCfg.provider,
+          detail: emailCfg.configured ? `Provider configured (${emailCfg.provider})` : "Not configured (missing RESEND_API_KEY / EMAIL_FROM or EMAIL_WEBHOOK_URL)"
+        },
+        sharedRateLimit: {
+          connected: hasRedis,
+          detail: hasRedis ? `Upstash Redis REST active (${rateLimitStoreStatus})` : `Firestore / local fallback active (${rateLimitStoreStatus})`
+        },
+        googleCalendarOAuth: {
+          connected: hasGoogleCalendarOAuth,
+          detail: hasGoogleCalendarOAuth ? "Server OAuth configured" : "Requires GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET"
+        },
+        googleSheetsTwoWay: {
+          connected: true,
+          detail: "Client OAuth + conflict-aware 3-way merge active"
+        }
+      }
+    });
+  })
+);
 
 // server/routes/index.ts
 var apiRouter = Router6();
@@ -46356,6 +48599,7 @@ apiRouter.use(pushRouter);
 apiRouter.use(wellbeingConnectOwnerRouter);
 apiRouter.use(achievementPassportOwnerRouter);
 apiRouter.use(authRouter);
+apiRouter.use(accountPrivacyRouter);
 apiRouter.use(focusFlowIdOwnerRouter);
 apiRouter.use(focusRouter);
 apiRouter.use(financeRouter);
@@ -46378,7 +48622,7 @@ init_security();
 
 // server/observability.ts
 init_security();
-import crypto21 from "node:crypto";
+import crypto25 from "node:crypto";
 var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
 var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
 function getRequestContext(req) {
@@ -46396,7 +48640,7 @@ function resolveOrGenerateRequestId(incomingHeader) {
       return trimmed;
     }
   }
-  return crypto21.randomUUID();
+  return crypto25.randomUUID();
 }
 function normalizeRouteLabel(req) {
   const expressRoute = req.route;
@@ -46473,119 +48717,6 @@ function createRequestContextMiddleware(options = {}) {
   };
 }
 var requestContextMiddleware = createRequestContextMiddleware();
-
-// server/version.ts
-init_security();
-init_firebaseAdmin();
-import fs8 from "node:fs";
-import path7 from "node:path";
-import { fileURLToPath } from "node:url";
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path7.dirname(__filename);
-var cachedPackageVersion = null;
-function readPackageJsonVersion() {
-  const candidates = [
-    path7.resolve(process.cwd(), "package.json"),
-    path7.resolve(__dirname, "..", "package.json")
-  ];
-  for (const candidate of candidates) {
-    try {
-      if (!fs8.existsSync(candidate)) continue;
-      const parsed = JSON.parse(fs8.readFileSync(candidate, "utf8"));
-      if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
-        return parsed.version.trim();
-      }
-    } catch {
-    }
-  }
-  return null;
-}
-function getCanonicalAppVersion() {
-  if (cachedPackageVersion) return cachedPackageVersion;
-  cachedPackageVersion = readPackageJsonVersion() || process.env.APP_VERSION?.trim() || process.env.npm_package_version?.trim() || "2.1.0";
-  return cachedPackageVersion;
-}
-function getDeploymentSha() {
-  const raw = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || process.env.GIT_COMMIT_SHA?.trim() || process.env.GITHUB_SHA?.trim() || "";
-  if (!raw || !/^[a-fA-F0-9]{7,40}$/.test(raw)) {
-    return null;
-  }
-  return raw.slice(0, 7).toLowerCase();
-}
-function buildHealthPayload(options = {}) {
-  const rlStatus = getRateLimitStoreStatus();
-  const sha = getDeploymentSha();
-  const payload = {
-    status: "healthy",
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    uptimeSeconds: Math.floor(process.uptime()),
-    version: getCanonicalAppVersion(),
-    rateLimitStore: rlStatus.status
-  };
-  if (options.platform) {
-    payload.platform = options.platform;
-  }
-  if (options.includeEnvironment) {
-    payload.environment = process.env.NODE_ENV || "development";
-  }
-  if (sha) {
-    payload.deploymentSha = sha;
-  }
-  return payload;
-}
-function isProductionDeployment() {
-  return process.env.VERCEL_ENV === "production" || process.env.VERCEL === "1" && process.env.NODE_ENV === "production" || process.env.NODE_ENV === "production";
-}
-async function evaluateReadiness(options = {}) {
-  const rlStatus = getRateLimitStoreStatus();
-  const sha = getDeploymentSha();
-  const firebaseProjectConfigured = Boolean(
-    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || process.env.GCLOUD_PROJECT?.trim()
-  );
-  const firebaseAdminConfigured = hasServiceAccountCredentials();
-  const timeoutMs = Math.max(200, Math.min(options.timeoutMs ?? 2500, 1e4));
-  let firestoreReachable = null;
-  if (options.probeFirestore || firebaseAdminConfigured) {
-    let timer;
-    try {
-      const probe = options.probeFirestore ? options.probeFirestore() : getAdminFirestore().doc("_health/readiness").get().then(() => void 0);
-      await Promise.race([
-        probe,
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error("readiness_timeout")), timeoutMs);
-        })
-      ]);
-      firestoreReachable = true;
-    } catch {
-      firestoreReachable = false;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-  const isProd = isProductionDeployment();
-  const firebaseMissingOrUnreachable = !firebaseProjectConfigured || !firebaseAdminConfigured || firestoreReachable === false;
-  const rateLimitUnavailable = rlStatus.status === "unavailable" || isProd && (!rlStatus.configured || rlStatus.status !== "shared");
-  const failingRequiredProd = isProd && (firebaseMissingOrUnreachable || rateLimitUnavailable);
-  const httpStatus = failingRequiredProd || rateLimitUnavailable ? 503 : 200;
-  const status = failingRequiredProd ? "not_ready" : rateLimitUnavailable ? "degraded" : "ready";
-  return {
-    httpStatus,
-    payload: {
-      status,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      version: getCanonicalAppVersion(),
-      ...options.platform ? { platform: options.platform } : {},
-      ...sha ? { deploymentSha: sha } : {},
-      checks: {
-        firebaseProjectConfigured,
-        firebaseAdminConfigured,
-        firestoreReachable,
-        rateLimitStore: rlStatus.status,
-        sharedRateLimitConfigured: rlStatus.configured
-      }
-    }
-  };
-}
 
 // server/serverless.ts
 var app = express();

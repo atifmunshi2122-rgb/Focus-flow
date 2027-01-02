@@ -182,13 +182,49 @@ export const FocusFlowLoginPage: React.FC = () => {
   const [legacyEmail, setLegacyEmail] = useState('');
   const [legacyPassword, setLegacyPassword] = useState('');
   const [isLegacyLoading, setIsLegacyLoading] = useState(false);
+  const [idLockoutUntilMs, setIdLockoutUntilMs] = useState<number>(() => {
+    try {
+      const saved = Number(window.sessionStorage.getItem('ff_id_lockout_until_ms') || '0');
+      return Number.isFinite(saved) && saved > Date.now() ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [lockoutNowMs, setLockoutNowMs] = useState<number>(() => Date.now());
+
+  React.useEffect(() => {
+    if (!idLockoutUntilMs || idLockoutUntilMs <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setLockoutNowMs(now);
+      if (now >= idLockoutUntilMs) {
+        setIdLockoutUntilMs(0);
+        try {
+          window.sessionStorage.removeItem('ff_id_lockout_until_ms');
+        } catch {
+          // ignore
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [idLockoutUntilMs]);
+
+  const idLockoutRemainingSec =
+    idLockoutUntilMs > lockoutNowMs ? Math.max(1, Math.ceil((idLockoutUntilMs - lockoutNowMs) / 1000)) : 0;
+  const formatLockoutRemaining = (sec: number) => {
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
 
   const isBusy = isGoogleLoading || isIdLoading || isLegacyLoading;
   const effectiveErrorMessage =
-    errorMessage ||
-    (authError
-      ? authError.summary || authError.title || 'Authentication failed. Please try again.'
-      : null);
+    idLockoutRemainingSec > 0
+      ? `Too many attempts. FocusFlow ID login is locked for ${formatLockoutRemaining(idLockoutRemainingSec)}. Google sign-in remains available.`
+      : errorMessage ||
+        (authError
+          ? authError.summary || authError.title || 'Authentication failed. Please try again.'
+          : null);
 
   const handleContainerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!enableInteractive) return;
@@ -232,6 +268,12 @@ export const FocusFlowLoginPage: React.FC = () => {
   const handleFocusFlowIdSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy) return;
+    if (idLockoutRemainingSec > 0) {
+      setErrorMessage(
+        `Too many attempts. FocusFlow ID login is locked for ${formatLockoutRemaining(idLockoutRemainingSec)}. Google sign-in remains available.`
+      );
+      return;
+    }
     const validation = validateFocusFlowIdInput(focusFlowId);
     if (!validation.valid) {
       setErrorMessage(validation.error);
@@ -244,11 +286,40 @@ export const FocusFlowLoginPage: React.FC = () => {
     setIsIdLoading(true);
     try {
       await signInWithFocusFlowId(validation.normalized);
+      setIdLockoutUntilMs(0);
+      try {
+        window.sessionStorage.removeItem('ff_id_lockout_until_ms');
+      } catch {
+        // ignore
+      }
       setAuthSuccessMethod('id');
       if (ambientEnabled) playAuthFeedbackTone('success');
       setSuccessMessage('FocusFlow ID verified. Opening your workspace...');
     } catch (err) {
-      setErrorMessage(mapAuthErrorMessage(err, 'id'));
+      const lockErr = err as { retryAfterSeconds?: number; lockedUntil?: string; remainingAttemptsBeforeLock?: number };
+      const parsedUntil = lockErr?.lockedUntil ? Date.parse(lockErr.lockedUntil) : NaN;
+      const retrySec = typeof lockErr?.retryAfterSeconds === 'number' && lockErr.retryAfterSeconds > 0 ? lockErr.retryAfterSeconds : 0;
+      const nextUntil =
+        Number.isFinite(parsedUntil) && parsedUntil > Date.now()
+          ? parsedUntil
+          : retrySec > 0
+            ? Date.now() + retrySec * 1000
+            : 0;
+      if (nextUntil > Date.now()) {
+        setLockoutNowMs(Date.now());
+        setIdLockoutUntilMs(nextUntil);
+        try {
+          window.sessionStorage.setItem('ff_id_lockout_until_ms', String(nextUntil));
+        } catch {
+          // ignore
+        }
+        const remSec = Math.max(1, Math.ceil((nextUntil - Date.now()) / 1000));
+        setErrorMessage(
+          `Too many attempts. FocusFlow ID login is locked for ${formatLockoutRemaining(remSec)}. Google sign-in remains available.`
+        );
+      } else {
+        setErrorMessage(mapAuthErrorMessage(err, 'id'));
+      }
     } finally {
       setIsIdLoading(false);
     }
