@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { Firestore } from 'firebase-admin/firestore';
-import { getAdminFirestore } from '../firebaseAdmin.js';
+import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
 
 export type EmailProviderKind = 'resend' | 'webhook' | 'unconfigured';
 
@@ -291,6 +291,7 @@ function createDefaultTransport(): { provider: EmailProviderKind; from: string |
 export class EmailNotificationService {
   constructor(
     private readonly dbProvider: () => Firestore | null = () => {
+      if (!hasServiceAccountCredentials()) return null;
       try {
         return getAdminFirestore();
       } catch {
