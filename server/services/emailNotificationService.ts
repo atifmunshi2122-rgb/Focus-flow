@@ -1,8 +1,9 @@
 import crypto from 'crypto';
+import nodemailer from 'nodemailer';
 import type { Firestore } from 'firebase-admin/firestore';
 import { getAdminFirestore, hasServiceAccountCredentials } from '../firebaseAdmin.js';
 
-export type EmailProviderKind = 'resend' | 'webhook' | 'unconfigured';
+export type EmailProviderKind = 'gmail' | 'resend' | 'webhook' | 'unconfigured';
 
 export type EmailDeliveryStatus =
   | 'queued'
@@ -99,21 +100,95 @@ export interface EmailSendResult {
   error?: string | null;
 }
 
+function normalizeGmailAppPassword(raw?: string): string {
+  return (raw || '').replace(/\s+/g, '').trim();
+}
+
+function resolveGmailPort(): { port: number; secure: boolean } {
+  const raw = Number(process.env.GMAIL_SMTP_PORT?.trim() || '465');
+  if (raw === 587) return { port: 587, secure: false };
+  return { port: 465, secure: true };
+}
+
+function formatGmailFromAddress(gmailUser: string): string {
+  const displayName = (process.env.EMAIL_FROM_NAME?.trim() || 'FocusFlow').replace(/[<>"]/g, '');
+  return `${displayName} <${gmailUser}>`;
+}
+
+export function classifyEmailDeliveryError(err: unknown): {
+  kind: 'auth' | 'quota' | 'rate_limit' | 'transient';
+  retryable: boolean;
+  backoffMsOverride?: number;
+  safeMessage: string;
+} {
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Email delivery failed');
+  // Redact anything that looks like credentials or long tokens
+  const safeMessage = rawMsg
+    .replace(/(pass(word)?|app.?password|token|secret)\s*[:=]\s*\S+/gi, '$1=[REDACTED]')
+    .slice(0, 400);
+
+  if (/EAUTH|\b535\b|Invalid login|Username and Password not accepted|BadCredentials/i.test(rawMsg)) {
+    return { kind: 'auth', retryable: false, safeMessage };
+  }
+  if (/Daily user sending limit|5\.4\.5|exceeded.*limit|quota/i.test(rawMsg)) {
+    return { kind: 'quota', retryable: true, backoffMsOverride: 60 * 60_000, safeMessage };
+  }
+  if (/\b421\b|\b450\b|\b454\b|\b429\b|rate.?limit|Too many login attempts|try again later/i.test(rawMsg)) {
+    return { kind: 'rate_limit', retryable: true, backoffMsOverride: 15 * 60_000, safeMessage };
+  }
+  return { kind: 'transient', retryable: true, safeMessage };
+}
+
 export function getEmailProviderConfig(): {
   provider: EmailProviderKind;
   configured: boolean;
   fromAddress: string | null;
   missingEnv: string[];
 } {
-  const resendKey = process.env.RESEND_API_KEY?.trim();
+  const requested = (process.env.EMAIL_PROVIDER?.trim().toLowerCase() || '') as EmailProviderKind | '';
+  const gmailUser = process.env.GMAIL_SMTP_USER?.trim() || '';
+  const gmailPass = normalizeGmailAppPassword(process.env.GMAIL_APP_PASSWORD);
+  const resendKey = process.env.RESEND_API_KEY?.trim() || '';
   const fromAddress = process.env.EMAIL_FROM?.trim() || null;
-  if (resendKey && fromAddress) {
-    return { provider: 'resend', configured: true, fromAddress, missingEnv: [] };
-  }
-  const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
-  if (webhookUrl) {
-    return { provider: 'webhook', configured: true, fromAddress: fromAddress || 'noreply@focusflow.app', missingEnv: [] };
-  }
+  const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim() || '';
+
+  const checkGmail = () => {
+    if (gmailUser && gmailPass && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmailUser)) {
+      return { provider: 'gmail' as const, configured: true, fromAddress: formatGmailFromAddress(gmailUser), missingEnv: [] };
+    }
+    const missing: string[] = [];
+    if (!gmailUser || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmailUser)) missing.push('GMAIL_SMTP_USER');
+    if (!gmailPass) missing.push('GMAIL_APP_PASSWORD');
+    return { provider: 'unconfigured' as const, configured: false, fromAddress: null, missingEnv: missing };
+  };
+
+  const checkResend = () => {
+    if (resendKey && fromAddress) {
+      return { provider: 'resend' as const, configured: true, fromAddress, missingEnv: [] };
+    }
+    const missing: string[] = [];
+    if (!resendKey) missing.push('RESEND_API_KEY');
+    if (!fromAddress) missing.push('EMAIL_FROM');
+    return { provider: 'unconfigured' as const, configured: false, fromAddress: null, missingEnv: missing };
+  };
+
+  const checkWebhook = () => {
+    if (webhookUrl) {
+      return { provider: 'webhook' as const, configured: true, fromAddress: fromAddress || 'noreply@focusflow.app', missingEnv: [] };
+    }
+    return { provider: 'unconfigured' as const, configured: false, fromAddress: null, missingEnv: ['EMAIL_WEBHOOK_URL'] };
+  };
+
+  // Explicit EMAIL_PROVIDER selection (fail closed if selected provider is missing creds)
+  if (requested === 'gmail') return checkGmail();
+  if (requested === 'resend') return checkResend();
+  if (requested === 'webhook') return checkWebhook();
+
+  // Backward-compatible auto-detection when EMAIL_PROVIDER is unset
+  if (resendKey && fromAddress) return checkResend();
+  if (gmailUser && gmailPass) return checkGmail();
+  if (webhookUrl) return checkWebhook();
+
   const missing: string[] = [];
   if (!resendKey) missing.push('RESEND_API_KEY');
   if (!fromAddress) missing.push('EMAIL_FROM');
@@ -260,6 +335,52 @@ function createDefaultTransport(): { provider: EmailProviderKind; from: string |
   const cfg = getEmailProviderConfig();
   if (!cfg.configured) {
     return { provider: 'unconfigured', from: null, transport: null };
+  }
+  if (cfg.provider === 'gmail') {
+    const gmailUser = process.env.GMAIL_SMTP_USER!.trim();
+    const gmailPass = normalizeGmailAppPassword(process.env.GMAIL_APP_PASSWORD);
+    const { port, secure } = resolveGmailPort();
+    return {
+      provider: 'gmail',
+      from: cfg.fromAddress,
+      transport: {
+        async send({ to, from, subject, html, text, idempotencyKey }) {
+          const transporter = nodemailer.createTransport({
+            host: 'smtp.gmail.com',
+            port,
+            secure,
+            requireTLS: !secure,
+            pool: false,
+            connectionTimeout: 10_000,
+            greetingTimeout: 10_000,
+            socketTimeout: 15_000,
+            tls: {
+              minVersion: 'TLSv1.2',
+            },
+            auth: {
+              user: gmailUser,
+              pass: gmailPass,
+            },
+          });
+          try {
+            // Single recipient only — never expose recipients via CC/BCC
+            const info = await transporter.sendMail({
+              from,
+              to,
+              subject,
+              html,
+              text,
+              headers: {
+                'X-FocusFlow-Idempotency-Key': idempotencyKey,
+              },
+            });
+            return { messageId: info?.messageId ?? null };
+          } finally {
+            transporter.close();
+          }
+        },
+      },
+    };
   }
   if (cfg.provider === 'resend') {
     const apiKey = process.env.RESEND_API_KEY!.trim();
@@ -621,15 +742,18 @@ export class EmailNotificationService {
         providerMessageId: delivered.messageId,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Email delivery failed';
+      const classified = classifyEmailDeliveryError(err);
       const attemptCount = sendingRecord.attemptCount;
-      const backoffMs = Math.min(3_600_000, 60_000 * Math.pow(3, Math.max(0, attemptCount - 1)));
+      const shouldStopRetrying = !classified.retryable || attemptCount >= sendingRecord.maxAttempts;
+      const backoffMs =
+        classified.backoffMsOverride ??
+        Math.min(3_600_000, 60_000 * Math.pow(3, Math.max(0, attemptCount - 1)));
       const failedRec: EmailOutboxRecord = {
         ...sendingRecord,
-        status: attemptCount >= sendingRecord.maxAttempts ? 'failed' : 'queued',
+        status: shouldStopRetrying ? 'failed' : 'queued',
         leaseExpiresAt: null,
-        lastError: msg.slice(0, 400),
-        nextRetryAt: attemptCount >= sendingRecord.maxAttempts ? null : new Date(now.getTime() + backoffMs).toISOString(),
+        lastError: classified.safeMessage,
+        nextRetryAt: shouldStopRetrying ? null : new Date(now.getTime() + backoffMs).toISOString(),
         updatedAt: nowIso,
       };
       await this.saveOutboxRecord(failedRec);

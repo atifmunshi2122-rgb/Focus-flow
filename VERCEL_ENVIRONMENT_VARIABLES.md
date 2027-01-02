@@ -252,13 +252,20 @@ Configure these variables in **Vercel Dashboard → Settings → Environment Var
 
 | Variable | Required | Scope | Purpose |
 | --- | --- | --- | --- |
+| `EMAIL_PROVIDER` | Optional | Production / Preview (Config) | Explicit provider selector: `gmail`, `resend`, or `webhook` (auto-detected if unset). |
+| `GMAIL_SMTP_USER` | Yes (for Gmail) | Production / Preview (Secret) | Authenticated Gmail address used as the sender (`smtp.gmail.com`). Never spoof another address. |
+| `GMAIL_APP_PASSWORD` | Yes (for Gmail) | Production / Preview (Secret) | 16-character **Google App Password** (NOT your regular Gmail password). Requires 2-Step Verification. |
+| `GMAIL_SMTP_PORT` | Optional (Gmail) | Production / Preview (Config) | `465` (default, implicit TLS) or `587` (STARTTLS). |
+| `EMAIL_FROM_NAME` | Optional (Gmail) | Production / Preview (Config) | Display name shown to recipients (defaults to `FocusFlow`). |
 | `RESEND_API_KEY` | Yes (for Resend) | Production / Preview (Secret) | Resend API key with **Sending access** only. |
 | `EMAIL_FROM` | Yes (for Resend) | Production / Preview (Config) | Verified sender address (SPF + DKIM verified), e.g. `FocusFlow <reports@yourdomain.com>`. |
 | `APP_PUBLIC_URL` | Yes | Production / Preview (Config) | Base origin used in email CTA links (no trailing slash). |
-| `EMAIL_WEBHOOK_URL` | Alternative | Production / Preview (Secret) | HTTPS relay URL when not using Resend. |
+| `EMAIL_WEBHOOK_URL` | Alternative | Production / Preview (Secret) | HTTPS relay URL when not using Resend/Gmail. |
 | `EMAIL_WEBHOOK_SECRET` | Optional (webhook) | Production / Preview (Secret) | Bearer token sent to `EMAIL_WEBHOOK_URL`. |
 | `CRON_SECRET` | Yes | Production / Preview (Secret) | High-entropy secret protecting `/api/cron/notifications/*` routes. |
 | `VITE_FIREBASE_VAPID_KEY` | Yes (for Web Push) | Production / Preview (Config) | Firebase Cloud Messaging **Web Push certificate** public key. |
+
+> **Gmail Sending Limits Note:** Standard personal `@gmail.com` accounts allow roughly **500 emails / 24 hours** (and lower burst/rate limits). FocusFlow uses `pool: false` (no persistent SMTP socket in Vercel serverless), sends individual emails (no CC/BCC), stops retrying on authentication errors (`535`/`EAUTH`), and defers retries with extended backoff on Gmail quota/throttle responses (`421`/`450`/`454`/`550 5.4.5`). For larger user populations, switch `EMAIL_PROVIDER=resend` with a verified custom domain.
 
 ### Scheduled Cron Endpoints (`vercel.json`)
 
