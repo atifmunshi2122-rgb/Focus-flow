@@ -269,9 +269,17 @@ export function resolveFirestoreDatabaseId(): string {
           '[PREVIEW_STAGING_CONFIG_MISSING] Vercel Preview requires explicit Staging VITE_FIREBASE_DATABASE_ID. Automatic fallback to Production Firestore Database is blocked.'
         );
       }
-      if (explicitDb === PRODUCTION_DATABASE_ID) {
+      // Validate complete (projectId, databaseId) identity: '(default)' is valid inside a dedicated staging project.
+      const resolvedProj = resolveProjectId();
+      if (
+        explicitDb === PRODUCTION_DATABASE_ID &&
+        (resolvedProj === PRODUCTION_PROJECT_ID ||
+          resolvedProj === 'focus-flow-by-atif' ||
+          resolvedProj === 'seismic-codex-m01dl' ||
+          resolvedProj === 'gen-lang-client-0390447756')
+      ) {
         throw new Error(
-          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firestore Database (${PRODUCTION_DATABASE_ID}). Preview must use a dedicated Staging Firestore Database.`
+          `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firestore Database (${PRODUCTION_DATABASE_ID}) on Production project (${resolvedProj}).`
         );
       }
       return explicitDb;
@@ -293,9 +301,16 @@ export function resolveFirestoreDatabaseId(): string {
         '[PREVIEW_STAGING_CONFIG_MISSING] Preview requires explicit Staging VITE_FIREBASE_DATABASE_ID. Automatic fallback to Production Firestore Database is blocked.'
       );
     }
-    if (explicitDb === PRODUCTION_DATABASE_ID) {
+    const resolvedProj = resolveProjectId();
+    if (
+      explicitDb === PRODUCTION_DATABASE_ID &&
+      (resolvedProj === PRODUCTION_PROJECT_ID ||
+        resolvedProj === 'focus-flow-by-atif' ||
+        resolvedProj === 'seismic-codex-m01dl' ||
+        resolvedProj === 'gen-lang-client-0390447756')
+    ) {
       throw new Error(
-        `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firestore Database (${PRODUCTION_DATABASE_ID}). Preview must use a dedicated Staging Firestore Database.`
+        `[STAGING_DATA_SAFETY_VIOLATION] Preview deployment cannot use Production Firestore Database (${PRODUCTION_DATABASE_ID}) on Production project (${resolvedProj}).`
       );
     }
     return explicitDb;
