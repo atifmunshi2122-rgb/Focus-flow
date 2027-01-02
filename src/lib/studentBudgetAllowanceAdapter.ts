@@ -4,12 +4,16 @@ import type {
   StudentBudgetPeriod,
   StudentDashboardSummary,
   StudentExpense,
+  StudentFixedCommitment,
   StudentPlanningMetrics,
 } from '../types/studentBudget.ts';
 import type { MonthlyAllowanceLedger } from './monthlyAllowanceEngine.ts';
 import { auth } from './firebase.ts';
 import { studentBudgetApi } from './studentBudgetApi.ts';
-import { computePeriodSpendable } from './studentBudgetEngine.ts';
+import {
+  computePeriodCommitmentBreakdown,
+  computePeriodSpendable,
+} from './studentBudgetEngine.ts';
 
 const LINK_FLAG_KEY_PREFIX = 'ff_sb_allowance_link_connected';
 const LINK_CURRENCY_KEY_PREFIX = 'ff_sb_allowance_link_currency';
@@ -397,6 +401,9 @@ export interface SyncedAllowanceContext {
   baseMonthlyBudgetMinor: number;
   carryForwardMinor: number;
   availableMonthlyBudgetMinor: number;
+  unpaidCommitmentReserveMinor: number;
+  flexibleSpendingAvailableMinor: number;
+  remainingBalanceMinor: number;
   monthlySpentMinor: number;
   emergencyReserveMinor: number;
   savingsBalanceMinor: number;
@@ -410,6 +417,7 @@ export interface SyncedAllowanceContext {
 export interface IntegrationConsistencyResult {
   healthy: boolean;
   syncedCount: number;
+  maActiveCount: number;
   missingInStudentBudgetCount: number;
   duplicateCount: number;
   conflictingCount: number;
@@ -432,6 +440,7 @@ export function runIntegrationConsistencyCheck(params: {
     return {
       healthy: true,
       syncedCount: 0,
+      maActiveCount: 0,
       missingInStudentBudgetCount: 0,
       duplicateCount: 0,
       conflictingCount: 0,
@@ -461,9 +470,11 @@ export function runIntegrationConsistencyCheck(params: {
   // Detect MA expenses missing or conflicting in Student Budget when connected
   let missingInStudentBudgetCount = 0;
   let conflictingCount = 0;
+  let maActiveCount = 0;
   if (link?.connected && link.studentId === summary.student.id) {
     for (const ma of maExpenses) {
       if (ma.id.startsWith('sb_exp_')) continue;
+      if (!ma.deletedAt) maActiveCount += 1;
       const extKey = `ma_exp:${ma.id}`;
       const matched = activeByExtId.get(extKey);
       if (ma.deletedAt) {
@@ -514,6 +525,7 @@ export function runIntegrationConsistencyCheck(params: {
   return {
     healthy: issues.length === 0,
     syncedCount,
+    maActiveCount,
     missingInStudentBudgetCount,
     duplicateCount,
     conflictingCount,
@@ -528,6 +540,7 @@ export function buildSyncedAllowanceOverlay(params: {
   summary: StudentDashboardSummary | null;
   currentPeriod: StudentBudgetPeriod | null;
   studentExpenses: readonly StudentExpense[];
+  commitments?: readonly StudentFixedCommitment[];
   planningMetrics?: StudentPlanningMetrics | null;
   fundingSource?: string;
   baseLedger: MonthlyAllowanceLedger;
@@ -537,7 +550,17 @@ export function buildSyncedAllowanceOverlay(params: {
   effectiveLedger: MonthlyAllowanceLedger;
   effectiveExpenses: ExpenseTransaction[];
 } {
-  const { link, summary, currentPeriod, studentExpenses, planningMetrics, fundingSource, baseLedger, baseExpenses } = params;
+  const {
+    link,
+    summary,
+    currentPeriod,
+    studentExpenses,
+    commitments = [],
+    planningMetrics,
+    fundingSource,
+    baseLedger,
+    baseExpenses,
+  } = params;
 
   if (!link || !link.connected || !summary || summary.student.id !== link.studentId) {
     return {
@@ -561,6 +584,27 @@ export function buildSyncedAllowanceOverlay(params: {
       ? computePeriodSpendable(currentPeriod)
       : summary.currentMonthSpendableMinor;
 
+  const periodBreakdown = currentPeriod
+    ? computePeriodCommitmentBreakdown({
+        period: currentPeriod,
+        expenses: studentExpenses,
+        commitments,
+      })
+    : null;
+  const unpaidCommitmentReserveMinor = periodBreakdown
+    ? periodBreakdown.unpaidCommitmentReserveMinor
+    : commitments
+        .filter((c) => c.status === 'unpaid' && c.dueDate.slice(0, 7) === monthKey)
+        .reduce((sum, c) => sum + c.amountMinor, 0);
+  const flexibleSpendingAvailableMinor = isFullBalanceMode
+    ? Math.max(0, availableMonthlyBudgetMinor - summary.currentMonthExpensesMinor)
+    : periodBreakdown
+      ? periodBreakdown.flexibleSpendingAvailableMinor
+      : Math.max(0, availableMonthlyBudgetMinor - unpaidCommitmentReserveMinor - summary.currentMonthExpensesMinor);
+  const remainingBalanceMinor = periodBreakdown
+    ? periodBreakdown.remainingBalanceMinor
+    : summary.currentMonthUnspentMinor;
+
   const context: SyncedAllowanceContext = {
     connected: true,
     studentId: summary.student.id,
@@ -570,20 +614,25 @@ export function buildSyncedAllowanceOverlay(params: {
     baseMonthlyBudgetMinor,
     carryForwardMinor,
     availableMonthlyBudgetMinor,
+    unpaidCommitmentReserveMinor,
+    flexibleSpendingAvailableMinor,
+    remainingBalanceMinor,
     monthlySpentMinor: summary.currentMonthExpensesMinor,
     emergencyReserveMinor: summary.emergencyReserveMinor,
     savingsBalanceMinor: summary.savingsBalanceMinor,
   };
 
   // Inject read-only in-memory synced funding for currentMonthKey without touching persisted deposits
+  // Subtract current-month unpaid commitment reserves so daily allowance reflects flexible spending headroom.
+  const effectiveMonthlyPoolMinor = Math.max(0, availableMonthlyBudgetMinor - unpaidCommitmentReserveMinor);
   const syncedDeposit =
-    availableMonthlyBudgetMinor > 0
+    effectiveMonthlyPoolMinor > 0
       ? {
           id: `__sb_sync_${summary.student.id}_${monthKey}`,
           monthKey,
-          amountPaise: availableMonthlyBudgetMinor,
+          amountPaise: effectiveMonthlyPoolMinor,
           date: `${monthKey}-01`,
-          note: `${context.fundingSource} (Synced: Base ${Math.round(baseMonthlyBudgetMinor / 100)} + Carry ${Math.round(carryForwardMinor / 100)})`,
+          note: `${context.fundingSource} (Synced: Base ${Math.round(baseMonthlyBudgetMinor / 100)} + Carry ${Math.round(carryForwardMinor / 100)} − Reserves ${Math.round(unpaidCommitmentReserveMinor / 100)})`,
           idempotencyKey: `sb_sync_${summary.student.id}_${monthKey}`,
           createdAt: link.connectedAt,
         }
@@ -616,7 +665,10 @@ export function buildSyncedAllowanceOverlay(params: {
       id: `sb_exp_${se.id}`,
       userId: se.ownerUid,
       billId: null,
-      type: 'variable',
+      type:
+        se.expenseKind === 'fixed_commitment' || se.expenseKind === 'recurring'
+          ? 'fixed'
+          : 'variable',
       categoryId: se.categoryId || 'cat_other',
       categoryName: se.categoryName,
       amountPaise: se.amountMinorUnits,

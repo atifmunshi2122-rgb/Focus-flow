@@ -183,6 +183,67 @@ export function computePeriodUnspent(period: Pick<
   return computePeriodSpendable(period) - period.expensesTotalMinor - period.savingsTransfersOutMinor;
 }
 
+export interface PeriodCommitmentBreakdown {
+  monthKey: string;
+  baseAllocationMinor: number;
+  carryForwardMinor: number;
+  totalAvailableMinor: number;
+  unpaidCommitmentReserveMinor: number;
+  paidCommitmentExpensesMinor: number;
+  otherExpensesMinor: number;
+  actualExpensesPaidMinor: number;
+  flexibleSpendingAvailableMinor: number;
+  remainingBalanceMinor: number;
+}
+
+/**
+ * Computes the month-specific allocation, unpaid commitment reserve, paid
+ * commitment expenses, and flexible spending headroom without double-counting
+ * paid commitments against unpaid reserves.
+ */
+export function computePeriodCommitmentBreakdown(params: {
+  period: StudentBudgetPeriod;
+  expenses: readonly StudentExpense[];
+  commitments: readonly StudentFixedCommitment[];
+}): PeriodCommitmentBreakdown {
+  const { period, expenses, commitments } = params;
+  const totalAvailableMinor = computePeriodSpendable(period);
+  const unpaidCommitmentReserveMinor = commitments
+    .filter((c) => c.status === 'unpaid' && c.dueDate.slice(0, 7) === period.monthKey)
+    .reduce((sum, c) => sum + c.amountMinor, 0);
+
+  let paidCommitmentExpensesMinor = 0;
+  let otherExpensesMinor = 0;
+  for (const exp of expenses) {
+    if (exp.reversedAt || exp.periodId !== period.monthKey) continue;
+    if (exp.expenseKind === 'fixed_commitment') {
+      paidCommitmentExpensesMinor += exp.amountMinorUnits;
+    } else {
+      otherExpensesMinor += exp.amountMinorUnits;
+    }
+  }
+
+  const actualExpensesPaidMinor = period.expensesTotalMinor;
+  const flexibleSpendingAvailableMinor = Math.max(
+    0,
+    totalAvailableMinor - unpaidCommitmentReserveMinor - actualExpensesPaidMinor
+  );
+  const remainingBalanceMinor = computePeriodUnspent(period);
+
+  return {
+    monthKey: period.monthKey,
+    baseAllocationMinor: period.fundedAllocationMinor,
+    carryForwardMinor: period.beginningCarryForwardMinor,
+    totalAvailableMinor,
+    unpaidCommitmentReserveMinor,
+    paidCommitmentExpensesMinor,
+    otherExpensesMinor,
+    actualExpensesPaidMinor,
+    flexibleSpendingAvailableMinor,
+    remainingBalanceMinor,
+  };
+}
+
 export function reconcilePeriod(period: StudentBudgetPeriod): number {
   const lhs =
     period.beginningCarryForwardMinor +
