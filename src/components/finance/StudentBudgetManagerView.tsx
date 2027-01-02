@@ -709,7 +709,10 @@ export const StudentBudgetManagerView: React.FC = () => {
                               ? allowanceLink.lastSyncedAt.slice(0, 19).replace('T', ' ')
                               : 'Never'}
                           </span>
-                          <span>Synced Transactions: {consistency.syncedCount}</span>
+                          <span>
+                            Synced Transactions: {consistency.syncedCount}
+                            {consistency.maActiveCount > 0 ? ` / ${consistency.maActiveCount}` : ''}
+                          </span>
                           <span>Duplicates Detected: {consistency.duplicateCount}</span>
                           <span>
                             Ledger Diff:{' '}
@@ -883,6 +886,7 @@ export const StudentBudgetManagerView: React.FC = () => {
                   currencyCode={report.summary.student.currencyCode}
                   periods={report.periods}
                   expenses={report.expenses}
+                  commitments={report.commitments}
                   currentMonthKey={currentMonth}
                   defaultDate={today}
                   onRecordExpense={async (monthKey, payload) => {

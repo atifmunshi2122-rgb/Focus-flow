@@ -2,17 +2,23 @@ import React, { useMemo, useState } from 'react';
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../../ui/ThemePrimitives.tsx';
 import { formatCurrency } from '../../../lib/currency.ts';
 import {
+  computePeriodCommitmentBreakdown,
   computePeriodSpendable,
   computePeriodUnspent,
   evaluateBudgetThreshold,
 } from '../../../lib/studentBudgetEngine.ts';
 import type { CurrencyCode } from '../../../types/index.ts';
-import type { StudentBudgetPeriod, StudentExpense } from '../../../types/studentBudget.ts';
+import type {
+  StudentBudgetPeriod,
+  StudentExpense,
+  StudentFixedCommitment,
+} from '../../../types/studentBudget.ts';
 
 interface Props {
   currencyCode: CurrencyCode;
   periods: StudentBudgetPeriod[];
   expenses: StudentExpense[];
+  commitments?: StudentFixedCommitment[];
   currentMonthKey: string;
   defaultDate: string;
   onRecordExpense: (
@@ -51,6 +57,7 @@ export const PeriodsAndExpensesPanel: React.FC<Props> = ({
   currencyCode,
   periods,
   expenses,
+  commitments = [],
   currentMonthKey,
   defaultDate,
   onRecordExpense,
@@ -404,7 +411,9 @@ export const PeriodsAndExpensesPanel: React.FC<Props> = ({
                   <th className="py-2 pr-3">Base Budget</th>
                   <th className="py-2 pr-3">Carry Forward</th>
                   <th className="py-2 pr-3">Available</th>
+                  <th className="py-2 pr-3">Reserved</th>
                   <th className="py-2 pr-3">Expenses</th>
+                  <th className="py-2 pr-3">Flexible</th>
                   <th className="py-2 pr-3">Savings Out</th>
                   <th className="py-2 pr-3">Remaining</th>
                   <th className="py-2">Action</th>
@@ -412,8 +421,13 @@ export const PeriodsAndExpensesPanel: React.FC<Props> = ({
               </thead>
               <tbody className="divide-y divide-[var(--ff-border-color)]">
                 {periods.map((p) => {
-                  const available = computePeriodSpendable(p);
-                  const unspent = computePeriodUnspent(p);
+                  const breakdown = computePeriodCommitmentBreakdown({
+                    period: p,
+                    expenses,
+                    commitments,
+                  });
+                  const available = breakdown.totalAvailableMinor;
+                  const unspent = breakdown.remainingBalanceMinor;
                   const threshold = evaluateBudgetThreshold(available, p.expensesTotalMinor);
                   const isFuture = p.monthKey > currentMonthKey;
                   return (
@@ -438,7 +452,9 @@ export const PeriodsAndExpensesPanel: React.FC<Props> = ({
                       <td className="py-2 pr-3">{formatCurrency(p.fundedAllocationMinor, currencyCode)}</td>
                       <td className="py-2 pr-3 text-cyan-400">+{formatCurrency(p.beginningCarryForwardMinor, currencyCode)}</td>
                       <td className="py-2 pr-3 font-semibold">{formatCurrency(available, currencyCode)}</td>
+                      <td className="py-2 pr-3 text-amber-300">{formatCurrency(breakdown.unpaidCommitmentReserveMinor, currencyCode)}</td>
                       <td className="py-2 pr-3 text-rose-400">{formatCurrency(p.expensesTotalMinor, currencyCode)}</td>
+                      <td className="py-2 pr-3 text-cyan-300">{formatCurrency(breakdown.flexibleSpendingAvailableMinor, currencyCode)}</td>
                       <td className="py-2 pr-3">{formatCurrency(p.savingsTransfersOutMinor, currencyCode)}</td>
                       <td className={`py-2 pr-3 font-semibold ${unspent < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                         {formatCurrency(unspent, currencyCode)}

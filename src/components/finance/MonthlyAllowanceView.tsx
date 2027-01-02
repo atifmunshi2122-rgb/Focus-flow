@@ -44,8 +44,10 @@ import {
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
 import {
   buildSyncedAllowanceOverlay,
+  deriveAllowanceConnectionState,
   flushAllowanceSyncQueue,
-  loadAllowanceSyncQueue,
+  getAllowanceSyncQueueStatus,
+  runIntegrationConsistencyCheck,
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
 import type { StudentAllowanceLink } from '../../types/studentBudget.ts';
@@ -210,12 +212,35 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
       summary: syncedReport?.summary ?? null,
       currentPeriod: syncedReport?.summary.currentPeriod ?? null,
       studentExpenses: syncedReport?.expenses ?? [],
+      commitments: syncedReport?.commitments ?? [],
       planningMetrics: syncedReport?.planningMetrics ?? null,
       fundingSource: activeReceipt?.sourceLabel || 'Student Budget Manager',
       baseLedger: ledger,
       baseExpenses: expenses,
     });
   }, [allowanceLink, syncedReport, ledger, expenses]);
+
+  const syncedConsistency = useMemo(() => {
+    if (!syncedReport) return null;
+    const queueStatus = getAllowanceSyncQueueStatus(currentUserId);
+    return runIntegrationConsistencyCheck({
+      link: allowanceLink,
+      summary: syncedReport.summary,
+      studentExpenses: syncedReport.expenses,
+      maExpenses: expenses,
+      pendingQueueCount: queueStatus.pendingCount,
+    });
+  }, [allowanceLink, syncedReport, expenses, currentUserId]);
+
+  const syncedConnectionStatus = useMemo(() => {
+    const queueStatus = getAllowanceSyncQueueStatus(currentUserId);
+    return deriveAllowanceConnectionState({
+      link: allowanceLink,
+      pendingCount: queueStatus.pendingCount,
+      quarantinedCount: queueStatus.quarantinedCount,
+      consistency: syncedConsistency,
+    });
+  }, [allowanceLink, syncedConsistency, currentUserId]);
 
   const dashboard = useMemo(() => {
     void clockTick;
@@ -568,6 +593,17 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
               <span className="px-2 py-0.5 rounded bg-[#1A261E] text-[#A5AEA5] font-medium">
                 Source: {syncedOverlay.context.fundingSource}
               </span>
+              <span
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                  syncedConnectionStatus.state === 'connected'
+                    ? 'bg-[#42C98A]/15 text-[#42C98A]'
+                    : syncedConnectionStatus.state === 'connection_error'
+                      ? 'bg-rose-500/15 text-rose-300'
+                      : 'bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {syncedConnectionStatus.label}
+              </span>
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#A5AEA5]">
               <span>
@@ -577,7 +613,15 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                 Carry-Forward: <strong className="text-[#42C98A]">+{formatINRPaise(syncedOverlay.context.carryForwardMinor)}</strong>
               </span>
               <span>
-                Available Budget: <strong className="text-[#B8F36B]">{formatINRPaise(syncedOverlay.context.availableMonthlyBudgetMinor)}</strong>
+                Total Available: <strong className="text-[#B8F36B]">{formatINRPaise(syncedOverlay.context.availableMonthlyBudgetMinor)}</strong>
+              </span>
+              {syncedOverlay.context.unpaidCommitmentReserveMinor > 0 && (
+                <span>
+                  Commitments Reserved: <strong className="text-amber-300">-{formatINRPaise(syncedOverlay.context.unpaidCommitmentReserveMinor)}</strong>
+                </span>
+              )}
+              <span>
+                Flexible Available: <strong className="text-cyan-300">{formatINRPaise(syncedOverlay.context.flexibleSpendingAvailableMinor)}</strong>
               </span>
               {syncedOverlay.context.emergencyReserveMinor > 0 && (
                 <span>
@@ -586,15 +630,22 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
               )}
               <span>
                 Sync:{' '}
-                <strong className="text-[#42C98A]">
-                  {loadAllowanceSyncQueue().length > 0
-                    ? `${loadAllowanceSyncQueue().length} pending`
-                    : allowanceLink?.lastSyncedAt
-                      ? `Synced ${allowanceLink.lastSyncedAt.slice(11, 16)} UTC`
-                      : 'Active'}
+                <strong className={syncedConnectionStatus.state === 'connected' ? 'text-[#42C98A]' : 'text-amber-300'}>
+                  {getAllowanceSyncQueueStatus(currentUserId).pendingCount > 0
+                    ? `${getAllowanceSyncQueueStatus(currentUserId).pendingCount} pending`
+                    : syncedConsistency && syncedConsistency.maActiveCount > 0
+                      ? `${syncedConsistency.syncedCount}/${syncedConsistency.maActiveCount} synced`
+                      : allowanceLink?.lastSyncedAt
+                        ? `Synced ${allowanceLink.lastSyncedAt.slice(11, 16)} UTC`
+                        : 'Active'}
                 </strong>
               </span>
             </div>
+            {syncedConsistency && syncedConsistency.issues.length > 0 && (
+              <div className="text-[11px] text-amber-300">
+                {syncedConsistency.issues[0]}
+              </div>
+            )}
           </div>
           <button
             type="button"
