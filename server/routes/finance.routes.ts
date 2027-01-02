@@ -2496,8 +2496,21 @@ financeRouter.post('/finance/student-budgets/profiles/:studentId/commitments/:co
 financeRouter.delete('/finance/student-budgets/profiles/:studentId/commitments/:commitmentId', asyncHandler(async (req: Request, res: Response) => {
   try {
     const { userId } = getAuth(req);
-    await studentBudgetService.deleteFixedCommitment(userId, req.params.studentId, req.params.commitmentId);
-    res.json({ deleted: true });
+    const rawScope = req.query.scope;
+    let scope: 'single' | 'series' = 'single';
+    if (rawScope !== undefined) {
+      if (rawScope !== 'single' && rawScope !== 'series') {
+        throw new StudentBudgetApiError(400, 'INVALID_INPUT', 'scope must be "single" or "series".');
+      }
+      scope = rawScope;
+    }
+    const result = await studentBudgetService.deleteFixedCommitment(
+      userId,
+      req.params.studentId,
+      req.params.commitmentId,
+      scope
+    );
+    res.json(result);
   } catch (err) {
     handleStudentBudgetError(res, err);
   }

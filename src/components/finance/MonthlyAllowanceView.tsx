@@ -47,6 +47,7 @@ import {
   deriveAllowanceConnectionState,
   flushAllowanceSyncQueue,
   getAllowanceSyncQueueStatus,
+  reconcileCrossModuleLedgers,
   runIntegrationConsistencyCheck,
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
@@ -251,6 +252,19 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
   }, [syncedOverlay, clockTick]);
 
   const { currentMonth, previousMonth, history } = dashboard;
+
+  const crossModuleReconciliation = useMemo(() => {
+    if (!syncedReport || !allowanceLink?.connected) return null;
+    return reconcileCrossModuleLedgers({
+      monthKey: currentMonth.monthKey,
+      period: syncedReport.summary.currentPeriod ?? null,
+      studentExpenses: syncedReport.expenses,
+      commitments: syncedReport.commitments,
+      allowanceContext: syncedOverlay.context,
+      allowanceExpenses: syncedOverlay.effectiveExpenses,
+      financeOverviewExpenses: expenses,
+    });
+  }, [syncedReport, allowanceLink, currentMonth.monthKey, syncedOverlay, expenses]);
 
   const selectedMonth: MonthAccountingSummary | null = useMemo(
     () => (selectedMonthKey ? history.find((m) => m.monthKey === selectedMonthKey) || null : null),
@@ -641,9 +655,10 @@ export const MonthlyAllowanceView: React.FC<MonthlyAllowanceViewProps> = ({
                 </strong>
               </span>
             </div>
-            {syncedConsistency && syncedConsistency.issues.length > 0 && (
+            {((syncedConsistency && syncedConsistency.issues.length > 0) ||
+              (crossModuleReconciliation && crossModuleReconciliation.diffs.length > 0)) && (
               <div className="text-[11px] text-amber-300">
-                {syncedConsistency.issues[0]}
+                {syncedConsistency?.issues[0] || crossModuleReconciliation?.diffs[0]?.reason}
               </div>
             )}
           </div>

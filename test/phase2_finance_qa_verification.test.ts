@@ -395,3 +395,116 @@ test('Phase 2 QA (Req 4): Exact ₹8,000 / ₹4,750 / ₹3,750 / ₹3,250 / ₹4
   });
   await checkFlexible(475_000, 50_000);
 });
+
+test('Recurring commitment delete supports single-month removal vs stopping series while preserving paid history', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const uid = 'uid_qa_rec_del';
+  const { result: profile } = await svc.createProfile(uid, 'idem_rd_p', {
+    displayName: 'Recurring Delete Student',
+    currencyCode: 'INR',
+    timezone: 'Asia/Kolkata',
+    planningDurationMonths: 3,
+    budgetMode: 'monthly_allocation',
+  });
+  await svc.recordReceipt(uid, profile.id, 'idem_rd_r', {
+    receivedDate: '2027-01-01',
+    receivedAmountMinor: 2_400_000,
+    currencyCode: 'INR',
+    coverageMonths: 3,
+    coverageStartMonth: '2027-01',
+    allocationMode: 'equal',
+  });
+  const { result: rentJan } = await svc.createFixedCommitment(uid, profile.id, 'idem_rd_c1', {
+    title: 'Room Rent',
+    categoryName: 'Housing',
+    amountMinor: 275_000,
+    currencyCode: 'INR',
+    kind: 'recurring',
+    dueDate: '2027-01-05',
+  });
+  const { result: wifiJan } = await svc.createFixedCommitment(uid, profile.id, 'idem_rd_c2', {
+    title: 'Wi-Fi',
+    categoryName: 'Utilities',
+    amountMinor: 50_000,
+    currencyCode: 'INR',
+    kind: 'recurring',
+    dueDate: '2027-01-10',
+  });
+
+  // 1. Single-month delete of Wi-Fi in Jan leaves Feb & Mar Wi-Fi intact
+  const singleRes = await svc.deleteFixedCommitment(uid, profile.id, wifiJan.id, 'single');
+  assert.equal(singleRes.deletedCount, 1);
+  let rep = await svc.getStudentReport(uid, profile.id);
+  const wifiRemaining = rep.commitments.filter((c) => c.title === 'Wi-Fi');
+  assert.deepEqual(
+    wifiRemaining.map((c) => c.dueDate.slice(0, 7)).sort(),
+    ['2027-02', '2027-03']
+  );
+
+  // 2. Pay Jan Room Rent, then stop Room Rent series from Feb -> Jan paid stays, Feb & Mar unpaid removed
+  await svc.payFixedCommitment(uid, profile.id, rentJan.id, 'idem_rd_pay', {
+    paidDate: '2027-01-05',
+  });
+  rep = await svc.getStudentReport(uid, profile.id);
+  const rentFeb = rep.commitments.find((c) => c.title === 'Room Rent' && c.dueDate.slice(0, 7) === '2027-02')!;
+  const seriesRes = await svc.deleteFixedCommitment(uid, profile.id, rentFeb.id, 'series');
+  assert.equal(seriesRes.deletedCount, 2);
+
+  rep = await svc.getStudentReport(uid, profile.id);
+  const rentAfter = rep.commitments.filter((c) => c.title === 'Room Rent');
+  assert.equal(rentAfter.length, 1);
+  assert.equal(rentAfter[0].dueDate.slice(0, 7), '2027-01');
+  assert.equal(rentAfter[0].status, 'paid');
+});
+
+test('reconcileCrossModuleLedgers catches independent Finance Overview divergences', async () => {
+  clearMemoryStudentBudgetStore();
+  const svc = new StudentBudgetService(new StudentBudgetRepository({ forceMemory: true }));
+  const uid = 'uid_qa_recon_diff';
+  const { result: profile } = await svc.createProfile(uid, 'idem_rcd_p', {
+    displayName: 'Recon Diff Student',
+    currencyCode: 'INR',
+    timezone: 'Asia/Kolkata',
+    planningDurationMonths: 1,
+    budgetMode: 'monthly_allocation',
+  });
+  await svc.recordReceipt(uid, profile.id, 'idem_rcd_r', {
+    receivedDate: '2027-01-01',
+    receivedAmountMinor: 800_000,
+    currencyCode: 'INR',
+    coverageMonths: 1,
+    coverageStartMonth: '2027-01',
+    allocationMode: 'equal',
+  });
+  const link = await svc.connectAllowanceLink(uid, profile.id);
+  const rep = await svc.getStudentReport(uid, profile.id);
+  const period = rep.periods.find((p) => p.monthKey === '2027-01')!;
+  const ov = buildSyncedAllowanceOverlay({
+    link,
+    summary: rep.summary,
+    currentPeriod: period,
+    studentExpenses: rep.expenses,
+    commitments: rep.commitments,
+    baseLedger: createEmptyLedger('2027-01'),
+    baseExpenses: [],
+  });
+
+  // Deliberately pass a diverging Finance Overview snapshot
+  const recon = reconcileCrossModuleLedgers({
+    monthKey: '2027-01',
+    period,
+    studentExpenses: rep.expenses,
+    commitments: rep.commitments,
+    allowanceContext: ov.context,
+    allowanceExpenses: ov.effectiveExpenses,
+    financeOverviewExpenses: [],
+    financeOverviewSummary: {
+      monthlyBudgetLimitPaise: 500_000,
+      reservedBillsPaise: 100_000,
+    },
+  });
+  assert.equal(recon.reconciled, false);
+  assert.ok(recon.diffs.some((d) => d.metric === 'Original Monthly Base' && d.financeOverviewValue === 500_000));
+  assert.ok(recon.diffs.some((d) => d.metric === 'Unpaid Reserves' && d.financeOverviewValue === 100_000));
+});

@@ -30900,18 +30900,48 @@ var StudentBudgetService = class {
       return { commitment: paidCommitment, expense };
     });
   }
-  async deleteFixedCommitment(ownerUid, studentId, commitmentId) {
-    await this.repo.runTransaction(ownerUid, async (tx) => {
+  async deleteFixedCommitment(ownerUid, studentId, commitmentId, scope = "single") {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
       await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getFixedCommitment(ownerUid, studentId, commitmentId);
       if (!existing) {
         throw new StudentBudgetApiError(404, "NOT_FOUND", "Fixed commitment not found.");
+      }
+      if (scope === "series") {
+        const groupId = existing.recurringGroupId || existing.id;
+        const existingMonth = existing.dueDate.slice(0, 7);
+        const allCommitments = await tx.listFixedCommitments(ownerUid, studentId);
+        const targets = allCommitments.filter(
+          (c) => (c.recurringGroupId || c.id) === groupId && c.status === "unpaid" && c.dueDate.slice(0, 7) >= existingMonth
+        );
+        if (targets.length === 0) {
+          throw new StudentBudgetApiError(
+            422,
+            "COMMITMENT_ALREADY_PAID",
+            "Cannot delete a paid commitment; reverse its expense instead."
+          );
+        }
+        const deletedIds = [];
+        for (const target of targets) {
+          await tx.deleteFixedCommitment(ownerUid, studentId, target.id);
+          deletedIds.push(target.id);
+        }
+        await this.appendAudit(
+          tx,
+          ownerUid,
+          studentId,
+          "commitment_deleted",
+          groupId,
+          `Stopped recurring commitment ${existing.title} from ${existingMonth} (${deletedIds.length} unpaid occurrences removed)`
+        );
+        return { deleted: true, deletedCount: deletedIds.length, deletedIds };
       }
       if (existing.status === "paid") {
         throw new StudentBudgetApiError(422, "COMMITMENT_ALREADY_PAID", "Cannot delete a paid commitment; reverse its expense instead.");
       }
       await tx.deleteFixedCommitment(ownerUid, studentId, commitmentId);
       await this.appendAudit(tx, ownerUid, studentId, "commitment_deleted", commitmentId, `Removed unpaid commitment ${existing.title}`);
+      return { deleted: true, deletedCount: 1, deletedIds: [commitmentId] };
     });
   }
   async reallocatePlanDuration(ownerUid, studentId, input) {
@@ -33475,8 +33505,21 @@ financeRouter.post("/finance/student-budgets/profiles/:studentId/commitments/:co
 financeRouter.delete("/finance/student-budgets/profiles/:studentId/commitments/:commitmentId", asyncHandler(async (req, res) => {
   try {
     const { userId } = getAuth(req);
-    await studentBudgetService.deleteFixedCommitment(userId, req.params.studentId, req.params.commitmentId);
-    res.json({ deleted: true });
+    const rawScope = req.query.scope;
+    let scope = "single";
+    if (rawScope !== void 0) {
+      if (rawScope !== "single" && rawScope !== "series") {
+        throw new StudentBudgetApiError(400, "INVALID_INPUT", 'scope must be "single" or "series".');
+      }
+      scope = rawScope;
+    }
+    const result = await studentBudgetService.deleteFixedCommitment(
+      userId,
+      req.params.studentId,
+      req.params.commitmentId,
+      scope
+    );
+    res.json(result);
   } catch (err) {
     handleStudentBudgetError(res, err);
   }

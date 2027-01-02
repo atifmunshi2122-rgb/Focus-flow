@@ -1732,18 +1732,58 @@ export class StudentBudgetService {
     });
   }
 
-  async deleteFixedCommitment(ownerUid: string, studentId: string, commitmentId: string): Promise<void> {
-    await this.repo.runTransaction(ownerUid, async (tx) => {
+  async deleteFixedCommitment(
+    ownerUid: string,
+    studentId: string,
+    commitmentId: string,
+    scope: 'single' | 'series' = 'single'
+  ): Promise<{ deleted: boolean; deletedCount: number; deletedIds: string[] }> {
+    return await this.repo.runTransaction(ownerUid, async (tx) => {
       await this.requireMutableProfile(tx, ownerUid, studentId);
       const existing = await tx.getFixedCommitment(ownerUid, studentId, commitmentId);
       if (!existing) {
         throw new StudentBudgetApiError(404, 'NOT_FOUND', 'Fixed commitment not found.');
       }
+
+      if (scope === 'series') {
+        const groupId = existing.recurringGroupId || existing.id;
+        const existingMonth = existing.dueDate.slice(0, 7);
+        const allCommitments = await tx.listFixedCommitments(ownerUid, studentId);
+        const targets = allCommitments.filter(
+          (c) =>
+            (c.recurringGroupId || c.id) === groupId &&
+            c.status === 'unpaid' &&
+            c.dueDate.slice(0, 7) >= existingMonth
+        );
+        if (targets.length === 0) {
+          throw new StudentBudgetApiError(
+            422,
+            'COMMITMENT_ALREADY_PAID',
+            'Cannot delete a paid commitment; reverse its expense instead.'
+          );
+        }
+        const deletedIds: string[] = [];
+        for (const target of targets) {
+          await tx.deleteFixedCommitment(ownerUid, studentId, target.id);
+          deletedIds.push(target.id);
+        }
+        await this.appendAudit(
+          tx,
+          ownerUid,
+          studentId,
+          'commitment_deleted',
+          groupId,
+          `Stopped recurring commitment ${existing.title} from ${existingMonth} (${deletedIds.length} unpaid occurrences removed)`
+        );
+        return { deleted: true, deletedCount: deletedIds.length, deletedIds };
+      }
+
       if (existing.status === 'paid') {
         throw new StudentBudgetApiError(422, 'COMMITMENT_ALREADY_PAID', 'Cannot delete a paid commitment; reverse its expense instead.');
       }
       await tx.deleteFixedCommitment(ownerUid, studentId, commitmentId);
       await this.appendAudit(tx, ownerUid, studentId, 'commitment_deleted', commitmentId, `Removed unpaid commitment ${existing.title}`);
+      return { deleted: true, deletedCount: 1, deletedIds: [commitmentId] };
     });
   }
 

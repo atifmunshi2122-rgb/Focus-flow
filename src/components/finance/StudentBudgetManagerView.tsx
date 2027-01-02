@@ -8,10 +8,13 @@ import {
 } from '../../lib/studentBudgetEngine.ts';
 import { studentBudgetApi, type StudentFullReport } from '../../lib/studentBudgetApi.ts';
 import { api } from '../../lib/api.ts';
+import { loadLocalAllowanceLedger } from '../../lib/monthlyAllowanceService.ts';
 import {
+  buildSyncedAllowanceOverlay,
   deriveAllowanceConnectionState,
   flushAllowanceSyncQueue,
   getAllowanceSyncQueueStatus,
+  reconcileCrossModuleLedgers,
   runIntegrationConsistencyCheck,
   setLocalAllowanceLinkFlag,
 } from '../../lib/studentBudgetAllowanceAdapter.ts';
@@ -453,6 +456,30 @@ export const StudentBudgetManagerView: React.FC = () => {
                   maExpenses,
                   pendingQueueCount: queueStatus.pendingCount,
                 });
+                const previewOverlay = isThisStudentConnected
+                  ? buildSyncedAllowanceOverlay({
+                      link: allowanceLink,
+                      summary: report.summary,
+                      currentPeriod: report.summary.currentPeriod ?? null,
+                      studentExpenses: report.expenses,
+                      commitments: report.commitments,
+                      planningMetrics: report.planningMetrics,
+                      fundingSource: 'Student Budget Manager',
+                      baseLedger: loadLocalAllowanceLedger(auth.currentUser?.uid || 'usr_guest'),
+                      baseExpenses: maExpenses,
+                    })
+                  : null;
+                const crossModuleReconciliation = reconcileCrossModuleLedgers({
+                  monthKey: report.summary.currentMonthKey,
+                  period: report.summary.currentPeriod ?? null,
+                  studentExpenses: report.expenses,
+                  commitments: report.commitments,
+                  allowanceContext: previewOverlay?.context ?? null,
+                  allowanceExpenses: previewOverlay?.effectiveExpenses ?? maExpenses,
+                  financeOverviewExpenses: maExpenses,
+                });
+                const totalIssueCount =
+                  consistency.issues.length + crossModuleReconciliation.diffs.length;
                 const connectionStatus = deriveAllowanceConnectionState({
                   link: allowanceLink,
                   connecting: linkingAllowance,
@@ -569,8 +596,10 @@ export const StudentBudgetManagerView: React.FC = () => {
                           {connectionStatus.label}
                         </ThemeBadge>
                         {isThisStudentConnected && (
-                          <ThemeBadge tone={consistency.healthy ? 'success' : 'warning'}>
-                            {consistency.healthy ? 'Consistent & Reconciled' : `${consistency.issues.length} Sync Issue(s)`}
+                          <ThemeBadge tone={consistency.healthy && crossModuleReconciliation.reconciled ? 'success' : 'warning'}>
+                            {consistency.healthy && crossModuleReconciliation.reconciled
+                              ? 'Consistent & Reconciled'
+                              : `${totalIssueCount} Sync Issue(s)`}
                           </ThemeBadge>
                         )}
                         {allowanceLink?.connected && !isThisStudentConnected && (
@@ -872,9 +901,9 @@ export const StudentBudgetManagerView: React.FC = () => {
                     await studentBudgetApi.payCommitment(id, commitmentId, paidDate);
                     await refreshSelected(id);
                   }}
-                  onDeleteCommitment={async (commitmentId) => {
+                  onDeleteCommitment={async (commitmentId, scope = 'single') => {
                     const id = report.summary.student.id;
-                    await studentBudgetApi.deleteCommitment(id, commitmentId);
+                    await studentBudgetApi.deleteCommitment(id, commitmentId, scope);
                     await refreshSelected(id);
                   }}
                 />
