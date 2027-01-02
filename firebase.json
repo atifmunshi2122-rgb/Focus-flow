@@ -29,11 +29,29 @@
     ],
     "rewrites": [
       {
-        "source": "**",
+        "regex": "^(?!/assets/|.*\\.(?:js|css|mjs|map)$).*$",
         "destination": "/index.html"
       }
     ],
     "headers": [
+      {
+        "source": "/index.html",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
       {
         "source": "/assets/**",
         "headers": [

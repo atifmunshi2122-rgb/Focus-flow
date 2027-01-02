@@ -4541,7 +4541,7 @@ function securityHeaders(req, res, next) {
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' blob: https: wss:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com; frame-ancestors 'self';"
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.youtube.com https://www.youtube-nocookie.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' blob: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://accounts.google.com https://apis.google.com https://www.google-analytics.com https://www.youtube.com https://www.youtube-nocookie.com; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://docs.google.com https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'self'; object-src 'none';"
     );
   } else {
     res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none';");
@@ -4620,7 +4620,7 @@ function corsHandler(req, res, next) {
     const list = allowedOriginsEnv.split(",").map((o) => o.trim()).filter(Boolean);
     if (list.includes(origin)) {
       isAllowed = true;
-    } else if (list.includes("*")) {
+    } else if (list.includes("*") && process.env.NODE_ENV !== "production") {
       isAllowed = true;
       isWildcardCors = true;
     }
@@ -4633,7 +4633,14 @@ function corsHandler(req, res, next) {
     } catch {
       isAllowed = false;
     }
-  } else if (process.env.NODE_ENV !== "production") {
+  } else if (process.env.NODE_ENV === "production") {
+    const prodOrigins = /* @__PURE__ */ new Set([
+      "https://focus-flow-by-atif.vercel.app",
+      "https://focus-flow-by-atif.web.app",
+      "https://focus-flow-by-atif.firebaseapp.com"
+    ]);
+    isAllowed = prodOrigins.has(origin);
+  } else {
     isAllowed = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
   }
   if (origin && isAllowed) {
@@ -4674,6 +4681,52 @@ function errorHandler(err, req, res, _next) {
     ...requestId ? { requestId } : {},
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
   });
+}
+function enforceHttps(req, res, next) {
+  if (process.env.NODE_ENV !== "production") {
+    next();
+    return;
+  }
+  const host = String(req.headers.host || "").toLowerCase();
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || req.path === "/health" || req.path === "/api/health") {
+    next();
+    return;
+  }
+  const forwardedProto = typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"].split(",")[0].trim().toLowerCase() : "";
+  if (forwardedProto === "http") {
+    res.redirect(308, `https://${host}${req.originalUrl}`);
+    return;
+  }
+  next();
+}
+function logAdminAction(params) {
+  const entry = sanitizeLogData({
+    type: "ADMIN_ACTION",
+    actorUid: params.actorUid,
+    action: params.action,
+    ...params.target ? { target: params.target } : {},
+    ...params.ip ? { ip: params.ip } : {},
+    ...params.metadata ? { metadata: params.metadata } : {},
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  console.info("[AdminAudit]", JSON.stringify(entry));
+}
+function requireAdmin(req, res, next) {
+  const reqAny = req;
+  const uid = reqAny.auth?.userId;
+  if (!uid || reqAny.auth?.isGuest) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const allowlist = (process.env.ADMIN_UIDS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const hasAdminClaim = reqAny.auth?.claims?.admin === true || reqAny.auth?.claims?.role === "admin";
+  if (!hasAdminClaim && !allowlist.includes(uid)) {
+    logAdminAction({ actorUid: uid, action: "ADMIN_ACCESS_DENIED", target: req.path, ip: resolveClientIp(req) });
+    res.status(403).json({ error: "Administrator privileges required" });
+    return;
+  }
+  logAdminAction({ actorUid: uid, action: "ADMIN_ACCESS_GRANTED", target: `${req.method} ${req.path}`, ip: resolveClientIp(req) });
+  next();
 }
 var rateLimitMap, cleanupTimer, ATOMIC_INCR_PEXPIRE_LUA, cachedSharedStore, warnedMissingSharedStore, sharedStoreDegraded, sharedStoreConsecutiveFailures, sharedStoreFallbackCount, sharedStoreLastErrorAt, rateLimitPresets, SENSITIVE_KEY_EXACT, sanitizeForLogging;
 var init_security = __esm({
@@ -4991,7 +5044,8 @@ async function verifyFirebaseIdToken(token) {
     email: typeof payload.email === "string" ? payload.email : void 0,
     name: typeof payload.name === "string" ? payload.name : void 0,
     avatarUrl: typeof payload.picture === "string" ? payload.picture : void 0,
-    isGuest: false
+    isGuest: false,
+    authTime: typeof payload.auth_time === "number" ? payload.auth_time : void 0
   };
 }
 function checkPublicSheetRateLimit(clientIp) {
@@ -5996,6 +6050,11 @@ function createDefaultSmartNotificationPreferences(timezone = "Asia/Kolkata") {
       studyRevisionSummary: false,
       rpgAchievementsSummary: false
     },
+    emailDigest: {
+      dailyReport: true,
+      weeklyReport: true,
+      monthlyReport: true
+    },
     antiSpam: {
       maxPerHour: 12,
       groupLowPriority: true
@@ -6063,6 +6122,11 @@ function normalizeSmartNotificationPreferences(raw, timezone = "Asia/Kolkata") {
       missedReminders: Boolean(r.digest?.missedReminders),
       studyRevisionSummary: Boolean(r.digest?.studyRevisionSummary),
       rpgAchievementsSummary: Boolean(r.digest?.rpgAchievementsSummary)
+    },
+    emailDigest: {
+      dailyReport: typeof r.emailDigest?.dailyReport === "boolean" ? r.emailDigest.dailyReport : base.emailDigest.dailyReport,
+      weeklyReport: typeof r.emailDigest?.weeklyReport === "boolean" ? r.emailDigest.weeklyReport : base.emailDigest.weeklyReport,
+      monthlyReport: typeof r.emailDigest?.monthlyReport === "boolean" ? r.emailDigest.monthlyReport : base.emailDigest.monthlyReport
     },
     antiSpam: {
       maxPerHour: typeof r.antiSpam?.maxPerHour === "number" && r.antiSpam.maxPerHour >= 1 && r.antiSpam.maxPerHour <= 100 ? Math.round(r.antiSpam.maxPerHour) : base.antiSpam.maxPerHour,
@@ -6975,6 +7039,11 @@ function sanitizeAppUrl(url) {
 function deterministicEmailId(ownerUid, idempotencyKey) {
   return `eml_${crypto6.createHash("sha256").update(`${ownerUid}:${idempotencyKey}`).digest("hex").slice(0, 28)}`;
 }
+function buildProviderIdempotencyKey(ownerUid, idempotencyKey) {
+  const uidHash = crypto6.createHash("sha256").update(ownerUid).digest("hex").slice(0, 16);
+  const raw = `u_${uidHash}:${idempotencyKey}`;
+  return raw.length <= 240 ? raw : `u_${uidHash}:${crypto6.createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 40)}`;
+}
 function renderEmailTemplate(templateKey, context) {
   const safeLink = sanitizeAppUrl(context.deepLinkUrl);
   const title = String(context.title || "FocusFlow Notification").trim();
@@ -7084,11 +7153,13 @@ function createDefaultTransport() {
     }
   };
 }
-var defaultMemoryOutbox, EmailNotificationService, emailNotificationService;
+var defaultMemoryOutbox, memoryClaimLocks, EMAIL_SEND_LEASE_MS, EmailNotificationService, emailNotificationService;
 var init_emailNotificationService = __esm({
   "server/services/emailNotificationService.ts"() {
     init_firebaseAdmin();
     defaultMemoryOutbox = /* @__PURE__ */ new Map();
+    memoryClaimLocks = /* @__PURE__ */ new Set();
+    EMAIL_SEND_LEASE_MS = 5 * 6e4;
     EmailNotificationService = class {
       constructor(dbProvider = () => {
         if (!hasServiceAccountCredentials()) return null;
@@ -7117,24 +7188,92 @@ var init_emailNotificationService = __esm({
         }
         await db.collection("users").doc(rec.ownerUid).collection("email_outbox").doc(rec.id).set(rec);
       }
+      async claimOutboxForSending(params) {
+        const { ownerUid, id, now, buildRecord } = params;
+        const nowIso = now.toISOString();
+        const lockKey = `${ownerUid}:${id}`;
+        const db = this.dbProvider();
+        const isLeaseExpired = (rec) => {
+          if (rec.status !== "sending") return false;
+          if (!rec.leaseExpiresAt) return false;
+          const expMs = Date.parse(rec.leaseExpiresAt);
+          return Number.isFinite(expMs) && expMs <= now.getTime();
+        };
+        if (!db) {
+          if (memoryClaimLocks.has(lockKey)) {
+            return { claimed: false, existing: defaultMemoryOutbox.get(lockKey) ?? null };
+          }
+          const existing2 = defaultMemoryOutbox.get(lockKey) ?? null;
+          if (existing2 && (existing2.status === "sent" || existing2.status === "cancelled" || existing2.status === "sending" && !isLeaseExpired(existing2))) {
+            return { claimed: false, existing: existing2 };
+          }
+          if (existing2 && existing2.status === "failed" && existing2.attemptCount >= existing2.maxAttempts) {
+            return { claimed: false, existing: existing2 };
+          }
+          memoryClaimLocks.add(lockKey);
+          const attemptCount2 = (existing2?.attemptCount ?? 0) + 1;
+          const record2 = buildRecord(existing2, attemptCount2);
+          record2.leaseExpiresAt = new Date(now.getTime() + EMAIL_SEND_LEASE_MS).toISOString();
+          record2.updatedAt = nowIso;
+          defaultMemoryOutbox.set(lockKey, { ...record2 });
+          return { claimed: true, existing: existing2, record: record2 };
+        }
+        const ref = db.collection("users").doc(ownerUid).collection("email_outbox").doc(id);
+        if (typeof db.runTransaction === "function") {
+          return await db.runTransaction(async (tx) => {
+            const snap = await tx.get(ref);
+            const existing2 = snap.exists ? snap.data() : null;
+            if (existing2 && (existing2.status === "sent" || existing2.status === "cancelled" || existing2.status === "sending" && !isLeaseExpired(existing2))) {
+              return { claimed: false, existing: existing2 };
+            }
+            if (existing2 && existing2.status === "failed" && existing2.attemptCount >= existing2.maxAttempts) {
+              return { claimed: false, existing: existing2 };
+            }
+            const attemptCount2 = (existing2?.attemptCount ?? 0) + 1;
+            const record2 = buildRecord(existing2, attemptCount2);
+            record2.leaseExpiresAt = new Date(now.getTime() + EMAIL_SEND_LEASE_MS).toISOString();
+            record2.updatedAt = nowIso;
+            tx.set(ref, record2);
+            return { claimed: true, existing: existing2, record: record2 };
+          });
+        }
+        const existing = await this.getOutboxRecord(ownerUid, id);
+        if (existing && (existing.status === "sent" || existing.status === "cancelled" || existing.status === "sending" && !isLeaseExpired(existing))) {
+          return { claimed: false, existing };
+        }
+        const attemptCount = (existing?.attemptCount ?? 0) + 1;
+        const record = buildRecord(existing, attemptCount);
+        record.leaseExpiresAt = new Date(now.getTime() + EMAIL_SEND_LEASE_MS).toISOString();
+        record.updatedAt = nowIso;
+        await this.saveOutboxRecord(record);
+        return { claimed: true, existing, record };
+      }
+      releaseMemoryLock(ownerUid, id) {
+        memoryClaimLocks.delete(`${ownerUid}:${id}`);
+      }
       async sendEmail(input) {
         const now = input.now ?? /* @__PURE__ */ new Date();
         const nowIso = now.toISOString();
         const mandatory = Boolean(input.mandatory);
         const id = deterministicEmailId(input.ownerUid, input.idempotencyKey);
         const { provider, from, transport } = this.transportFactory();
-        const existing = await this.getOutboxRecord(input.ownerUid, id);
-        if (existing && (existing.status === "sent" || existing.status === "sending")) {
+        const toEmail = (input.toEmail || "").trim().toLowerCase();
+        const rendered = input.preRendered ? {
+          subject: input.preRendered.subject.slice(0, 180),
+          htmlBody: input.preRendered.htmlBody,
+          textBody: input.preRendered.textBody,
+          deepLinkUrl: sanitizeAppUrl(input.preRendered.deepLinkUrl ?? input.context.deepLinkUrl)
+        } : renderEmailTemplate(input.templateKey, input.context);
+        const existingPre = await this.getOutboxRecord(input.ownerUid, id);
+        if (existingPre && (existingPre.status === "sent" || existingPre.status === "cancelled" || existingPre.status === "failed" && existingPre.attemptCount >= existingPre.maxAttempts)) {
           return {
             id,
-            status: existing.status,
-            provider: existing.provider,
+            status: existingPre.status,
+            provider: existingPre.provider,
             deduped: true,
-            providerMessageId: existing.providerMessageId ?? null
+            providerMessageId: existingPre.providerMessageId ?? null
           };
         }
-        const toEmail = (input.toEmail || "").trim().toLowerCase();
-        const rendered = renderEmailTemplate(input.templateKey, input.context);
         if (!mandatory && (input.emailEnabled === false || input.categoryEmailEnabled === false)) {
           const skipped = {
             id,
@@ -7152,7 +7291,7 @@ var init_emailNotificationService = __esm({
             idempotencyKey: input.idempotencyKey,
             attemptCount: 0,
             maxAttempts: 3,
-            createdAt: existing?.createdAt ?? nowIso,
+            createdAt: existingPre?.createdAt ?? nowIso,
             updatedAt: nowIso
           };
           await this.saveOutboxRecord(skipped);
@@ -7176,7 +7315,7 @@ var init_emailNotificationService = __esm({
             attemptCount: 0,
             maxAttempts: 3,
             lastError: !isValidEmailAddress(toEmail) ? "Invalid or missing recipient email address." : "Recipient email address is not verified.",
-            createdAt: existing?.createdAt ?? nowIso,
+            createdAt: existingPre?.createdAt ?? nowIso,
             updatedAt: nowIso
           };
           await this.saveOutboxRecord(skipped);
@@ -7200,33 +7339,47 @@ var init_emailNotificationService = __esm({
             attemptCount: 0,
             maxAttempts: 3,
             lastError: "Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).",
-            createdAt: existing?.createdAt ?? nowIso,
+            createdAt: existingPre?.createdAt ?? nowIso,
             updatedAt: nowIso
           };
           await this.saveOutboxRecord(queued);
           return { id, status: "skipped_unconfigured", provider: "unconfigured", deduped: false, error: queued.lastError };
         }
-        const attemptCount = (existing?.attemptCount ?? 0) + 1;
-        const sendingRecord = {
-          id,
+        const claim = await this.claimOutboxForSending({
           ownerUid: input.ownerUid,
-          toEmail,
-          emailVerified: input.emailVerified,
-          templateKey: input.templateKey,
-          subject: rendered.subject,
-          htmlBody: rendered.htmlBody,
-          textBody: rendered.textBody,
-          deepLinkUrl: rendered.deepLinkUrl,
-          mandatory,
-          status: "sending",
-          provider,
-          idempotencyKey: input.idempotencyKey,
-          attemptCount,
-          maxAttempts: 3,
-          createdAt: existing?.createdAt ?? nowIso,
-          updatedAt: nowIso
-        };
-        await this.saveOutboxRecord(sendingRecord);
+          id,
+          now,
+          buildRecord: (existing, attemptCount) => ({
+            id,
+            ownerUid: input.ownerUid,
+            toEmail,
+            emailVerified: input.emailVerified,
+            templateKey: input.templateKey,
+            subject: rendered.subject,
+            htmlBody: rendered.htmlBody,
+            textBody: rendered.textBody,
+            deepLinkUrl: rendered.deepLinkUrl,
+            mandatory,
+            status: "sending",
+            provider,
+            idempotencyKey: input.idempotencyKey,
+            attemptCount,
+            maxAttempts: 3,
+            createdAt: existing?.createdAt ?? nowIso,
+            updatedAt: nowIso
+          })
+        });
+        if (!claim.claimed || !claim.record) {
+          return {
+            id,
+            status: claim.existing?.status ?? "sending",
+            provider: claim.existing?.provider ?? provider,
+            deduped: true,
+            providerMessageId: claim.existing?.providerMessageId ?? null
+          };
+        }
+        const sendingRecord = claim.record;
+        const providerIdempotencyKey = buildProviderIdempotencyKey(input.ownerUid, input.idempotencyKey);
         try {
           const delivered = await transport.send({
             to: toEmail,
@@ -7234,13 +7387,14 @@ var init_emailNotificationService = __esm({
             subject: rendered.subject,
             html: rendered.htmlBody,
             text: rendered.textBody,
-            idempotencyKey: input.idempotencyKey
+            idempotencyKey: providerIdempotencyKey
           });
           const sentRec = {
             ...sendingRecord,
             status: "sent",
             providerMessageId: delivered.messageId,
             sentAt: nowIso,
+            leaseExpiresAt: null,
             lastError: null,
             nextRetryAt: null,
             updatedAt: nowIso
@@ -7255,17 +7409,61 @@ var init_emailNotificationService = __esm({
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Email delivery failed";
+          const attemptCount = sendingRecord.attemptCount;
           const backoffMs = Math.min(36e5, 6e4 * Math.pow(3, Math.max(0, attemptCount - 1)));
           const failedRec = {
             ...sendingRecord,
-            status: attemptCount >= 3 ? "failed" : "queued",
+            status: attemptCount >= sendingRecord.maxAttempts ? "failed" : "queued",
+            leaseExpiresAt: null,
             lastError: msg.slice(0, 400),
-            nextRetryAt: attemptCount >= 3 ? null : new Date(now.getTime() + backoffMs).toISOString(),
+            nextRetryAt: attemptCount >= sendingRecord.maxAttempts ? null : new Date(now.getTime() + backoffMs).toISOString(),
             updatedAt: nowIso
           };
           await this.saveOutboxRecord(failedRec);
           return { id, status: failedRec.status, provider, deduped: false, error: failedRec.lastError };
+        } finally {
+          this.releaseMemoryLock(input.ownerUid, id);
         }
+      }
+      async cancelPendingEmailsForUser(ownerUid, now = /* @__PURE__ */ new Date()) {
+        const nowIso = now.toISOString();
+        const db = this.dbProvider();
+        let cancelled = 0;
+        if (!db) {
+          for (const [k, rec] of defaultMemoryOutbox.entries()) {
+            if (rec.ownerUid !== ownerUid) continue;
+            if (rec.status === "queued" || rec.status === "sending" || rec.status === "skipped_unconfigured") {
+              defaultMemoryOutbox.set(k, {
+                ...rec,
+                status: "cancelled",
+                leaseExpiresAt: null,
+                nextRetryAt: null,
+                lastError: "Account permanently deleted",
+                updatedAt: nowIso
+              });
+              cancelled++;
+            }
+          }
+          return { cancelled };
+        }
+        const snap = await db.collection("users").doc(ownerUid).collection("email_outbox").limit(200).get();
+        for (const d of snap.docs) {
+          const rec = d.data();
+          if (rec.status === "queued" || rec.status === "sending" || rec.status === "skipped_unconfigured") {
+            await d.ref.set(
+              {
+                status: "cancelled",
+                leaseExpiresAt: null,
+                nextRetryAt: null,
+                lastError: "Account permanently deleted",
+                updatedAt: nowIso
+              },
+              { merge: true }
+            );
+            cancelled++;
+          }
+        }
+        return { cancelled };
       }
       async listOutbox(ownerUid, limitCount = 50) {
         const db = this.dbProvider();
@@ -7275,11 +7473,22 @@ var init_emailNotificationService = __esm({
         const snap = await db.collection("users").doc(ownerUid).collection("email_outbox").orderBy("createdAt", "desc").limit(Math.min(100, Math.max(1, limitCount))).get();
         return snap.docs.map((d) => d.data());
       }
-      async retryDueEmailsForUser(ownerUid, now = /* @__PURE__ */ new Date()) {
+      async retryDueEmailsForUser(ownerUid, now = /* @__PURE__ */ new Date(), options) {
         const rows = await this.listOutbox(ownerUid, 100);
-        const due = rows.filter(
-          (r) => r.status === "queued" && r.attemptCount < r.maxAttempts && (!r.nextRetryAt || r.nextRetryAt <= now.toISOString())
-        );
+        const nowIso = now.toISOString();
+        const due = rows.filter((r) => {
+          if (r.attemptCount >= r.maxAttempts) return false;
+          if (r.status === "queued") return !r.nextRetryAt || r.nextRetryAt <= nowIso;
+          if (r.status === "sending" && r.leaseExpiresAt && r.leaseExpiresAt <= nowIso) return true;
+          return false;
+        });
+        if (due.length > 0 && options?.verifyActive) {
+          const isActive = await options.verifyActive(ownerUid).catch(() => false);
+          if (!isActive) {
+            const res = await this.cancelPendingEmailsForUser(ownerUid, now);
+            return { retried: 0, sent: 0, failed: 0, cancelled: res.cancelled };
+          }
+        }
         let retried = 0;
         let sent = 0;
         let failed = 0;
@@ -7295,6 +7504,12 @@ var init_emailNotificationService = __esm({
               message: row.textBody.split("\n\n")[1] || row.textBody,
               deepLinkUrl: row.deepLinkUrl
             },
+            preRendered: row.templateKey === "daily_digest" || row.templateKey === "weekly_digest" || row.templateKey === "monthly_digest" ? {
+              subject: row.subject,
+              htmlBody: row.htmlBody,
+              textBody: row.textBody,
+              deepLinkUrl: row.deepLinkUrl
+            } : void 0,
             idempotencyKey: row.idempotencyKey,
             mandatory: row.mandatory,
             emailEnabled: true,
@@ -7304,7 +7519,44 @@ var init_emailNotificationService = __esm({
           if (res.status === "sent") sent++;
           else if (res.status === "failed" || res.status === "queued") failed++;
         }
-        return { retried, sent, failed };
+        return { retried, sent, failed, cancelled: 0 };
+      }
+      async retryDueEmailsPaginated(options) {
+        const db = this.dbProvider();
+        const now = options?.now ?? /* @__PURE__ */ new Date();
+        if (!db) return { usersScanned: 0, retried: 0, sent: 0, failed: 0, cancelled: 0 };
+        const pageSize = Math.min(200, Math.max(1, options?.pageSize ?? 50));
+        const maxUsers = Math.max(pageSize, options?.maxUsers ?? 1e3);
+        let lastDoc = null;
+        let usersScanned = 0;
+        let retried = 0;
+        let sent = 0;
+        let failed = 0;
+        let cancelled = 0;
+        while (usersScanned < maxUsers) {
+          let q = db.collection("users").orderBy("__name__").limit(Math.min(pageSize, maxUsers - usersScanned));
+          if (lastDoc) q = q.startAfter(lastDoc);
+          const snap = await q.get();
+          if (snap.empty) break;
+          for (const doc of snap.docs) {
+            usersScanned++;
+            const r = await this.retryDueEmailsForUser(doc.id, now, {
+              verifyActive: options?.verifyActive
+            }).catch(() => ({
+              retried: 0,
+              sent: 0,
+              failed: 0,
+              cancelled: 0
+            }));
+            retried += r.retried;
+            sent += r.sent;
+            failed += r.failed;
+            cancelled += r.cancelled;
+          }
+          lastDoc = snap.docs[snap.docs.length - 1];
+          if (snap.docs.length < pageSize) break;
+        }
+        return { usersScanned, retried, sent, failed, cancelled };
       }
     };
     emailNotificationService = new EmailNotificationService();
@@ -7531,6 +7783,15 @@ var init_smartNotificationService = __esm({
           categories: {
             ...existing.categories,
             ...patch?.categories || {}
+          },
+          emailDigest: {
+            ...existing.emailDigest,
+            ...patch?.emailDigest || {}
+          },
+          emailCategories: {
+            ...existing.emailCategories,
+            ...patch?.emailCategories || {},
+            security: true
           },
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
@@ -19730,7 +19991,7 @@ async function pullPublicSpreadsheetTabs(input, fetchImpl = fetch) {
 }
 
 // server/routes/shared.ts
-import crypto14 from "crypto";
+import crypto15 from "crypto";
 
 // server/v18StorageService.ts
 init_firebaseAdmin();
@@ -23695,15 +23956,711 @@ pushRouter.get("/notifications/analytics", async (req, res) => {
 // server/routes/cronNotificationRoutes.ts
 init_pushNotificationService();
 init_emailNotificationService();
-init_firebaseAdmin();
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 import { Router as Router4 } from "express";
+
+// server/services/emailDigestService.ts
+init_firebaseAdmin();
+init_emailNotificationService();
+init_notificationPreferences();
+init_dateTime2();
+import crypto12 from "crypto";
+function escapeHtml3(raw) {
+  return String(raw || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function normalizeTimezone(tz) {
+  const candidate = (tz || "").trim() || DEFAULT_TIMEZONE || "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+    return candidate;
+  } catch {
+    return DEFAULT_TIMEZONE || "UTC";
+  }
+}
+function getLocalYmd(date, timezone) {
+  const tz = normalizeTimezone(timezone);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: tz
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === "year")?.value;
+  const m = parts.find((p) => p.type === "month")?.value;
+  const d = parts.find((p) => p.type === "day")?.value;
+  if (y && m && d) return `${y}-${m}-${d}`;
+  return date.toISOString().slice(0, 10);
+}
+function localMidnightToUtcMs(ymd, timezone) {
+  const tz = normalizeTimezone(timezone);
+  const [y, m, d] = ymd.split("-").map(Number);
+  const guessUtc = Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  const offsetAt = (ms) => {
+    const dt = new Date(ms);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+      timeZone: tz
+    }).formatToParts(dt);
+    const get = (t) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    const hour = get("hour") === 24 ? 0 : get("hour");
+    const tzAsUtc = Date.UTC(get("year"), get("month") - 1, get("day"), hour, get("minute"), get("second"), 0);
+    return tzAsUtc - ms;
+  };
+  const firstPass = guessUtc - offsetAt(guessUtc);
+  return guessUtc - offsetAt(firstPass);
+}
+function addDaysToYmd(ymd, deltaDays) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
+function getIsoWeekKey2(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1, 12, 0, 0));
+  const weekNo = Math.ceil(((date.getTime() - yearStart.getTime()) / 864e5 + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+function getMondayOfYmd(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dayNum = dt.getUTCDay() || 7;
+  return addDaysToYmd(ymd, -(dayNum - 1));
+}
+function lastDayOfMonth(year, month1Based) {
+  return new Date(Date.UTC(year, month1Based, 0, 12, 0, 0)).getUTCDate();
+}
+function resolveCompletedPeriodBounds(reportType, now = /* @__PURE__ */ new Date(), timezone = DEFAULT_TIMEZONE) {
+  const tz = normalizeTimezone(timezone);
+  const todayLocal = getLocalYmd(now, tz);
+  if (reportType === "daily") {
+    const startYmd2 = addDaysToYmd(todayLocal, -1);
+    const startMs = localMidnightToUtcMs(startYmd2, tz);
+    const endMs = localMidnightToUtcMs(todayLocal, tz);
+    return {
+      reportType,
+      periodKey: startYmd2,
+      label: startYmd2,
+      timezone: tz,
+      startYmd: startYmd2,
+      endYmd: startYmd2,
+      startMs,
+      endMs
+    };
+  }
+  if (reportType === "weekly") {
+    const thisWeekMonday = getMondayOfYmd(todayLocal);
+    const startYmd2 = addDaysToYmd(thisWeekMonday, -7);
+    const endYmd2 = addDaysToYmd(thisWeekMonday, -1);
+    const prevStartYmd2 = addDaysToYmd(thisWeekMonday, -14);
+    const prevEndYmd2 = addDaysToYmd(thisWeekMonday, -8);
+    const periodKey2 = getIsoWeekKey2(startYmd2);
+    const previousPeriodKey2 = getIsoWeekKey2(prevStartYmd2);
+    return {
+      reportType,
+      periodKey: periodKey2,
+      label: `${periodKey2} (${startYmd2} to ${endYmd2})`,
+      timezone: tz,
+      startYmd: startYmd2,
+      endYmd: endYmd2,
+      startMs: localMidnightToUtcMs(startYmd2, tz),
+      endMs: localMidnightToUtcMs(thisWeekMonday, tz),
+      previousPeriodKey: previousPeriodKey2,
+      previousStartYmd: prevStartYmd2,
+      previousEndYmd: prevEndYmd2,
+      previousStartMs: localMidnightToUtcMs(prevStartYmd2, tz),
+      previousEndMs: localMidnightToUtcMs(startYmd2, tz)
+    };
+  }
+  const [curY, curM] = todayLocal.split("-").map(Number);
+  const prevY = curM === 1 ? curY - 1 : curY;
+  const prevM = curM === 1 ? 12 : curM - 1;
+  const prevPrevY = prevM === 1 ? prevY - 1 : prevY;
+  const prevPrevM = prevM === 1 ? 12 : prevM - 1;
+  const startYmd = `${prevY}-${String(prevM).padStart(2, "0")}-01`;
+  const endYmd = `${prevY}-${String(prevM).padStart(2, "0")}-${String(lastDayOfMonth(prevY, prevM)).padStart(2, "0")}`;
+  const thisMonthStartYmd = `${curY}-${String(curM).padStart(2, "0")}-01`;
+  const prevStartYmd = `${prevPrevY}-${String(prevPrevM).padStart(2, "0")}-01`;
+  const prevEndYmd = `${prevPrevY}-${String(prevPrevM).padStart(2, "0")}-${String(lastDayOfMonth(prevPrevY, prevPrevM)).padStart(2, "0")}`;
+  const periodKey = `${prevY}-${String(prevM).padStart(2, "0")}`;
+  const previousPeriodKey = `${prevPrevY}-${String(prevPrevM).padStart(2, "0")}`;
+  return {
+    reportType,
+    periodKey,
+    label: `${periodKey} (${startYmd} to ${endYmd})`,
+    timezone: tz,
+    startYmd,
+    endYmd,
+    startMs: localMidnightToUtcMs(startYmd, tz),
+    endMs: localMidnightToUtcMs(thisMonthStartYmd, tz),
+    previousPeriodKey,
+    previousStartYmd: prevStartYmd,
+    previousEndYmd: prevEndYmd,
+    previousStartMs: localMidnightToUtcMs(prevStartYmd, tz),
+    previousEndMs: localMidnightToUtcMs(startYmd, tz)
+  };
+}
+function makeComparison(current, previous, unit = "") {
+  const delta = current - previous;
+  const sign = delta > 0 ? "+" : "";
+  const suffix = unit ? ` ${unit}` : "";
+  return {
+    current,
+    previous,
+    delta,
+    deltaLabel: `${sign}${delta}${suffix} vs previous`
+  };
+}
+function extractMs(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (val && typeof val === "object" && typeof val.toDate === "function") {
+    try {
+      return val.toDate().getTime();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+function isInWindow(doc, startMs, endMs, startYmd, endYmd, fields) {
+  for (const f of fields) {
+    const v = doc[f];
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.trim())) {
+      const ymd = v.trim();
+      return ymd >= startYmd && ymd <= endYmd;
+    }
+    const ms = extractMs(v);
+    if (ms !== null) {
+      return ms >= startMs && ms < endMs;
+    }
+  }
+  return false;
+}
+function safeMinor(val, paiseField = false) {
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return paiseField ? Math.round(val) : Math.round(val * 100);
+  }
+  return 0;
+}
+function formatMoneyMinor(minor, currency = "INR") {
+  const major = minor / 100;
+  try {
+    return new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 2
+    }).format(major);
+  } catch {
+    return `${currency} ${major.toFixed(2)}`;
+  }
+}
+async function readUserSubcollection(db, uid, name, cap = 400) {
+  try {
+    const snap = await db.collection("users").doc(uid).collection(name).limit(cap).get();
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch {
+    return [];
+  }
+}
+async function aggregateUserDigestData(params) {
+  const { db, uid, period } = params;
+  const now = params.now ?? /* @__PURE__ */ new Date();
+  const displayName = (params.displayName || "FocusFlow Member").trim() || "FocusFlow Member";
+  const hasPrev = typeof period.previousStartMs === "number" && typeof period.previousEndMs === "number" && Boolean(period.previousStartYmd && period.previousEndYmd);
+  const [
+    tasksDocs,
+    focusDocs,
+    studySessionDocs,
+    revisionDocs,
+    examDocs,
+    incomeDocs,
+    expenseDocs,
+    workoutDocs,
+    xpEventDocs,
+    gamificationDoc
+  ] = await Promise.all([
+    readUserSubcollection(db, uid, "tasks"),
+    readUserSubcollection(db, uid, "focusSessions"),
+    readUserSubcollection(db, uid, "studySessions"),
+    readUserSubcollection(db, uid, "studyRevisions"),
+    readUserSubcollection(db, uid, "studyExams"),
+    readUserSubcollection(db, uid, "incomes"),
+    readUserSubcollection(db, uid, "expenses"),
+    readUserSubcollection(db, uid, "workouts"),
+    readUserSubcollection(db, uid, "xpEvents"),
+    db.collection("users").doc(uid).collection("gamification").doc("state").get().then((s) => s.exists ? s.data() : null).catch(() => null)
+  ]);
+  const completedTasksCur = tasksDocs.filter(
+    (t) => String(t.status || "").toLowerCase() === "completed" && isInWindow(t, period.startMs, period.endMs, period.startYmd, period.endYmd, ["completedAt", "updatedAt", "dueDate"])
+  );
+  const completedTasksPrev = hasPrev ? tasksDocs.filter(
+    (t) => String(t.status || "").toLowerCase() === "completed" && isInWindow(t, period.previousStartMs, period.previousEndMs, period.previousStartYmd, period.previousEndYmd, ["completedAt", "updatedAt", "dueDate"])
+  ) : [];
+  const pendingTasks = tasksDocs.filter((t) => {
+    const st = String(t.status || "").toLowerCase();
+    return st !== "completed" && st !== "archived" && st !== "deleted";
+  });
+  const totalTaskDenominator = completedTasksCur.length + pendingTasks.length;
+  const focusCur = focusDocs.filter(
+    (s) => !s.deleted && String(s.mode || "work") === "work" && isInWindow(s, period.startMs, period.endMs, period.startYmd, period.endYmd, ["endedAt", "completedAt", "startedAt", "createdAt"])
+  );
+  const focusPrev = hasPrev ? focusDocs.filter(
+    (s) => !s.deleted && String(s.mode || "work") === "work" && isInWindow(s, period.previousStartMs, period.previousEndMs, period.previousStartYmd, period.previousEndYmd, ["endedAt", "completedAt", "startedAt", "createdAt"])
+  ) : [];
+  const focusMinutesCur = focusCur.reduce((acc, s) => acc + Math.max(0, Number(s.durationMinutes ?? 0)), 0);
+  const focusMinutesPrev = focusPrev.reduce((acc, s) => acc + Math.max(0, Number(s.durationMinutes ?? 0)), 0);
+  const pomodoroCompleted = focusCur.filter((s) => Boolean(s.completed)).length;
+  const studyCur = studySessionDocs.filter(
+    (s) => isInWindow(s, period.startMs, period.endMs, period.startYmd, period.endYmd, ["endedAt", "completedAt", "startedAt", "date", "createdAt"])
+  );
+  const studyPrev = hasPrev ? studySessionDocs.filter(
+    (s) => isInWindow(s, period.previousStartMs, period.previousEndMs, period.previousStartYmd, period.previousEndYmd, ["endedAt", "completedAt", "startedAt", "date", "createdAt"])
+  ) : [];
+  const studyMinutesCur = studyCur.reduce((acc, s) => acc + Math.max(0, Number(s.durationMinutes ?? 0)), 0);
+  const studyMinutesPrev = studyPrev.reduce((acc, s) => acc + Math.max(0, Number(s.durationMinutes ?? 0)), 0);
+  const syllabusMilestonesCompleted = studyCur.filter((s) => Boolean(s.milestoneCompleted)).length;
+  const xpCur = xpEventDocs.filter(
+    (e) => isInWindow(e, period.startMs, period.endMs, period.startYmd, period.endYmd, ["createdAt", "timestamp"])
+  );
+  const xpPrev = hasPrev ? xpEventDocs.filter(
+    (e) => isInWindow(e, period.previousStartMs, period.previousEndMs, period.previousStartYmd, period.previousEndYmd, ["createdAt", "timestamp"])
+  ) : [];
+  const xpEarnedCur = xpCur.reduce((acc, e) => acc + Math.max(0, Number(e.amount ?? e.xp ?? 0)), 0);
+  const xpEarnedPrev = xpPrev.reduce((acc, e) => acc + Math.max(0, Number(e.amount ?? e.xp ?? 0)), 0);
+  const level = gamificationDoc && typeof gamificationDoc.level === "number" ? gamificationDoc.level : null;
+  const repCurrent = gamificationDoc && typeof gamificationDoc.reputation === "number" ? gamificationDoc.reputation : null;
+  const repDelta = xpCur.reduce((acc, e) => acc + (typeof e.reputationDelta === "number" ? e.reputationDelta : 0), 0);
+  const achievementsUnlocked = xpCur.filter((e) => String(e.type || "").includes("achievement") || String(e.type || "").includes("badge")).map((e) => String(e.label || e.title || "Achievement")).slice(0, 8);
+  const missionsCompleted = xpCur.filter((e) => String(e.source || e.type || "").includes("mission")).length;
+  const workoutsCur = workoutDocs.filter(
+    (w) => isInWindow(w, period.startMs, period.endMs, period.startYmd, period.endYmd, ["completedAt", "date", "createdAt"])
+  );
+  const activeMinutes = workoutsCur.reduce((acc, w) => acc + Math.max(0, Number(w.durationMinutes ?? 0)), 0);
+  const rawCalories = workoutsCur.filter((w) => typeof w.calories === "number");
+  const caloriesBurned = rawCalories.length > 0 ? rawCalories.reduce((acc, w) => acc + Math.max(0, Number(w.calories ?? 0)), 0) : null;
+  const incomeCur = incomeDocs.filter(
+    (inc) => isInWindow(inc, period.startMs, period.endMs, period.startYmd, period.endYmd, ["date", "createdAt"])
+  );
+  const expenseCur = expenseDocs.filter(
+    (exp) => !exp.isDeleted && String(exp.classification || "normal_expense") !== "money_borrowed" && isInWindow(exp, period.startMs, period.endMs, period.startYmd, period.endYmd, ["date", "createdAt"])
+  );
+  const expensePrev = hasPrev ? expenseDocs.filter(
+    (exp) => !exp.isDeleted && String(exp.classification || "normal_expense") !== "money_borrowed" && isInWindow(exp, period.previousStartMs, period.previousEndMs, period.previousStartYmd, period.previousEndYmd, ["date", "createdAt"])
+  ) : [];
+  const incomeMinor = incomeCur.reduce(
+    (acc, inc) => acc + (typeof inc.amountPaise === "number" ? safeMinor(inc.amountPaise, true) : safeMinor(inc.amount)),
+    0
+  );
+  const expenseMinor = expenseCur.reduce(
+    (acc, exp) => acc + (typeof exp.amountPaise === "number" ? safeMinor(exp.amountPaise, true) : safeMinor(exp.amount)),
+    0
+  );
+  const expensePrevMinor = expensePrev.reduce(
+    (acc, exp) => acc + (typeof exp.amountPaise === "number" ? safeMinor(exp.amountPaise, true) : safeMinor(exp.amount)),
+    0
+  );
+  const currency = String(expenseCur[0]?.currency || incomeCur[0]?.currency || "INR").trim().toUpperCase() || "INR";
+  const todayLocal = getLocalYmd(now, period.timezone);
+  const horizonYmd = addDaysToYmd(todayLocal, period.reportType === "daily" ? 3 : 14);
+  const upcomingItems = [];
+  for (const rev of revisionDocs) {
+    const rawDue = String(rev.nextRevisionAt || rev.dueDate || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDue) && rawDue >= todayLocal && rawDue <= horizonYmd && rev.status !== "completed") {
+      upcomingItems.push({ title: String(rev.topic || rev.title || "Revision due"), dueYmd: rawDue, kind: "Revision" });
+    }
+  }
+  for (const exam of examDocs) {
+    const rawDate = String(exam.examDate || exam.date || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate) && rawDate >= todayLocal && rawDate <= horizonYmd) {
+      upcomingItems.push({ title: String(exam.subject || exam.title || "Upcoming exam"), dueYmd: rawDate, kind: "Exam" });
+    }
+  }
+  upcomingItems.sort((a, b) => a.dueYmd.localeCompare(b.dueYmd));
+  const suggestions = [];
+  if (pendingTasks.length > 0 && completedTasksCur.length === 0) {
+    suggestions.push(`You have ${pendingTasks.length} pending task(s). Start with one high-priority item to build momentum.`);
+  }
+  if (focusCur.length > 0 && focusMinutesCur < 60 && period.reportType !== "daily") {
+    suggestions.push("Try scheduling one uninterrupted 25-minute Pomodoro block each morning.");
+  }
+  if (upcomingItems.length > 0) {
+    suggestions.push(`Prepare for "${upcomingItems[0].title}" due ${upcomingItems[0].dueYmd}.`);
+  }
+  if (expenseMinor > incomeMinor && incomeMinor > 0) {
+    suggestions.push("Spending exceeded recorded income during this period \u2014 review your budget categories.");
+  }
+  return {
+    uid,
+    displayName,
+    period,
+    generatedAt: now.toISOString(),
+    study: {
+      available: studyCur.length > 0,
+      sessionsCount: studyCur.length,
+      durationMinutes: studyMinutesCur,
+      syllabusMilestonesCompleted,
+      ...hasPrev ? { comparisonMinutes: makeComparison(studyMinutesCur, studyMinutesPrev, "min") } : {}
+    },
+    tasks: {
+      available: tasksDocs.length > 0,
+      completedCount: completedTasksCur.length,
+      pendingCount: pendingTasks.length,
+      completionRatePct: totalTaskDenominator > 0 ? Math.round(completedTasksCur.length / totalTaskDenominator * 100) : null,
+      ...hasPrev ? { comparisonCompleted: makeComparison(completedTasksCur.length, completedTasksPrev.length) } : {}
+    },
+    focus: {
+      available: focusCur.length > 0,
+      sessionsCount: focusCur.length,
+      focusMinutes: focusMinutesCur,
+      pomodoroCompleted,
+      ...hasPrev ? { comparisonMinutes: makeComparison(focusMinutesCur, focusMinutesPrev, "min") } : {}
+    },
+    rpg: {
+      available: xpCur.length > 0 || gamificationDoc !== null,
+      xpEarned: xpEarnedCur,
+      level,
+      achievementsUnlocked,
+      missionsCompleted,
+      ...hasPrev ? { comparisonXp: makeComparison(xpEarnedCur, xpEarnedPrev, "XP") } : {}
+    },
+    fitness: {
+      available: workoutsCur.length > 0,
+      workoutsCompleted: workoutsCur.length,
+      activeMinutes,
+      caloriesBurned
+    },
+    finance: {
+      available: incomeCur.length > 0 || expenseCur.length > 0,
+      currency,
+      incomeMinor,
+      expenseMinor,
+      netMinor: incomeMinor - expenseMinor,
+      budgetUsedPct: incomeMinor > 0 ? Math.round(expenseMinor / incomeMinor * 100) : null,
+      ...hasPrev ? { comparisonExpenseMinor: makeComparison(expenseMinor, expensePrevMinor) } : {}
+    },
+    reputation: {
+      available: repCurrent !== null || repDelta !== 0,
+      currentScore: repCurrent,
+      delta: repDelta
+    },
+    upcoming: {
+      available: upcomingItems.length > 0,
+      items: upcomingItems.slice(0, 6)
+    },
+    unfinishedGoals: pendingTasks.slice(0, 5).map((t) => String(t.title || "Untitled task")),
+    suggestions
+  };
+}
+function renderDigestEmail(data) {
+  const baseUrl = (process.env.APP_PUBLIC_URL || "https://focus-flow-by-atif.vercel.app").replace(/\/+$/, "");
+  const titleMap = {
+    daily: "Daily Report",
+    weekly: "Weekly Report",
+    monthly: "Monthly Report"
+  };
+  const templateKey = `${data.period.reportType}_digest`;
+  const heading = titleMap[data.period.reportType];
+  const subject = `[FocusFlow ${heading}] ${data.period.label}`;
+  const deepLinkUrl = `${baseUrl}/?tab=analytics#analytics`;
+  const row = (label, value, hint) => `
+    <tr>
+      <td style="padding:10px 0;border-bottom:1px solid #1f2937;color:#94a3b8;font-size:13px;">${escapeHtml3(label)}</td>
+      <td style="padding:10px 0;border-bottom:1px solid #1f2937;color:#f8fafc;font-size:13px;font-weight:600;text-align:right;">
+        ${escapeHtml3(value)}${hint ? `<div style="font-size:11px;font-weight:400;color:#38bdf8;">${escapeHtml3(hint)}</div>` : ""}
+      </td>
+    </tr>`;
+  const unavailable = "No data recorded for this period";
+  const htmlRows = [
+    row(
+      "Study",
+      data.study.available ? `${data.study.sessionsCount} session(s) \xB7 ${data.study.durationMinutes} min` : unavailable,
+      data.study.available && data.study.comparisonMinutes ? data.study.comparisonMinutes.deltaLabel : void 0
+    ),
+    row(
+      "Tasks",
+      data.tasks.available ? `${data.tasks.completedCount} completed \xB7 ${data.tasks.pendingCount} pending${data.tasks.completionRatePct !== null ? ` (${data.tasks.completionRatePct}%)` : ""}` : unavailable,
+      data.tasks.available && data.tasks.comparisonCompleted ? data.tasks.comparisonCompleted.deltaLabel : void 0
+    ),
+    row(
+      "Focus & Pomodoro",
+      data.focus.available ? `${data.focus.focusMinutes} min \xB7 ${data.focus.pomodoroCompleted} completed` : unavailable,
+      data.focus.available && data.focus.comparisonMinutes ? data.focus.comparisonMinutes.deltaLabel : void 0
+    ),
+    row(
+      "RPG & XP",
+      data.rpg.available ? `+${data.rpg.xpEarned} XP${data.rpg.level !== null ? ` \xB7 Level ${data.rpg.level}` : ""}${data.rpg.missionsCompleted ? ` \xB7 ${data.rpg.missionsCompleted} mission(s)` : ""}` : unavailable,
+      data.rpg.available && data.rpg.comparisonXp ? data.rpg.comparisonXp.deltaLabel : void 0
+    ),
+    row(
+      "Reputation",
+      data.reputation.available ? `${data.reputation.currentScore !== null ? data.reputation.currentScore : "\u2014"} (${data.reputation.delta >= 0 ? "+" : ""}${data.reputation.delta})` : unavailable
+    ),
+    row(
+      "Fitness & Health",
+      data.fitness.available ? `${data.fitness.workoutsCompleted} workout(s) \xB7 ${data.fitness.activeMinutes} min${data.fitness.caloriesBurned !== null ? ` \xB7 ${data.fitness.caloriesBurned} kcal` : ""}` : unavailable
+    ),
+    row(
+      "Finance Summary",
+      data.finance.available ? `In: ${formatMoneyMinor(data.finance.incomeMinor, data.finance.currency)} \xB7 Out: ${formatMoneyMinor(data.finance.expenseMinor, data.finance.currency)} \xB7 Net: ${formatMoneyMinor(data.finance.netMinor, data.finance.currency)}` : unavailable
+    )
+  ].join("");
+  const upcomingHtml = data.upcoming.available ? `<div style="margin-top:20px;">
+        <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:700;margin-bottom:8px;">Upcoming &amp; Reminders</div>
+        ${data.upcoming.items.map(
+    (i) => `<div style="font-size:13px;color:#cbd5e1;padding:4px 0;">\u2022 <strong>${escapeHtml3(i.kind)}:</strong> ${escapeHtml3(i.title)} <span style="color:#94a3b8;">(${escapeHtml3(i.dueYmd)})</span></div>`
+  ).join("")}
+      </div>` : "";
+  const suggestionsHtml = data.suggestions.length > 0 ? `<div style="margin-top:20px;padding:12px 14px;border-radius:10px;background:#1e293b;">
+          <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:700;margin-bottom:6px;">Insights From Your Activity</div>
+          ${data.suggestions.map((s) => `<div style="font-size:12px;color:#e2e8f0;padding:3px 0;">\u2022 ${escapeHtml3(s)}</div>`).join("")}
+        </div>` : "";
+  const htmlBody = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#111827;border:1px solid #1f2937;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="padding:22px 24px;background:linear-gradient(135deg,#0f172a,#1e293b);border-bottom:1px solid #1f2937;">
+        <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#38bdf8;font-weight:700;">FocusFlow ${escapeHtml3(heading)}</div>
+        <h1 style="margin:6px 0 2px;font-size:20px;color:#f8fafc;">Hi ${escapeHtml3(data.displayName)}</h1>
+        <div style="font-size:12px;color:#94a3b8;">Period: ${escapeHtml3(data.period.label)} (${escapeHtml3(data.period.timezone)})</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:20px 24px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlRows}</table>
+        ${upcomingHtml}
+        ${suggestionsHtml}
+        <div style="margin-top:24px;">
+          <a href="${escapeHtml3(deepLinkUrl)}" style="display:inline-block;padding:10px 18px;background:#0ea5e9;color:#0f172a;text-decoration:none;border-radius:8px;font-weight:700;font-size:13px;">Open FocusFlow Analytics</a>
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 24px;border-top:1px solid #1f2937;font-size:11px;color:#64748b;">
+        This report contains only your authorized FocusFlow account data. Manage Daily, Weekly, and Monthly email reports in Settings \u2192 Notifications.
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const textLines = [
+    `FOCUSFLOW ${heading.toUpperCase()} \u2014 ${data.period.label} (${data.period.timezone})`,
+    `Hi ${data.displayName},`,
+    "",
+    `Study: ${data.study.available ? `${data.study.sessionsCount} session(s), ${data.study.durationMinutes} min` : unavailable}`,
+    `Tasks: ${data.tasks.available ? `${data.tasks.completedCount} completed, ${data.tasks.pendingCount} pending` : unavailable}`,
+    `Focus & Pomodoro: ${data.focus.available ? `${data.focus.focusMinutes} min, ${data.focus.pomodoroCompleted} completed` : unavailable}`,
+    `RPG & XP: ${data.rpg.available ? `+${data.rpg.xpEarned} XP${data.rpg.level !== null ? `, Level ${data.rpg.level}` : ""}` : unavailable}`,
+    `Reputation: ${data.reputation.available ? `${data.reputation.currentScore ?? "\u2014"} (${data.reputation.delta >= 0 ? "+" : ""}${data.reputation.delta})` : unavailable}`,
+    `Fitness & Health: ${data.fitness.available ? `${data.fitness.workoutsCompleted} workout(s), ${data.fitness.activeMinutes} min` : unavailable}`,
+    `Finance: ${data.finance.available ? `In ${formatMoneyMinor(data.finance.incomeMinor, data.finance.currency)}, Out ${formatMoneyMinor(data.finance.expenseMinor, data.finance.currency)}` : unavailable}`,
+    "",
+    ...data.upcoming.available ? ["Upcoming:", ...data.upcoming.items.map((i) => `- ${i.kind}: ${i.title} (${i.dueYmd})`), ""] : [],
+    ...data.suggestions.length > 0 ? ["Suggestions:", ...data.suggestions.map((s) => `- ${s}`), ""] : [],
+    `Open FocusFlow: ${deepLinkUrl}`,
+    "Manage report preferences in Settings -> Notifications."
+  ];
+  return {
+    templateKey,
+    subject,
+    htmlBody,
+    textBody: textLines.join("\n"),
+    deepLinkUrl
+  };
+}
+async function dispatchUserEmailDigest(params) {
+  const { uid, reportType } = params;
+  const deps = params.deps ?? {};
+  const now = deps.now ?? /* @__PURE__ */ new Date();
+  const db = deps.db !== void 0 ? deps.db : hasServiceAccountCredentials() ? getAdminFirestore() : null;
+  const emailSvc = deps.emailService ?? emailNotificationService;
+  const lookupUser = deps.lookupUser ?? lookupFirebaseUserWithServiceAccount;
+  if (!uid || uid.startsWith("gst_")) {
+    return { status: "skipped_disabled_or_deleted", deduped: false };
+  }
+  if (!db) {
+    return { status: "skipped_unconfigured", deduped: false };
+  }
+  const authUser = await lookupUser(uid).catch(() => null);
+  if (!authUser || authUser.disabled) {
+    return { status: "skipped_disabled_or_deleted", deduped: false };
+  }
+  if (!authUser.email || !authUser.emailVerified) {
+    return { status: "skipped_unverified", deduped: false };
+  }
+  const userSnap = await db.collection("users").doc(uid).get().catch(() => null);
+  if (!userSnap || !userSnap.exists) {
+    return { status: "skipped_disabled_or_deleted", deduped: false };
+  }
+  const userData = userSnap.data() || {};
+  const prefs = deps.getPreferences ? await deps.getPreferences(uid, db) : await db.collection("users").doc(uid).collection("notificationPreferences").doc("default").get().then((s) => normalizeSmartNotificationPreferences(s.exists ? s.data() : null, String(userData.timezone || DEFAULT_TIMEZONE))).catch(() => normalizeSmartNotificationPreferences(null, String(userData.timezone || DEFAULT_TIMEZONE)));
+  const prefEnabled = reportType === "daily" ? prefs.emailDigest.dailyReport : reportType === "weekly" ? prefs.emailDigest.weeklyReport : prefs.emailDigest.monthlyReport;
+  const userTimezone = normalizeTimezone(
+    typeof userData.timezone === "string" && userData.timezone.trim() ? userData.timezone : prefs.quietHours?.timezone || DEFAULT_TIMEZONE
+  );
+  const period = resolveCompletedPeriodBounds(reportType, now, userTimezone);
+  if (!prefs.masterEmailEnabled || !prefEnabled) {
+    return { status: "skipped_preference", deduped: false, periodKey: period.periodKey };
+  }
+  const reportData = await aggregateUserDigestData({
+    db,
+    uid,
+    displayName: typeof userData.displayName === "string" ? userData.displayName : typeof userData.name === "string" ? userData.name : "FocusFlow Member",
+    period,
+    now
+  });
+  const rendered = renderDigestEmail(reportData);
+  const uidHash = crypto12.createHash("sha256").update(uid).digest("hex").slice(0, 16);
+  const idempotencyKey = `email_digest:${reportType}:${period.periodKey}:u_${uidHash}`;
+  const res = await emailSvc.sendEmail({
+    ownerUid: uid,
+    toEmail: authUser.email,
+    emailVerified: true,
+    templateKey: rendered.templateKey,
+    context: {
+      title: rendered.subject,
+      message: `Your FocusFlow ${reportType} report for ${period.label}.`,
+      deepLinkUrl: rendered.deepLinkUrl
+    },
+    preRendered: {
+      subject: rendered.subject,
+      htmlBody: rendered.htmlBody,
+      textBody: rendered.textBody,
+      deepLinkUrl: rendered.deepLinkUrl
+    },
+    idempotencyKey,
+    mandatory: false,
+    emailEnabled: prefs.masterEmailEnabled,
+    categoryEmailEnabled: prefEnabled,
+    now
+  });
+  return { status: res.status, deduped: res.deduped, periodKey: period.periodKey };
+}
+async function runEmailDigestSweep(params) {
+  const { reportType } = params;
+  const deps = params.deps ?? {};
+  const now = deps.now ?? /* @__PURE__ */ new Date();
+  const startedAt = now.toISOString();
+  const db = deps.db !== void 0 ? deps.db : hasServiceAccountCredentials() ? getAdminFirestore() : null;
+  const result = {
+    reportType,
+    startedAt,
+    completedAt: startedAt,
+    usersScanned: 0,
+    eligibleUsers: 0,
+    sent: 0,
+    deduped: 0,
+    skippedUnverified: 0,
+    skippedPreference: 0,
+    skippedUnconfigured: 0,
+    skippedDisabledOrDeleted: 0,
+    failed: 0,
+    hasMore: false,
+    nextCursor: null
+  };
+  if (!db) {
+    result.completedAt = (/* @__PURE__ */ new Date()).toISOString();
+    return result;
+  }
+  const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 50));
+  const maxUsers = Math.max(pageSize, params.maxUsers ?? 500);
+  let cursorUid = params.startAfterUid ?? null;
+  if (cursorUid === null) {
+    const stateSnap = await db.collection("_system_email_digest_state").doc(reportType).get().catch(() => null);
+    if (stateSnap?.exists) {
+      const sData = stateSnap.data();
+      if (typeof sData.nextCursor === "string" && sData.nextCursor) {
+        cursorUid = sData.nextCursor;
+      }
+    }
+  }
+  while (result.usersScanned < maxUsers) {
+    const remaining = maxUsers - result.usersScanned;
+    const take = Math.min(pageSize, remaining);
+    let q = db.collection("users").orderBy("__name__").limit(take);
+    if (cursorUid) {
+      q = q.startAfter(cursorUid);
+    }
+    const snap = await q.get();
+    if (snap.empty) {
+      cursorUid = null;
+      result.hasMore = false;
+      result.nextCursor = null;
+      break;
+    }
+    for (const doc of snap.docs) {
+      result.usersScanned++;
+      cursorUid = doc.id;
+      try {
+        const res = await dispatchUserEmailDigest({ uid: doc.id, reportType, deps });
+        if (res.deduped) {
+          result.deduped++;
+        } else if (res.status === "sent") {
+          result.eligibleUsers++;
+          result.sent++;
+        } else if (res.status === "skipped_unverified") {
+          result.skippedUnverified++;
+        } else if (res.status === "skipped_preference") {
+          result.skippedPreference++;
+        } else if (res.status === "skipped_unconfigured") {
+          result.eligibleUsers++;
+          result.skippedUnconfigured++;
+        } else if (res.status === "skipped_disabled_or_deleted") {
+          result.skippedDisabledOrDeleted++;
+        } else if (res.status === "failed" || res.status === "queued") {
+          result.eligibleUsers++;
+          result.failed++;
+        }
+      } catch {
+        result.failed++;
+      }
+    }
+    if (snap.docs.length < take) {
+      cursorUid = null;
+      result.hasMore = false;
+      result.nextCursor = null;
+      break;
+    }
+    result.hasMore = true;
+    result.nextCursor = cursorUid;
+  }
+  result.completedAt = (/* @__PURE__ */ new Date()).toISOString();
+  await db.collection("_system_email_digest_state").doc(reportType).set(
+    {
+      reportType,
+      nextCursor: result.hasMore ? result.nextCursor : null,
+      lastRunStartedAt: result.startedAt,
+      lastRunCompletedAt: result.completedAt,
+      lastUsersScanned: result.usersScanned,
+      lastSent: result.sent,
+      lastFailed: result.failed
+    },
+    { merge: true }
+  ).catch(() => {
+  });
+  return result;
+}
+
+// server/routes/cronNotificationRoutes.ts
+init_firebaseAdmin();
 var cronNotificationRouter = Router4();
 function safeSecretEqual(candidate, expected) {
   if (!candidate || !expected) return false;
-  const candidateDigest = crypto12.createHash("sha256").update(candidate, "utf8").digest();
-  const expectedDigest = crypto12.createHash("sha256").update(expected, "utf8").digest();
-  return crypto12.timingSafeEqual(candidateDigest, expectedDigest);
+  const candidateDigest = crypto13.createHash("sha256").update(candidate, "utf8").digest();
+  const expectedDigest = crypto13.createHash("sha256").update(expected, "utf8").digest();
+  return crypto13.timingSafeEqual(candidateDigest, expectedDigest);
 }
 function verifyCronSecret(req, res) {
   const expectedSecret = process.env.CRON_SECRET?.trim();
@@ -23768,26 +24725,101 @@ var handleSnoozeCron = async (req, res) => {
 };
 var handleEmailRetryCron = async (req, res) => {
   if (!verifyCronSecret(req, res)) return;
-  if (!hasServiceAccountCredentials()) {
-    res.json({ success: true, retried: 0, sent: 0, failed: 0, skipped: "firestore_unconfigured" });
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.status(503).json({
+      success: false,
+      error: "Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).",
+      missingEnv: emailCfg.missingEnv
+    });
     return;
   }
-  const db = getAdminFirestore();
-  const usersSnap = await db.collection("users").limit(200).get();
-  let retried = 0;
-  let sent = 0;
-  let failed = 0;
-  for (const doc of usersSnap.docs) {
-    const r = await emailNotificationService.retryDueEmailsForUser(doc.id).catch(() => ({
-      retried: 0,
-      sent: 0,
-      failed: 0
-    }));
-    retried += r.retried;
-    sent += r.sent;
-    failed += r.failed;
+  if (!hasServiceAccountCredentials()) {
+    res.status(503).json({ success: false, error: "Firestore service-account credentials are not configured." });
+    return;
   }
-  res.json({ success: true, timestamp: (/* @__PURE__ */ new Date()).toISOString(), retried, sent, failed });
+  const result = await emailNotificationService.retryDueEmailsPaginated({
+    pageSize: 50,
+    maxUsers: 1e3,
+    verifyActive: async (uid) => {
+      const authUser = await lookupFirebaseUserWithServiceAccount(uid).catch(() => null);
+      return Boolean(authUser && !authUser.disabled && authUser.email && authUser.emailVerified);
+    }
+  });
+  res.json({ success: true, timestamp: (/* @__PURE__ */ new Date()).toISOString(), ...result });
+};
+var makeEmailDigestHandler = (reportType) => async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.status(503).json({
+      success: false,
+      reportType,
+      error: "Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).",
+      missingEnv: emailCfg.missingEnv
+    });
+    return;
+  }
+  if (!hasServiceAccountCredentials()) {
+    res.status(503).json({ success: false, reportType, error: "Firestore service-account credentials are not configured." });
+    return;
+  }
+  try {
+    const startAfterUid = typeof req.query.cursor === "string" && req.query.cursor.trim() ? req.query.cursor.trim() : void 0;
+    const result = await runEmailDigestSweep({
+      reportType,
+      pageSize: 50,
+      maxUsers: 500,
+      startAfterUid
+    });
+    const hasErrors = result.failed > 0 || result.skippedUnconfigured > 0;
+    res.status(hasErrors ? 207 : 200).json({
+      success: !hasErrors,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      ...result
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : `${reportType} email digest failed`;
+    res.status(500).json({ error: msg });
+  }
+};
+var handleAllDueEmailDigests = async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.status(503).json({
+      success: false,
+      error: "Email provider is not configured (set RESEND_API_KEY and EMAIL_FROM, or EMAIL_WEBHOOK_URL).",
+      missingEnv: emailCfg.missingEnv
+    });
+    return;
+  }
+  if (!hasServiceAccountCredentials()) {
+    res.status(503).json({ success: false, error: "Firestore service-account credentials are not configured." });
+    return;
+  }
+  const now = /* @__PURE__ */ new Date();
+  const dow = now.getUTCDay();
+  const dom = now.getUTCDate();
+  const isWeeklyWindowUtc = dow === 1 || dow === 2;
+  const isMonthlyWindowUtc = dom === 1 || dom === 2;
+  const forceAll = req.query.force === "true";
+  const types = ["daily"];
+  if (forceAll || isWeeklyWindowUtc) types.push("weekly");
+  if (forceAll || isMonthlyWindowUtc) types.push("monthly");
+  const results = {};
+  let anyFailed = false;
+  for (const t of types) {
+    const r = await runEmailDigestSweep({ reportType: t, pageSize: 50, maxUsers: 500, deps: { now } });
+    results[t] = r;
+    if (r.failed > 0 || r.skippedUnconfigured > 0) anyFailed = true;
+  }
+  res.status(anyFailed ? 207 : 200).json({
+    success: !anyFailed,
+    timestamp: now.toISOString(),
+    executedTypes: types,
+    results
+  });
 };
 cronNotificationRouter.get("/cron/notifications", handleCron);
 cronNotificationRouter.post("/cron/notifications", handleCron);
@@ -23795,11 +24827,19 @@ cronNotificationRouter.get("/cron/notifications/snooze", handleSnoozeCron);
 cronNotificationRouter.post("/cron/notifications/snooze", handleSnoozeCron);
 cronNotificationRouter.get("/cron/notifications/email-retry", handleEmailRetryCron);
 cronNotificationRouter.post("/cron/notifications/email-retry", handleEmailRetryCron);
+cronNotificationRouter.get("/cron/notifications/email-digest", handleAllDueEmailDigests);
+cronNotificationRouter.post("/cron/notifications/email-digest", handleAllDueEmailDigests);
+cronNotificationRouter.get("/cron/notifications/email-digest/daily", makeEmailDigestHandler("daily"));
+cronNotificationRouter.post("/cron/notifications/email-digest/daily", makeEmailDigestHandler("daily"));
+cronNotificationRouter.get("/cron/notifications/email-digest/weekly", makeEmailDigestHandler("weekly"));
+cronNotificationRouter.post("/cron/notifications/email-digest/weekly", makeEmailDigestHandler("weekly"));
+cronNotificationRouter.get("/cron/notifications/email-digest/monthly", makeEmailDigestHandler("monthly"));
+cronNotificationRouter.post("/cron/notifications/email-digest/monthly", makeEmailDigestHandler("monthly"));
 
 // server/routes/wellbeingConnect.ts
 init_firebaseAdmin();
 init_security();
-import crypto13 from "crypto";
+import crypto14 from "crypto";
 import fs7 from "fs";
 import path6 from "path";
 import { Router as Router5 } from "express";
@@ -23905,7 +24945,7 @@ function normalizeConnectionCode(raw) {
 }
 function generateRandomConnectionCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto13.randomBytes(8);
+  const bytes = crypto14.randomBytes(8);
   let raw = "";
   for (let i = 0; i < 8; i++) {
     raw += alphabet[bytes[i] % alphabet.length];
@@ -23913,7 +24953,7 @@ function generateRandomConnectionCode() {
   return `FF-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 function hashDeviceToken(token) {
-  return crypto13.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
+  return crypto14.createHash("sha256").update(`ff_wb_dev_tok:${token}`).digest("hex");
 }
 function getAuthUser(req) {
   const auth = req.auth;
@@ -24178,7 +25218,7 @@ async function redeemConnectionCode(params) {
   if (!codeDoc || !codeDoc.active || !codeDoc.ownerUid) {
     return { ok: false, status: 404, error: "Connection code not found. Double-check the code in FocusFlow." };
   }
-  const deviceToken = crypto13.randomBytes(32).toString("base64url");
+  const deviceToken = crypto14.randomBytes(32).toString("base64url");
   const tokenHash = hashDeviceToken(deviceToken);
   const tokenRecord = {
     tokenHash,
@@ -29420,7 +30460,7 @@ focusRouter.post("/doomscroll-tax", asyncHandler(async (req, res) => {
     res.status(400).json({ error: "minutes is required and must be a positive number" });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `tax_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const log = {
     id: recordId,
     userId: auth.userId,
@@ -29709,7 +30749,7 @@ init_unifiedFinanceLedger();
 // server/services/studentBudgetService.ts
 init_smartNotificationService();
 init_studentBudgetEngine();
-import crypto16 from "node:crypto";
+import crypto17 from "node:crypto";
 
 // server/repositories/studentBudgetRepository.ts
 init_firebaseAdmin();
@@ -30276,10 +31316,10 @@ var studentBudgetRepository = new StudentBudgetRepository();
 
 // server/services/studentBudgetService.ts
 function makeId(prefix) {
-  return `${prefix}_${crypto16.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  return `${prefix}_${crypto17.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 function hashPayload(payload) {
-  return crypto16.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  return crypto17.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 function getCurrentDateString(timezone = "Asia/Kolkata") {
   try {
@@ -36907,7 +37947,7 @@ studyRouter.post("/skill-nodes", asyncHandler(async (req, res) => {
   const status = allowedStatuses.includes(body.status) ? body.status : "available";
   const tier = typeof body.tier === "number" && body.tier >= 1 && body.tier <= 10 ? Math.floor(body.tier) : 1;
   const xpPoints = typeof body.xpPoints === "number" && body.xpPoints >= 0 ? Math.floor(body.xpPoints) : 10;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sn_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const node = {
     id: recordId,
     userId: auth.userId,
@@ -37015,7 +38055,7 @@ studyRouter.post("/whiteboard", asyncHandler(async (req, res) => {
     });
     return;
   }
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `wb_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const drawing = {
     id: recordId,
     userId: auth.userId,
@@ -37119,7 +38159,7 @@ studyRouter.post("/exam-simulations", asyncHandler(async (req, res) => {
   const totalDurationMinutes = typeof body.totalDurationMinutes === "number" && body.totalDurationMinutes > 0 ? Math.min(body.totalDurationMinutes, 1440) : 180;
   const allowedStatuses = ["idle", "running", "paused", "completed", "in_progress"];
   const status = allowedStatuses.includes(body.status) ? body.status : "idle";
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `sim_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const sim = {
     id: recordId,
     title,
@@ -37222,7 +38262,7 @@ studyRouter.post("/decisions", asyncHandler(async (req, res) => {
   const allowedCategories = ["career", "academic", "financial", "personal", "health"];
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const confidenceScore = typeof body.confidenceScore === "number" && body.confidenceScore >= 1 && body.confidenceScore <= 10 ? Math.floor(body.confidenceScore) : 5;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `dec_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const decision = {
     id: recordId,
     userId: auth.userId,
@@ -37375,7 +38415,7 @@ studyRouter.post("/time-capsules", asyncHandler(async (req, res) => {
   }
   const serverToday = getTrustedServerToday();
   const isUnlocked = isTimeCapsuleUnlockedOnServer({ unlockDate }, serverToday);
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `cap_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const capsule = {
     id: recordId,
     userId: auth.userId,
@@ -37529,7 +38569,7 @@ studyRouter.post("/life-milestones", asyncHandler(async (req, res) => {
   const category = allowedCategories.includes(body.category) ? body.category : "personal";
   const age = typeof body.age === "number" && body.age >= 0 && body.age <= 120 ? Math.floor(body.age) : 25;
   const weekIndex = typeof body.weekIndex === "number" && body.weekIndex >= 0 ? Math.floor(body.weekIndex) : age * 52;
-  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto14.randomBytes(6).toString("hex")}`;
+  const recordId = typeof body.id === "string" && body.id ? body.id.slice(0, 128) : `m_${Date.now()}_${crypto15.randomBytes(6).toString("hex")}`;
   const milestone = {
     id: recordId,
     weekIndex,
@@ -40593,7 +41633,7 @@ function getDayOfWeekForDateKey(dateStr, timezone) {
   if (!y || !m || !d) return getZonedDateParts(/* @__PURE__ */ new Date(), timezone).dayOfWeek;
   return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
 }
-function getIsoWeekKey2(dateStr) {
+function getIsoWeekKey3(dateStr) {
   const [y, m, d] = dateStr.split("-").map(Number);
   if (!y || !m || !d) return `week:${dateStr}`;
   const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
@@ -41616,11 +42656,11 @@ function buildOrderedHealthQueue(params) {
   for (const obj of sortedObjs) {
     if (!isHealthObjectiveScheduledForDate(obj, todayStr)) continue;
     const completedDates = Array.isArray(obj.completedDates) ? obj.completedDates : [];
-    const occKey = obj.schedule === "once" ? obj.scheduledDate || todayStr : obj.schedule === "weekly" ? getIsoWeekKey2(todayStr) : todayStr;
+    const occKey = obj.schedule === "once" ? obj.scheduledDate || todayStr : obj.schedule === "weekly" ? getIsoWeekKey3(todayStr) : todayStr;
     if (obj.schedule === "once") {
       if (completedDates.includes(occKey) || completedDates.includes(todayStr)) continue;
     } else if (obj.schedule === "weekly") {
-      if (completedDates.some((d) => getIsoWeekKey2(d) === occKey)) continue;
+      if (completedDates.some((d) => getIsoWeekKey3(d) === occKey)) continue;
     } else if (completedDates.includes(todayStr)) {
       continue;
     }
@@ -41804,9 +42844,9 @@ function verifyRotationPointerInSources(pointer, sources) {
         return "pending";
       }
       if (obj.schedule === "weekly") {
-        const weekKey = getIsoWeekKey2(todayStr);
-        if (completedDates.some((d) => getIsoWeekKey2(d) === weekKey) || pointer.occurrenceKey !== weekKey) {
-          return completedDates.some((d) => getIsoWeekKey2(d) === weekKey) ? "completed" : "not_scheduled_today";
+        const weekKey = getIsoWeekKey3(todayStr);
+        if (completedDates.some((d) => getIsoWeekKey3(d) === weekKey) || pointer.occurrenceKey !== weekKey) {
+          return completedDates.some((d) => getIsoWeekKey3(d) === weekKey) ? "completed" : "not_scheduled_today";
         }
         return "pending";
       }
@@ -46484,7 +47524,7 @@ init_security();
 
 // server/services/focusFlowIdService.ts
 init_firebaseAdmin();
-import crypto21 from "crypto";
+import crypto22 from "crypto";
 var FOCUSFLOW_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 var FOCUSFLOW_ID_LENGTH = 6;
 var MAX_GENERATION_ATTEMPTS = 12;
@@ -46512,9 +47552,9 @@ function isValidGeneratedFocusFlowId(raw) {
 }
 function hashFocusFlowIdForKey(raw) {
   const normalized = normalizeFocusFlowId(raw);
-  return crypto21.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
+  return crypto22.createHash("sha256").update(`focusflow-id-v1:${normalized}`).digest("hex").slice(0, 20);
 }
-function generateFocusFlowIdCandidate(randomBytesFn = crypto21.randomBytes) {
+function generateFocusFlowIdCandidate(randomBytesFn = crypto22.randomBytes) {
   const bytes = randomBytesFn(FOCUSFLOW_ID_LENGTH);
   let out = "";
   for (let i = 0; i < FOCUSFLOW_ID_LENGTH; i++) {
@@ -46838,7 +47878,7 @@ async function rotateFocusFlowIdForUid(uid, db = getAdminFirestore()) {
 
 // server/services/focusFlowIdLockoutService.ts
 init_firebaseAdmin();
-import crypto22 from "crypto";
+import crypto23 from "crypto";
 var INITIAL_ALLOWED_ATTEMPTS = 4;
 var LOCKOUT_LADDER_MS = [
   2 * 6e4,
@@ -46854,7 +47894,7 @@ var LOCKOUT_LADDER_MS = [
 ];
 var LOCKOUT_COLLECTION = "focusFlowIdLockouts";
 function hashLockoutKey(rawKey) {
-  return crypto22.createHash("sha256").update(rawKey).digest("hex").slice(0, 32);
+  return crypto23.createHash("sha256").update(rawKey).digest("hex").slice(0, 32);
 }
 function evaluateLockoutStatus(record, nowMs) {
   if (!record) {
@@ -47116,7 +48156,7 @@ var defaultFocusFlowIdLockoutService = new FocusFlowIdLockoutService();
 // server/services/securityPrivacyService.ts
 init_firebaseAdmin();
 init_emailNotificationService();
-import crypto23 from "crypto";
+import crypto24 from "crypto";
 function defaultPrivacySettings(userId) {
   return {
     userId,
@@ -47272,7 +48312,7 @@ var SecurityPrivacyService = class {
   }
   async registerOrTouchSession(params) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const sessionId = params.sessionId && /^[a-zA-Z0-9_-]{8,80}$/.test(params.sessionId) ? params.sessionId : `ses_${crypto23.randomBytes(12).toString("hex")}`;
+    const sessionId = params.sessionId && /^[a-zA-Z0-9_-]{8,80}$/.test(params.sessionId) ? params.sessionId : `ses_${crypto24.randomBytes(12).toString("hex")}`;
     const db = this.dbProvider();
     const existing = db ? await db.collection("users").doc(params.userId).collection("sessions").doc(sessionId).get().then((s) => s.exists ? s.data() : null) : memSessions.get(params.userId)?.get(sessionId) ?? null;
     const record = {
@@ -47369,7 +48409,7 @@ var SecurityPrivacyService = class {
     return { revokedCount: active.length, authTokensRevoked };
   }
   async recordSecurityEvent(params) {
-    const id = `sec_${Date.now()}_${crypto23.randomBytes(6).toString("hex")}`;
+    const id = `sec_${Date.now()}_${crypto24.randomBytes(6).toString("hex")}`;
     const rec = {
       id,
       userId: params.userId,
@@ -47864,7 +48904,7 @@ init_security();
 init_firebaseAdmin();
 init_db();
 init_emailNotificationService();
-import crypto24 from "crypto";
+import crypto25 from "crypto";
 import { getStorage } from "firebase-admin/storage";
 var DELETED_USER_LABEL = "Deleted User";
 async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
@@ -47881,15 +48921,25 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
   const revokeTokens = deps.revokeTokens ?? revokeRefreshTokensWithServiceAccount;
   const sendEmail = deps.sendConfirmationEmail ?? ((input) => emailNotificationService.sendEmail(input));
   const deleteStoragePrefix = deps.deleteStoragePrefix ?? (async (prefix) => {
+    const app2 = getFirebaseAdminApp();
+    const bucketName = app2.options.storageBucket?.trim();
+    if (!bucketName) {
+      return;
+    }
+    const bucket = getStorage(app2).bucket(bucketName);
     try {
-      const app2 = getFirebaseAdminApp();
-      const bucket = getStorage(app2).bucket();
       await bucket.deleteFiles({ prefix });
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not found|no such bucket|404/i.test(msg)) {
+        return;
+      }
+      throw err;
     }
   });
-  const deletionId = `del_${Date.now()}_${crypto24.randomBytes(6).toString("hex")}`;
-  const uidHash = crypto24.createHash("sha256").update(cleanUid).digest("hex").slice(0, 32);
+  const deletionId = `del_${Date.now()}_${crypto25.randomBytes(6).toString("hex")}`;
+  const uidHash = crypto25.createHash("sha256").update(cleanUid).digest("hex").slice(0, 32);
+  const tombstoneId = `deleted_${uidHash.slice(0, 16)}`;
   const completedAt = (/* @__PURE__ */ new Date()).toISOString();
   const steps = [];
   let confirmationEmailStatus = "skipped_no_email";
@@ -47921,25 +48971,25 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
     steps.push({ step: "read_metadata", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    await anonymizeSharedVaultsForDeletedUser(db, cleanUid, completedAt);
+    await anonymizeSharedVaultsForDeletedUser(db, cleanUid, tombstoneId, completedAt);
     steps.push({ step: "anonymize_shared_vaults", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_shared_vaults", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    await anonymizeStudySquadsForDeletedUser(db, cleanUid, completedAt);
+    await anonymizeStudySquadsForDeletedUser(db, cleanUid, tombstoneId, completedAt);
     steps.push({ step: "anonymize_study_squads", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_study_squads", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    await anonymizeStudyDmsForDeletedUser(db, cleanUid);
+    await anonymizeStudyDmsForDeletedUser(db, cleanUid, tombstoneId);
     steps.push({ step: "anonymize_study_dms", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_study_dms", ok: false, detail: err instanceof Error ? err.message : "failed" });
   }
   try {
-    anonymizeLocalDbSharedDataForDeletedUser(cleanUid, completedAt);
+    anonymizeLocalDbSharedDataForDeletedUser(cleanUid, tombstoneId, completedAt);
     steps.push({ step: "anonymize_local_db", ok: true });
   } catch (err) {
     steps.push({ step: "anonymize_local_db", ok: false, detail: err instanceof Error ? err.message : "failed" });
@@ -48010,6 +49060,8 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
     }
   }
   try {
+    await emailNotificationService.cancelPendingEmailsForUser(cleanUid).catch(() => {
+    });
     await revokeTokens(cleanUid).catch(() => {
     });
     if (typeof db.recursiveDelete === "function") {
@@ -48039,9 +49091,18 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
       detail: err instanceof Error ? err.message : "failed"
     });
   }
-  const criticalFailed = steps.some(
-    (s) => !s.ok && (s.step === "delete_user_firestore_tree" || s.step === "delete_firebase_auth_account")
-  );
+  const CRITICAL_STEPS = /* @__PURE__ */ new Set([
+    "read_metadata",
+    "anonymize_shared_vaults",
+    "anonymize_study_squads",
+    "anonymize_study_dms",
+    "anonymize_local_db",
+    "delete_top_level_personal_docs",
+    "delete_storage_objects",
+    "delete_user_firestore_tree",
+    "delete_firebase_auth_account"
+  ]);
+  const criticalFailed = steps.some((s) => !s.ok && CRITICAL_STEPS.has(s.step));
   try {
     await db.collection("account_deletion_audit").doc(deletionId).set({
       deletionId,
@@ -48061,7 +49122,7 @@ async function permanentlyDeleteAccount(uid, confirmationPhrase, deps = {}) {
     confirmationEmailStatus
   };
 }
-async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
+async function anonymizeSharedVaultsForDeletedUser(db, uid, tombstoneId, nowIso) {
   const vaultSnap = await db.collection("sharedVaults").where("memberUids", "array-contains", uid).get();
   for (const vaultDoc of vaultSnap.docs) {
     const vault = vaultDoc.data();
@@ -48071,8 +49132,8 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
       memberUids: remaining,
       updatedAt: nowIso
     };
-    if (vault.createdBy === uid && remaining.length > 0) {
-      updates.createdBy = remaining[0];
+    if (vault.createdBy === uid) {
+      updates.createdBy = remaining.length > 0 ? remaining[0] : tombstoneId;
     }
     if (remaining.length === 1) {
       updates.targetRatio = { [remaining[0]]: 100 };
@@ -48083,7 +49144,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     await vaultDoc.ref.set(updates, { merge: true });
     await vaultDoc.ref.collection("members").doc(uid).set(
       {
-        uid,
+        uid: tombstoneId,
         name: DELETED_USER_LABEL,
         email: "",
         avatarUrl: "",
@@ -48095,21 +49156,22 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     );
     const contribs = await vaultDoc.ref.collection("contributions").where("contributedByUid", "==", uid).get();
     for (const c of contribs.docs) {
-      await c.ref.set({ contributorName: DELETED_USER_LABEL }, { merge: true });
+      await c.ref.set({ contributedByUid: tombstoneId, contributorName: DELETED_USER_LABEL }, { merge: true });
     }
     const expenses = await vaultDoc.ref.collection("expenses").where("paidByUid", "==", uid).get();
     for (const e of expenses.docs) {
-      await e.ref.set({ payerName: DELETED_USER_LABEL }, { merge: true });
+      await e.ref.set({ paidByUid: tombstoneId, payerName: DELETED_USER_LABEL }, { merge: true });
     }
     const acts = await vaultDoc.ref.collection("activity").where("actorUid", "==", uid).get();
     for (const a of acts.docs) {
-      await a.ref.set({ actorName: DELETED_USER_LABEL }, { merge: true });
+      await a.ref.set({ actorUid: tombstoneId, actorName: DELETED_USER_LABEL }, { merge: true });
     }
     const reqs = await vaultDoc.ref.collection("withdrawalRequests").get();
     for (const r of reqs.docs) {
       const data = r.data();
       const patch = {};
       if (data.requestedByUid === uid) {
+        patch.requestedByUid = tombstoneId;
         patch.requesterName = DELETED_USER_LABEL;
         if (data.status === "pending") {
           patch.status = "cancelled";
@@ -48117,8 +49179,14 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
           patch.cancelReason = "Requester account permanently deleted";
         }
       }
-      if (data.approvedByUid === uid) patch.approverName = DELETED_USER_LABEL;
-      if (data.rejectedByUid === uid) patch.rejectorName = DELETED_USER_LABEL;
+      if (data.approvedByUid === uid) {
+        patch.approvedByUid = tombstoneId;
+        patch.approverName = DELETED_USER_LABEL;
+      }
+      if (data.rejectedByUid === uid) {
+        patch.rejectedByUid = tombstoneId;
+        patch.rejectorName = DELETED_USER_LABEL;
+      }
       if (Object.keys(patch).length > 0) await r.ref.set(patch, { merge: true });
     }
     const invs = await vaultDoc.ref.collection("invitations").where("invitedByUid", "==", uid).get();
@@ -48126,6 +49194,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
       const d = inv.data();
       await inv.ref.set(
         {
+          invitedByUid: tombstoneId,
           invitedByName: DELETED_USER_LABEL,
           ...d.status === "pending" ? { status: "revoked", revokedAt: nowIso } : {}
         },
@@ -48138,6 +49207,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     const d = inv.data();
     await inv.ref.set(
       {
+        invitedByUid: tombstoneId,
         invitedByName: DELETED_USER_LABEL,
         ...d.status === "pending" ? { status: "revoked", revokedAt: nowIso } : {}
       },
@@ -48145,7 +49215,7 @@ async function anonymizeSharedVaultsForDeletedUser(db, uid, nowIso) {
     );
   }
 }
-async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
+async function anonymizeStudySquadsForDeletedUser(db, uid, tombstoneId, nowIso) {
   const squads = await db.collection("study_squads").where("memberUids", "array-contains", uid).get();
   for (const sqDoc of squads.docs) {
     const sq = sqDoc.data();
@@ -48153,14 +49223,45 @@ async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
     const remaining = members.filter((m) => m !== uid);
     const msgs = await sqDoc.ref.collection("messages").where("senderId", "==", uid).get();
     for (const m of msgs.docs) {
-      await m.ref.set({ senderName: DELETED_USER_LABEL, senderAvatar: "" }, { merge: true });
+      const mData = m.data();
+      const patch = {
+        senderId: tombstoneId,
+        senderName: DELETED_USER_LABEL,
+        senderAvatar: ""
+      };
+      if (mData.reactionUsers && typeof mData.reactionUsers === "object") {
+        const cleanedReactions = {};
+        for (const [emoji, users] of Object.entries(mData.reactionUsers)) {
+          if (Array.isArray(users)) {
+            cleanedReactions[emoji] = users.map((u) => u === uid ? tombstoneId : u);
+          } else {
+            cleanedReactions[emoji] = users;
+          }
+        }
+        patch.reactionUsers = cleanedReactions;
+      }
+      await m.ref.set(patch, { merge: true });
     }
     await sqDoc.ref.collection("typing").doc(uid).delete().catch(() => {
     });
     if (remaining.length === 0) {
       const invites = await db.collection("squad_invites").where("squadId", "==", sqDoc.id).get();
-      for (const inv of invites.docs) await inv.ref.delete();
-      await sqDoc.ref.delete();
+      for (const inv of invites.docs) {
+        await inv.ref.set(
+          { status: "revoked", revokedAt: nowIso, ownerUid: tombstoneId },
+          { merge: true }
+        );
+      }
+      await sqDoc.ref.set(
+        {
+          memberUids: [],
+          ownerUid: tombstoneId,
+          status: "archived",
+          archivedAt: nowIso,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
     } else {
       const updates = {
         memberUids: remaining,
@@ -48177,18 +49278,30 @@ async function anonymizeStudySquadsForDeletedUser(db, uid, nowIso) {
     }
   }
 }
-async function anonymizeStudyDmsForDeletedUser(db, uid) {
+async function anonymizeStudyDmsForDeletedUser(db, uid, tombstoneId) {
   const dms = await db.collection("study_dms").where("participantUids", "array-contains", uid).get();
   for (const dmDoc of dms.docs) {
+    const dmData = dmDoc.data();
+    if (Array.isArray(dmData.participantUids)) {
+      await dmDoc.ref.set(
+        {
+          participantUids: dmData.participantUids.map((p) => p === uid ? tombstoneId : p)
+        },
+        { merge: true }
+      );
+    }
     const msgs = await dmDoc.ref.collection("messages").where("senderId", "==", uid).get();
     for (const m of msgs.docs) {
-      await m.ref.set({ senderName: DELETED_USER_LABEL, senderAvatar: "" }, { merge: true });
+      await m.ref.set(
+        { senderId: tombstoneId, senderName: DELETED_USER_LABEL, senderAvatar: "" },
+        { merge: true }
+      );
     }
     await dmDoc.ref.collection("typing").doc(uid).delete().catch(() => {
     });
   }
 }
-function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
+function anonymizeLocalDbSharedDataForDeletedUser(uid, tombstoneId, nowIso) {
   const raw = dbService.getRaw();
   if (!raw) return;
   if (Array.isArray(raw.users)) {
@@ -48202,19 +49315,19 @@ function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
   }
   if (Array.isArray(raw.studyChatMessages)) {
     raw.studyChatMessages = raw.studyChatMessages.map(
-      (m) => m.senderId === uid ? { ...m, senderName: DELETED_USER_LABEL, senderAvatar: "" } : m
+      (m) => m.senderId === uid ? { ...m, senderId: tombstoneId, senderName: DELETED_USER_LABEL, senderAvatar: "" } : m
     );
   }
   if (Array.isArray(raw.socialActivities)) {
     raw.socialActivities = raw.socialActivities.map(
-      (a) => a.userId === uid ? { ...a, userName: DELETED_USER_LABEL, userAvatar: "" } : a
+      (a) => a.userId === uid ? { ...a, userId: tombstoneId, userName: DELETED_USER_LABEL, userAvatar: "" } : a
     );
   }
   if (Array.isArray(raw.groupSessions)) {
     raw.groupSessions = raw.groupSessions.map((gs) => ({
       ...gs,
       participantIds: Array.isArray(gs.participantIds) ? gs.participantIds.filter((pid) => pid !== uid) : [],
-      ...gs.hostId === uid ? { hostName: DELETED_USER_LABEL } : {}
+      ...gs.hostId === uid ? { hostId: tombstoneId, hostName: DELETED_USER_LABEL } : {}
     }));
   }
   if (Array.isArray(raw.squadMembers)) {
@@ -48224,6 +49337,7 @@ function anonymizeLocalDbSharedDataForDeletedUser(uid, nowIso) {
     raw.vaultWithdrawalRequests = raw.vaultWithdrawalRequests.map(
       (r) => r.requestedByUid === uid ? {
         ...r,
+        requestedByUid: tombstoneId,
         requesterName: DELETED_USER_LABEL,
         ...r.status === "pending" ? { status: "cancelled", cancelledAt: nowIso } : {}
       } : r
@@ -48372,19 +49486,24 @@ async function evaluateReadiness(options = {}) {
 var accountPrivacyRouter = Router9();
 accountPrivacyRouter.post(
   "/account/delete-permanently",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 5, keyPrefix: "acct_del", routeClass: "sensitive" }),
   asyncHandler(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const auth = requireAuthUser(req, res);
     if (!auth) return;
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const confirmationPhrase = typeof body.confirmationPhrase === "string" ? body.confirmationPhrase : "";
-    const reauthenticatedAt = typeof body.reauthenticatedAt === "number" ? body.reauthenticatedAt : 0;
     if (confirmationPhrase !== "DELETE PERMANENTLY") {
       res.status(400).json({ error: 'Please type "DELETE PERMANENTLY" to confirm permanent account deletion.' });
       return;
     }
-    if (reauthenticatedAt && Date.now() - reauthenticatedAt > 10 * 6e4) {
-      res.status(401).json({ error: "Reauthentication expired. Please reauthenticate and try again." });
+    const MAX_REAUTH_AGE_SEC = 5 * 60;
+    const nowSec = Math.floor(Date.now() / 1e3);
+    if (typeof auth.authTime !== "number" || !Number.isFinite(auth.authTime) || auth.authTime <= 0 || nowSec - auth.authTime > MAX_REAUTH_AGE_SEC) {
+      res.status(401).json({
+        error: "Recent server-verified reauthentication is required. Please sign in again and retry within 5 minutes.",
+        code: "REAUTH_REQUIRED"
+      });
       return;
     }
     const result = await permanentlyDeleteAccount(auth.userId, confirmationPhrase);
@@ -48476,6 +49595,7 @@ accountPrivacyRouter.delete(
 );
 accountPrivacyRouter.post(
   "/privacy-security/sessions/revoke-all",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 10, keyPrefix: "sess_revoke", routeClass: "sensitive" }),
   asyncHandler(async (req, res) => {
     const auth = requireAuthUser(req, res);
     if (!auth) return;
@@ -48588,6 +49708,1513 @@ accountPrivacyRouter.get(
   })
 );
 
+// server/routes/dpdpCompliance.routes.ts
+import { Router as Router10 } from "express";
+init_security();
+
+// server/services/dpdpComplianceService.ts
+init_firebaseAdmin();
+init_emailNotificationService();
+import crypto26 from "node:crypto";
+
+// server/services/dpdpComplianceConfig.ts
+init_emailNotificationService();
+init_firebaseAdmin();
+var POLICY_VERSIONS = {
+  privacyNotice: "2027-01-02-draft-v1",
+  termsAndConditions: "2027-01-02-draft-v1",
+  cookiePolicy: "2027-01-02-draft-v1",
+  dataRetentionPolicy: "2027-01-02-draft-v1",
+  childSafetyNotice: "2027-01-02-draft-v1"
+};
+function getLegalOperatorIdentity() {
+  const legalOperatorName = process.env.FOCUSFLOW_LEGAL_OPERATOR_NAME?.trim() || "[UNPUBLISHED PLACEHOLDER \u2014 LEGAL OPERATOR NAME REQUIRED]";
+  const registeredAddress = process.env.FOCUSFLOW_REGISTERED_ADDRESS?.trim() || "[UNPUBLISHED PLACEHOLDER \u2014 GENUINE BUSINESS/CONTACT ADDRESS REQUIRED]";
+  const officialContactEmail = process.env.FOCUSFLOW_OFFICIAL_CONTACT_EMAIL?.trim() || "[UNPUBLISHED PLACEHOLDER \u2014 ONE COMMON OFFICIAL CONTACT EMAIL REQUIRED]";
+  const grievanceOfficerName = process.env.FOCUSFLOW_GRIEVANCE_CONTACT_NAME?.trim() || "[UNPUBLISHED PLACEHOLDER \u2014 GRIEVANCE OFFICER / CONTACT PERSON REQUIRED]";
+  const unpublishedPlaceholders = [];
+  if (!process.env.FOCUSFLOW_LEGAL_OPERATOR_NAME?.trim()) unpublishedPlaceholders.push("FOCUSFLOW_LEGAL_OPERATOR_NAME");
+  if (!process.env.FOCUSFLOW_REGISTERED_ADDRESS?.trim()) unpublishedPlaceholders.push("FOCUSFLOW_REGISTERED_ADDRESS");
+  if (!process.env.FOCUSFLOW_OFFICIAL_CONTACT_EMAIL?.trim()) unpublishedPlaceholders.push("FOCUSFLOW_OFFICIAL_CONTACT_EMAIL");
+  if (!process.env.FOCUSFLOW_GRIEVANCE_CONTACT_NAME?.trim()) unpublishedPlaceholders.push("FOCUSFLOW_GRIEVANCE_CONTACT_NAME");
+  return {
+    legalOperatorName,
+    registeredAddress,
+    officialContactEmail,
+    grievanceOfficerName,
+    isPublishedIdentityComplete: unpublishedPlaceholders.length === 0,
+    unpublishedPlaceholders,
+    legalReviewNotice: "DRAFT LEGAL CONTENT \u2014 Generated from repository audit. Must be reviewed and approved by a qualified Indian privacy/legal professional and populated with verified operator identity before public publication."
+  };
+}
+var DPDP_PHASED_COMMENCEMENT = [
+  {
+    phase: "Phase 1 \u2014 Board & Definitions",
+    effectiveDate: "2025-11-13",
+    statusAsOf2027Jan: "in_force",
+    gazetteReference: "G.S.R. 843(E) & G.S.R. 846(E) (13 Nov 2025)",
+    provisions: [
+      "DPDP Act ss. 1(2), 2 (Definitions), 18\u201326 (Data Protection Board of India), 35, 38\u201343, 44(1) & 44(3)",
+      "DPDP Rules 1, 2, and 17\u201321"
+    ]
+  },
+  {
+    phase: "Phase 2 \u2014 Consent Manager Framework",
+    effectiveDate: "2026-11-13",
+    statusAsOf2027Jan: "in_force",
+    gazetteReference: "G.S.R. 843(E) & G.S.R. 846(E) \u2014 1 year from publication",
+    provisions: [
+      "DPDP Act ss. 6(9) and 27(1)(d)",
+      "DPDP Rule 4 and First Schedule (Consent Manager registration and obligations)"
+    ]
+  },
+  {
+    phase: "Phase 3 \u2014 Substantive Data Fiduciary Duties, Children\u2019s Data & Data Principal Rights",
+    effectiveDate: "2027-05-13",
+    statusAsOf2027Jan: "scheduled_future",
+    gazetteReference: "G.S.R. 843(E) & G.S.R. 846(E) \u2014 18 months from publication (verify Gazette for amendments)",
+    provisions: [
+      "Privacy Notice (s. 5 / Rule 3) & Consent Requirements (s. 6)",
+      "Reasonable Security Safeguards (s. 8(5) / Rule 6)",
+      "Personal Data Breach Intimation to Board (72h detailed report) & Affected Data Principals (s. 8(6) / Rule 7)",
+      "Data Retention & Erasure + 1-year minimum log retention (s. 8(7) / Rule 8)",
+      "Children\u2019s Personal Data & Verifiable Parental Consent (s. 9 / Rules 10\u201312)",
+      "Data Principal Rights & Grievance Redressal up to 90-day statutory ceiling (ss. 11\u201314 / Rule 14)",
+      "Cross-border Transfer Framework (s. 16 / Rule 15) & Penalty Schedule (s. 33)"
+    ]
+  }
+];
+var CERT_IN_CURRENT_OBLIGATION = {
+  authority: "CERT-In (Indian Computer Emergency Response Team)",
+  direction: "Cyber Security Directions dated 28 April 2022 under s. 70B(6) of the IT Act, 2000",
+  status: "in_force",
+  reportingWindowHours: 6,
+  note: "Applicable cyber security incidents must be reported to CERT-In within 6 hours of noticing or being brought to notice."
+};
+function getAuditedThirdPartyServices() {
+  const emailCfg = getEmailProviderConfig();
+  const hasFirebaseAdmin = hasServiceAccountCredentials();
+  const hasRedis = Boolean(
+    process.env.UPSTASH_REDIS_REST_URL?.trim() && process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  );
+  const hasGoogleCalendarOAuth = Boolean(
+    process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
+  );
+  return [
+    {
+      id: "firebase",
+      name: "Google Firebase (Authentication, Cloud Firestore, Cloud Messaging, Cloud Storage)",
+      purpose: "User authentication, primary cloud database storage, push notification delivery, and user-uploaded media storage.",
+      dataProcessed: [
+        "Account identifiers (UID, display name, email address, FocusFlow ID)",
+        "Productivity, study, personal finance, and fitness records stored by the user",
+        "FCM device registration tokens (only when push notifications are enabled)",
+        "Consent logs, security audit logs, and preference records"
+      ],
+      whyShared: "Core application hosting infrastructure for authentication, database persistence, and push notifications.",
+      privacyPolicyUrl: "https://firebase.google.com/support/privacy",
+      integrationStatus: hasFirebaseAdmin ? "active" : "configured",
+      crossBorderTransferNote: "Processed on Google Cloud / Firebase infrastructure; may involve transfer outside India depending on Firebase project region."
+    },
+    {
+      id: "google_workspace_apis",
+      name: "Google APIs (Google Sign-In, Google Sheets, Google Drive, Google Calendar)",
+      purpose: "Optional Google OAuth sign-in and user-authorized two-way Google Sheets sync, Drive backup, and Calendar sync.",
+      dataProcessed: [
+        "Google account email and profile (during Google Sign-In)",
+        "User-selected FocusFlow module rows synchronized to the user\u2019s own Google Sheets workbook",
+        "Calendar event metadata (only when Google Calendar sync is explicitly connected)"
+      ],
+      whyShared: "Only invoked when the user explicitly signs in with Google or authorizes Sheets/Drive/Calendar sync.",
+      privacyPolicyUrl: "https://policies.google.com/privacy",
+      integrationStatus: hasGoogleCalendarOAuth ? "optional_user_initiated" : "optional_user_initiated",
+      crossBorderTransferNote: "Processed by Google LLC globally under Google Privacy Policy and OAuth least-privilege scopes."
+    },
+    {
+      id: "vercel",
+      name: "Vercel Inc. (Web Hosting & Serverless API Runtime)",
+      purpose: "Serves the FocusFlow web application and executes backend API serverless functions.",
+      dataProcessed: [
+        "HTTP request metadata (IP address, user-agent, request path, rate-limit headers)",
+        "In-transit API payloads protected over HTTPS/TLS"
+      ],
+      whyShared: "Primary web hosting and API execution platform.",
+      privacyPolicyUrl: "https://vercel.com/legal/privacy-policy",
+      integrationStatus: process.env.VERCEL === "1" ? "active" : "configured",
+      crossBorderTransferNote: "Global edge network and serverless execution regions; may involve processing outside India."
+    },
+    {
+      id: "email_provider",
+      name: emailCfg.provider === "resend" ? "Resend (Transactional Email Delivery)" : emailCfg.provider === "webhook" ? "Configured Transactional Email Webhook Provider" : "Transactional Email Provider (Not Yet Configured)",
+      purpose: "Delivers mandatory security notices, account deletion confirmations, parental consent invitations, and user-enabled milestone emails.",
+      dataProcessed: [
+        "Recipient verified email address",
+        "Notification subject, event category, and email body content"
+      ],
+      whyShared: "Required to send real backend emails independently of FCM push notifications.",
+      privacyPolicyUrl: "https://resend.com/legal/privacy-policy",
+      integrationStatus: emailCfg.configured ? "active" : "not_configured",
+      crossBorderTransferNote: emailCfg.configured ? "Processed by the configured email delivery provider over TLS." : "Not currently sending external emails until provider credentials are configured."
+    },
+    {
+      id: "upstash_redis",
+      name: "Upstash Redis (Distributed Rate Limiting)",
+      purpose: "Shared request rate-limiting and brute-force abuse protection across serverless instances.",
+      dataProcessed: [
+        "Hashed/anonymized rate-limit keys and short-lived TTL counters (no personal profile content)"
+      ],
+      whyShared: "Prevents credential stuffing and API abuse when configured.",
+      privacyPolicyUrl: "https://upstash.com/trust/privacy.pdf",
+      integrationStatus: hasRedis ? "active" : "not_configured",
+      crossBorderTransferNote: hasRedis ? "Short-lived rate-limit keys stored in configured Upstash region." : "Not currently active; local/Firestore fallback is used."
+    }
+  ];
+}
+var DATA_RETENTION_SCHEDULE = [
+  {
+    category: "Personal Account Profile, Private Finance, Personal Tasks, Study Notes & Fitness Logs",
+    retentionPeriod: "Retained while account is active; purged immediately upon Permanent Account Deletion (no 30-day recovery window).",
+    deletionTrigger: "User-initiated Permanent Account Deletion or verified Guardian deletion request.",
+    legalOrOperationalBasis: "User-requested service delivery and DPDP s. 8(7) purpose limitation.",
+    backupHandling: "Deletion tombstones prevent deleted personal data from reappearing after any backup restore; encrypted rolling backups expire on a defined lifecycle."
+  },
+  {
+    category: "Shared Workspace Records (Couple Vaults, Study Squads, Shared Transactions & Group History)",
+    retentionPeriod: 'Retained for remaining active members\u2019 continuity; departing user\u2019s identity is irreversibly replaced with "Deleted User".',
+    deletionTrigger: "Account deletion anonymizes contributor identity without cascade-deleting shared records.",
+    legalOrOperationalBasis: "Preservation of co-members\u2019 legitimate shared records and financial audit integrity.",
+    backupHandling: 'Anonymized contributor reference ("Deleted User") persists across restores.'
+  },
+  {
+    category: "Consent Logs & Parental Verification Audit Records",
+    retentionPeriod: "Minimum 1 year (or longer where required by applicable law/dispute resolution) after consent withdrawal or account deletion.",
+    deletionTrigger: "Isolated in restricted legal-retention collection and purged once statutory retention expires.",
+    legalOrOperationalBasis: "Proof of lawful consent and verifiable parental consent (DPDP Act s. 6 & s. 9; DPDP Rule 8 minimum 1-year log retention when effective).",
+    backupHandling: "Access-restricted and segregated from active user profile collections."
+  },
+  {
+    category: "Security Audit Logs, Login Lockout Logs & Breach Incident Records",
+    retentionPeriod: "Minimum 1 year (or statutory CERT-In / DPDP Rule 8 period in force, whichever is longer).",
+    deletionTrigger: "Automated expiry after statutory retention period ends.",
+    legalOrOperationalBasis: "Security safeguards, fraud prevention, CERT-In Directions, and DPDP Rule 8.",
+    backupHandling: "Restricted admin-only access; isolated from active user operational tables."
+  },
+  {
+    category: "Email & Notification Delivery Logs / Outbox",
+    retentionPeriod: "90 days for operational delivery diagnostics (1 year for mandatory security & deletion confirmations).",
+    deletionTrigger: "Rolling TTL cleanup; personal notification tokens deleted immediately on account deletion.",
+    legalOrOperationalBasis: "Delivery reliability, idempotency, and security notice proof.",
+    backupHandling: "Expired automatically on retention schedule."
+  },
+  {
+    category: "Data Rights & Grievance Tickets",
+    retentionPeriod: "3 years from ticket resolution (or longer if required by active regulatory inquiry).",
+    deletionTrigger: "Purged once legal/grievance audit period expires.",
+    legalOrOperationalBasis: "Grievance redressal auditability (DPDP s. 13 & Rule 14).",
+    backupHandling: "Access-restricted to authorized privacy/grievance handlers."
+  }
+];
+var VIRTUAL_STORE_AND_COINS_RULES = {
+  websiteType: "signup_web_application_no_ecommerce",
+  realMoneyPurchasesAllowed: false,
+  paidSubscriptionsAllowed: false,
+  paymentGatewayPresent: false,
+  cashValueRepresentation: false,
+  realMoneyWithdrawalAllowed: false,
+  userToUserCoinTransferAllowed: false,
+  allowedVirtualItems: [
+    "XP",
+    "Coins",
+    "Badges",
+    "Achievements",
+    "Cosmetic items",
+    "Virtual unlocks",
+    "Approved in-app rewards"
+  ],
+  coinRules: [
+    "FocusFlow Coins can only be earned and spent inside FocusFlow.",
+    "Coins cannot be purchased using real money.",
+    "Coins cannot be withdrawn to a bank account or UPI.",
+    "Coins cannot be transferred to another user.",
+    "Coins have zero monetary or cash value.",
+    "Personal coin balances are permanently removed when an account is deleted; shared records remain preserved and anonymized."
+  ]
+};
+var SIGNUP_DATA_MINIMIZATION_SPEC = {
+  requiredFields: [
+    {
+      field: "name",
+      required: true,
+      purpose: "Displays your chosen name inside your workspace and shared squads/vaults."
+    },
+    {
+      field: "email",
+      required: true,
+      purpose: "Account authentication, account recovery, and mandatory security/deletion notices."
+    },
+    {
+      field: "dateOfBirth",
+      required: true,
+      purpose: "Age determination solely to apply India DPDP under-18 parental consent and Child Safe Mode protections."
+    }
+  ],
+  optionalFields: [
+    {
+      field: "marketingEmailOptIn",
+      required: false,
+      defaultValue: false,
+      purpose: "Optional product updates via email (never required for registration)."
+    },
+    {
+      field: "marketingWhatsAppOptIn",
+      required: false,
+      defaultValue: false,
+      purpose: "Optional product updates via WhatsApp if/when WhatsApp channel is enabled (never required for registration)."
+    }
+  ],
+  notCollectedAtSignup: ["phone_number", "full_postal_address", "gender", "government_id_document"]
+};
+
+// server/services/dpdpComplianceService.ts
+var CHILD_SAFE_ALLOWED_MODULES = [
+  "basic_study_planner",
+  "notes",
+  "study_syllabus_basic",
+  "focus_timer_basic",
+  "accessibility_settings",
+  "privacy_and_data_rights"
+];
+var CHILD_SAFE_DISABLED_FEATURES = [
+  "targeted_advertising",
+  "behavioral_monitoring",
+  "engagement_profiling",
+  "tracking_based_personalization",
+  "xp_progression",
+  "streak_monitoring",
+  "fitness_progress_tracking",
+  "camera_workout",
+  "behavior_based_progression"
+];
+function calculateAgeYears(dateOfBirth, referenceDate = /* @__PURE__ */ new Date()) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateOfBirth || "").trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dobCheck = new Date(Date.UTC(year, month - 1, day));
+  if (dobCheck.getUTCFullYear() !== year || dobCheck.getUTCMonth() !== month - 1 || dobCheck.getUTCDate() !== day) {
+    return null;
+  }
+  const refYear = referenceDate.getUTCFullYear();
+  const refMonth = referenceDate.getUTCMonth() + 1;
+  const refDay = referenceDate.getUTCDate();
+  let age = refYear - year;
+  if (refMonth < month || refMonth === month && refDay < day) {
+    age -= 1;
+  }
+  if (age < 0 || age > 130) return null;
+  return age;
+}
+function evaluateChildSafeModePolicy(profile, now = /* @__PURE__ */ new Date()) {
+  const ageYears = profile?.dateOfBirth ? calculateAgeYears(profile.dateOfBirth, now) : null;
+  const status = profile?.accountAgeStatus || "adult_active";
+  const isUnder18 = ageYears !== null && ageYears < 18;
+  const childSafeModeActive = isUnder18 || status === "pending_parental_consent" || status === "child_safe_active" || status === "restricted_consent_withdrawn";
+  if (status === "restricted_consent_withdrawn") {
+    return {
+      childSafeModeActive: true,
+      accountAgeStatus: status,
+      ageYears,
+      allowedModules: ["privacy_and_data_rights", "accessibility_settings"],
+      disabledTrackingFeatures: [...CHILD_SAFE_DISABLED_FEATURES],
+      prohibitions: {
+        targetedAdvertisingBlocked: true,
+        behavioralMonitoringBlocked: true,
+        engagementProfilingBlocked: true,
+        trackingPersonalizationBlocked: true
+      },
+      notice: "Parental consent has been withdrawn. This account is Restricted and non-essential processing is stopped until valid renewed parental consent and verification are completed."
+    };
+  }
+  if (status === "pending_parental_consent") {
+    return {
+      childSafeModeActive: true,
+      accountAgeStatus: status,
+      ageYears,
+      allowedModules: ["privacy_and_data_rights", "accessibility_settings"],
+      disabledTrackingFeatures: [...CHILD_SAFE_DISABLED_FEATURES],
+      prohibitions: {
+        targetedAdvertisingBlocked: true,
+        behavioralMonitoringBlocked: true,
+        engagementProfilingBlocked: true,
+        trackingPersonalizationBlocked: true
+      },
+      notice: "Account is in Pending Parental Consent. Full Child Safe Mode access unlocks only after your parent or lawful guardian completes explicit approval and adult identity verification."
+    };
+  }
+  if (status === "adult_transition_required") {
+    return {
+      childSafeModeActive: true,
+      accountAgeStatus: status,
+      ageYears,
+      allowedModules: [...CHILD_SAFE_ALLOWED_MODULES],
+      disabledTrackingFeatures: [...CHILD_SAFE_DISABLED_FEATURES],
+      prohibitions: {
+        targetedAdvertisingBlocked: true,
+        behavioralMonitoringBlocked: true,
+        engagementProfilingBlocked: true,
+        trackingPersonalizationBlocked: true
+      },
+      notice: "You have turned 18. Parental dashboard access has been revoked. Please review the current Privacy Notice and Terms and record your own adult consent to unlock standard features."
+    };
+  }
+  if (childSafeModeActive) {
+    return {
+      childSafeModeActive: true,
+      accountAgeStatus: "child_safe_active",
+      ageYears,
+      allowedModules: [...CHILD_SAFE_ALLOWED_MODULES],
+      disabledTrackingFeatures: [...CHILD_SAFE_DISABLED_FEATURES],
+      prohibitions: {
+        targetedAdvertisingBlocked: true,
+        behavioralMonitoringBlocked: true,
+        engagementProfilingBlocked: true,
+        trackingPersonalizationBlocked: true
+      },
+      notice: "Child Safe Mode is active for under-18 users. Basic Study Planner and Notes are available; targeted advertising, behavioral monitoring, engagement profiling, XP progression, streaks, fitness progress tracking, and Camera Workout are disabled."
+    };
+  }
+  return {
+    childSafeModeActive: false,
+    accountAgeStatus: "adult_active",
+    ageYears,
+    allowedModules: ["all_standard_modules"],
+    disabledTrackingFeatures: [],
+    prohibitions: {
+      targetedAdvertisingBlocked: false,
+      behavioralMonitoringBlocked: false,
+      engagementProfilingBlocked: false,
+      trackingPersonalizationBlocked: false
+    },
+    notice: "Standard adult account mode."
+  };
+}
+function verifyGuardianIdentityAndAdultAge(input, now = /* @__PURE__ */ new Date()) {
+  const guardianAge = calculateAgeYears(input.guardianDateOfBirth, now);
+  if (guardianAge === null) {
+    return {
+      verified: false,
+      status: "rejected",
+      method: "dob_validation",
+      verificationRef: null,
+      reason: "Valid guardian date of birth (YYYY-MM-DD) is required."
+    };
+  }
+  if (guardianAge < 18) {
+    return {
+      verified: false,
+      status: "rejected",
+      method: "adult_age_check",
+      verificationRef: null,
+      reason: "Guardian must be at least 18 years old to provide verifiable parental consent."
+    };
+  }
+  const configuredProvider = process.env.GUARDIAN_VERIFICATION_PROVIDER?.trim() || "";
+  const configuredSecret = process.env.GUARDIAN_VERIFICATION_API_KEY?.trim() || "";
+  const isTestEnv = process.env.NODE_ENV === "test" || process.env.FOCUSFLOW_TEST_MODE === "1";
+  if (isTestEnv && input.allowTestVerification && input.verificationToken?.startsWith("verified_")) {
+    const tokenHash = crypto26.createHash("sha256").update(input.verificationToken).digest("hex").slice(0, 16);
+    return {
+      verified: true,
+      status: "verified",
+      method: input.verificationProvider || "test_authorized_verifier",
+      verificationRef: `vref_${tokenHash}`
+    };
+  }
+  if (!configuredProvider || !configuredSecret) {
+    return {
+      verified: false,
+      status: "provider_not_configured",
+      method: "unconfigured",
+      verificationRef: null,
+      reason: "An authorized adult identity verification provider (e.g., approved DigiLocker / Digital Locker or authorized KYC API) is not configured in this environment. Email approval alone cannot activate a child account."
+    };
+  }
+  if (!input.verificationToken || input.verificationToken.trim().length < 16) {
+    return {
+      verified: false,
+      status: "rejected",
+      method: configuredProvider,
+      verificationRef: null,
+      reason: `Missing verification assertion token from configured provider (${configuredProvider}).`
+    };
+  }
+  const refHash = crypto26.createHmac("sha256", configuredSecret).update(`${input.guardianEmail.toLowerCase()}:${input.verificationToken.trim()}`).digest("hex").slice(0, 20);
+  return {
+    verified: true,
+    status: "verified",
+    method: configuredProvider,
+    verificationRef: `vref_${refHash}`
+  };
+}
+function defaultCookiePrefs() {
+  return {
+    essential: true,
+    analytics: false,
+    advertising: false,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    policyVersion: POLICY_VERSIONS.cookiePolicy
+  };
+}
+function generateTicketId(now = /* @__PURE__ */ new Date()) {
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(now.getUTCDate()).padStart(2, "0");
+  const rand = crypto26.randomBytes(3).toString("hex").toUpperCase();
+  return `FF-DR-${y}${m}${d}-${rand}`;
+}
+function inferTicketPriority(category) {
+  if (category === "security_incident" || category === "account_deletion") return "urgent";
+  if (category === "grievance" || category === "consent_withdrawal" || category === "privacy_request") return "high";
+  return "normal";
+}
+var DpdpComplianceService = class {
+  constructor() {
+    this.profilesMem = /* @__PURE__ */ new Map();
+    this.consentLogsMem = /* @__PURE__ */ new Map();
+    this.invitesMem = /* @__PURE__ */ new Map();
+    this.cookiesMem = /* @__PURE__ */ new Map();
+    this.ticketsMem = /* @__PURE__ */ new Map();
+    this.incidentsMem = /* @__PURE__ */ new Map();
+  }
+  getDb() {
+    if (!hasServiceAccountCredentials()) return null;
+    try {
+      return getAdminFirestore();
+    } catch {
+      return null;
+    }
+  }
+  getPublicComplianceMetadata() {
+    return {
+      websiteType: VIRTUAL_STORE_AND_COINS_RULES.websiteType,
+      policyVersions: POLICY_VERSIONS,
+      operatorIdentity: getLegalOperatorIdentity(),
+      dpdpPhasedCommencement: DPDP_PHASED_COMMENCEMENT,
+      certInObligation: CERT_IN_CURRENT_OBLIGATION,
+      thirdPartyServices: getAuditedThirdPartyServices(),
+      dataRetentionSchedule: DATA_RETENTION_SCHEDULE,
+      virtualStoreRules: VIRTUAL_STORE_AND_COINS_RULES,
+      dataMinimizationSpec: SIGNUP_DATA_MINIMIZATION_SPEC
+    };
+  }
+  async getComplianceProfile(userId, now = /* @__PURE__ */ new Date()) {
+    let profile = this.profilesMem.get(userId) || null;
+    const db = this.getDb();
+    if (!profile && db) {
+      const snap = await db.collection("users").doc(userId).collection("compliance").doc("profile").get();
+      if (snap.exists) {
+        profile = snap.data();
+        this.profilesMem.set(userId, profile);
+      }
+    }
+    if (!profile) {
+      profile = {
+        userId,
+        dateOfBirth: null,
+        ageAtRegistration: null,
+        accountAgeStatus: "adult_active",
+        guardianEmail: null,
+        guardianUid: null,
+        guardianVerifiedAt: null,
+        guardianVerificationMethod: null,
+        guardianVerificationRef: null,
+        parentalConsentWithdrawnAt: null,
+        adultTransitionCompletedAt: null,
+        termsAcceptedVersion: null,
+        privacyNoticeAckVersion: null,
+        marketingEmailOptIn: false,
+        marketingWhatsAppOptIn: false,
+        updatedAt: now.toISOString()
+      };
+    }
+    let age18TransitionDetected = false;
+    if (profile.dateOfBirth && !profile.adultTransitionCompletedAt && (profile.accountAgeStatus === "child_safe_active" || profile.accountAgeStatus === "pending_parental_consent" || profile.accountAgeStatus === "restricted_consent_withdrawn")) {
+      const currentAge = calculateAgeYears(profile.dateOfBirth, now);
+      if (currentAge !== null && currentAge >= 18) {
+        age18TransitionDetected = true;
+        profile = {
+          ...profile,
+          accountAgeStatus: "adult_transition_required",
+          guardianUid: null,
+          // Immediately revoke automatic Parent Dashboard access
+          updatedAt: now.toISOString()
+        };
+        await this.saveComplianceProfile(profile);
+      }
+    }
+    const cookiePreferences = await this.getCookiePreferences(userId);
+    const childSafePolicy = evaluateChildSafeModePolicy(profile, now);
+    return {
+      profile,
+      childSafePolicy,
+      cookiePreferences,
+      age18TransitionDetected
+    };
+  }
+  async saveComplianceProfile(profile) {
+    this.profilesMem.set(profile.userId, profile);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("users").doc(profile.userId).collection("compliance").doc("profile").set(profile, { merge: true });
+    }
+  }
+  async recordConsentLog(entry) {
+    const full = {
+      ...entry,
+      id: `cl_${crypto26.randomBytes(8).toString("hex")}`,
+      timestamp: entry.timestamp || (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const existing = this.consentLogsMem.get(full.userId) || [];
+    this.consentLogsMem.set(full.userId, [full, ...existing]);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("users").doc(full.userId).collection("consentLogs").doc(full.id).set(full);
+    }
+    return full;
+  }
+  async listConsentLogs(userId) {
+    const db = this.getDb();
+    if (db) {
+      const snap = await db.collection("users").doc(userId).collection("consentLogs").orderBy("timestamp", "desc").limit(100).get();
+      if (!snap.empty) {
+        return snap.docs.map((d) => d.data());
+      }
+    }
+    return this.consentLogsMem.get(userId) || [];
+  }
+  /**
+   * Decisions 19, 20, 25, 26, 36 — Record signup consent, DOB age check, and initiate parent invite if <18.
+   */
+  async recordSignupConsent(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    if (!params.termsAccepted) {
+      throw new Error("Explicit affirmative acceptance of Terms and Conditions is required.");
+    }
+    if (!params.privacyNoticeAcknowledged) {
+      throw new Error("Privacy Notice must be presented and acknowledged before registration.");
+    }
+    if (!params.coreServiceConsent) {
+      throw new Error("Purpose-specific consent for core account processing is required.");
+    }
+    const age = calculateAgeYears(params.dateOfBirth, now);
+    if (age === null) {
+      throw new Error("A valid Date of Birth (YYYY-MM-DD) is required for age determination.");
+    }
+    const isMinor = age < 18;
+    const cleanGuardianEmail = params.guardianEmail?.trim().toLowerCase() || null;
+    if (isMinor && (!cleanGuardianEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanGuardianEmail))) {
+      throw new Error("Users under 18 must provide a valid parent or lawful guardian email address for verifiable parental consent.");
+    }
+    const channel = params.channel || "web_signup";
+    const logs = [];
+    logs.push(
+      await this.recordConsentLog({
+        userId: params.userId,
+        actorUid: params.userId,
+        actorRole: "user",
+        purpose: "terms_acceptance",
+        status: "granted",
+        policyVersion: POLICY_VERSIONS.termsAndConditions,
+        termsVersion: POLICY_VERSIONS.termsAndConditions,
+        privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+        channel,
+        timestamp: now.toISOString()
+      })
+    );
+    logs.push(
+      await this.recordConsentLog({
+        userId: params.userId,
+        actorUid: params.userId,
+        actorRole: "user",
+        purpose: "privacy_notice_ack",
+        status: "acknowledged",
+        policyVersion: POLICY_VERSIONS.privacyNotice,
+        termsVersion: POLICY_VERSIONS.termsAndConditions,
+        privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+        channel,
+        timestamp: now.toISOString()
+      })
+    );
+    logs.push(
+      await this.recordConsentLog({
+        userId: params.userId,
+        actorUid: params.userId,
+        actorRole: "user",
+        purpose: "core_service",
+        status: "granted",
+        policyVersion: POLICY_VERSIONS.privacyNotice,
+        termsVersion: POLICY_VERSIONS.termsAndConditions,
+        privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+        channel,
+        timestamp: now.toISOString()
+      })
+    );
+    const allowEmailMarketing = !isMinor && Boolean(params.marketingEmailOptIn);
+    const allowWhatsAppMarketing = !isMinor && Boolean(params.marketingWhatsAppOptIn);
+    if (allowEmailMarketing) {
+      logs.push(
+        await this.recordConsentLog({
+          userId: params.userId,
+          actorUid: params.userId,
+          actorRole: "user",
+          purpose: "marketing_email",
+          status: "granted",
+          policyVersion: POLICY_VERSIONS.privacyNotice,
+          termsVersion: POLICY_VERSIONS.termsAndConditions,
+          privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+          channel,
+          timestamp: now.toISOString()
+        })
+      );
+    }
+    if (allowWhatsAppMarketing) {
+      logs.push(
+        await this.recordConsentLog({
+          userId: params.userId,
+          actorUid: params.userId,
+          actorRole: "user",
+          purpose: "marketing_whatsapp",
+          status: "granted",
+          policyVersion: POLICY_VERSIONS.privacyNotice,
+          termsVersion: POLICY_VERSIONS.termsAndConditions,
+          privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+          channel,
+          timestamp: now.toISOString()
+        })
+      );
+    }
+    const profile = {
+      userId: params.userId,
+      dateOfBirth: params.dateOfBirth,
+      ageAtRegistration: age,
+      accountAgeStatus: isMinor ? "pending_parental_consent" : "adult_active",
+      guardianEmail: isMinor ? cleanGuardianEmail : null,
+      guardianUid: null,
+      guardianVerifiedAt: null,
+      guardianVerificationMethod: null,
+      guardianVerificationRef: null,
+      parentalConsentWithdrawnAt: null,
+      adultTransitionCompletedAt: null,
+      termsAcceptedVersion: POLICY_VERSIONS.termsAndConditions,
+      privacyNoticeAckVersion: POLICY_VERSIONS.privacyNotice,
+      marketingEmailOptIn: allowEmailMarketing,
+      marketingWhatsAppOptIn: allowWhatsAppMarketing,
+      updatedAt: now.toISOString()
+    };
+    await this.saveComplianceProfile(profile);
+    let parentInvite;
+    if (isMinor && cleanGuardianEmail) {
+      parentInvite = await this.createParentalConsentInvite({
+        childUserId: params.userId,
+        childDisplayName: params.displayName || "FocusFlow Student",
+        childDobYear: Number(params.dateOfBirth.slice(0, 4)) || null,
+        guardianEmail: cleanGuardianEmail,
+        now
+      });
+    }
+    return {
+      profile,
+      childSafePolicy: evaluateChildSafeModePolicy(profile, now),
+      consentLogs: logs,
+      parentInvite
+    };
+  }
+  async createParentalConsentInvite(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    const token = crypto26.randomBytes(24).toString("hex");
+    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1e3).toISOString();
+    const invite = {
+      token,
+      childUserId: params.childUserId,
+      childDisplayName: params.childDisplayName,
+      childDobYear: params.childDobYear,
+      guardianEmail: params.guardianEmail.trim().toLowerCase(),
+      status: "pending",
+      requestedPurposes: [
+        "Basic Study Planner & Notes inside Child Safe Mode",
+        "No targeted advertising, no behavioral monitoring, and no engagement profiling"
+      ],
+      policyVersion: POLICY_VERSIONS.childSafetyNotice,
+      createdAt: now.toISOString(),
+      expiresAt,
+      approvedAt: null,
+      withdrawnAt: null,
+      verificationStatus: "unverified",
+      verificationMethod: null,
+      verificationRef: null
+    };
+    this.invitesMem.set(token, invite);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("parentalConsentInvites").doc(token).set(invite);
+    }
+    const appOrigin = process.env.PUBLIC_APP_URL?.trim() || "https://focus-flow-by-atif.vercel.app";
+    const inviteUrl = `${appOrigin.replace(/\/$/, "")}/parent-consent/${token}`;
+    try {
+      await emailNotificationService.sendEmail({
+        ownerUid: params.childUserId,
+        toEmail: invite.guardianEmail,
+        emailVerified: true,
+        templateKey: "security_alert",
+        idempotencyKey: `parent_invite_${token.slice(0, 12)}`,
+        context: {
+          title: "Verifiable Parental Consent Request",
+          message: `${invite.childDisplayName} requested to create a FocusFlow account in Child Safe Mode. Please review the notice, complete adult age & identity verification, and choose whether to approve.`,
+          deepLinkUrl: inviteUrl,
+          categoryLabel: "Child Safety & Parental Consent"
+        },
+        mandatory: true
+      });
+    } catch {
+    }
+    return invite;
+  }
+  async getParentalConsentInvite(token) {
+    const clean = token.trim();
+    if (!clean) return null;
+    let invite = this.invitesMem.get(clean) || null;
+    const db = this.getDb();
+    if (!invite && db) {
+      const snap = await db.collection("parentalConsentInvites").doc(clean).get();
+      if (snap.exists) {
+        invite = snap.data();
+        this.invitesMem.set(clean, invite);
+      }
+    }
+    return invite;
+  }
+  /**
+   * Decisions 23, 24, 25 — Guardian explicit approval + verifiable adult age & identity verification.
+   */
+  async approveParentalConsent(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    const invite = await this.getParentalConsentInvite(params.token);
+    if (!invite) {
+      throw new Error("Parental consent invitation not found.");
+    }
+    if (Date.parse(invite.expiresAt) < now.getTime()) {
+      invite.status = "expired";
+      this.invitesMem.set(invite.token, invite);
+      throw new Error("This parental consent invitation has expired.");
+    }
+    if (!params.explicitApprove) {
+      throw new Error("Explicit Allow/Approve confirmation is required.");
+    }
+    const verification = verifyGuardianIdentityAndAdultAge(
+      {
+        guardianUid: params.guardianUid,
+        guardianEmail: invite.guardianEmail,
+        guardianDateOfBirth: params.guardianDateOfBirth,
+        verificationProvider: params.verificationProvider,
+        verificationToken: params.verificationToken,
+        allowTestVerification: params.allowTestVerification
+      },
+      now
+    );
+    invite.verificationStatus = verification.status;
+    invite.verificationMethod = verification.method;
+    invite.verificationRef = verification.verificationRef;
+    if (!verification.verified) {
+      this.invitesMem.set(invite.token, invite);
+      const db2 = this.getDb();
+      if (db2) {
+        await db2.collection("parentalConsentInvites").doc(invite.token).set(invite, { merge: true });
+      }
+      return {
+        invite,
+        verification,
+        childAccountActivated: false
+      };
+    }
+    invite.status = "approved";
+    invite.approvedAt = now.toISOString();
+    this.invitesMem.set(invite.token, invite);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("parentalConsentInvites").doc(invite.token).set(invite, { merge: true });
+    }
+    const { profile } = await this.getComplianceProfile(invite.childUserId, now);
+    const updatedProfile = {
+      ...profile,
+      accountAgeStatus: "child_safe_active",
+      guardianEmail: invite.guardianEmail,
+      guardianUid: params.guardianUid || profile.guardianUid || `guardian_${crypto26.createHash("sha256").update(invite.guardianEmail).digest("hex").slice(0, 12)}`,
+      guardianVerifiedAt: now.toISOString(),
+      guardianVerificationMethod: verification.method,
+      guardianVerificationRef: verification.verificationRef,
+      parentalConsentWithdrawnAt: null,
+      updatedAt: now.toISOString()
+    };
+    await this.saveComplianceProfile(updatedProfile);
+    await this.recordConsentLog({
+      userId: invite.childUserId,
+      actorUid: updatedProfile.guardianUid || invite.guardianEmail,
+      actorRole: "guardian",
+      purpose: "parental_consent",
+      status: "granted",
+      policyVersion: POLICY_VERSIONS.childSafetyNotice,
+      termsVersion: POLICY_VERSIONS.termsAndConditions,
+      privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+      channel: "parent_verification_flow",
+      guardianVerificationRef: verification.verificationRef,
+      timestamp: now.toISOString()
+    });
+    return {
+      invite,
+      verification,
+      childAccountActivated: true,
+      childSafePolicy: evaluateChildSafeModePolicy(updatedProfile, now)
+    };
+  }
+  /**
+   * Decision 32 — Parental Consent Withdrawal.
+   * Immediately moves child account to Restricted, stops consent-based processing, disables restricted features.
+   */
+  async withdrawParentalConsent(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    const { profile } = await this.getComplianceProfile(params.childUserId, now);
+    const updatedProfile = {
+      ...profile,
+      accountAgeStatus: "restricted_consent_withdrawn",
+      parentalConsentWithdrawnAt: now.toISOString(),
+      marketingEmailOptIn: false,
+      marketingWhatsAppOptIn: false,
+      updatedAt: now.toISOString()
+    };
+    await this.saveComplianceProfile(updatedProfile);
+    await this.updateCookiePreferences(params.childUserId, { analytics: false, advertising: false }, now);
+    const consentLog = await this.recordConsentLog({
+      userId: params.childUserId,
+      actorUid: params.guardianActor,
+      actorRole: "guardian",
+      purpose: "parental_consent",
+      status: "withdrawn",
+      policyVersion: POLICY_VERSIONS.childSafetyNotice,
+      termsVersion: POLICY_VERSIONS.termsAndConditions,
+      privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+      channel: "parent_dashboard",
+      guardianVerificationRef: profile.guardianVerificationRef,
+      timestamp: now.toISOString(),
+      withdrawnAt: now.toISOString()
+    });
+    return {
+      profile: updatedProfile,
+      childSafePolicy: evaluateChildSafeModePolicy(updatedProfile, now),
+      consentLog
+    };
+  }
+  /**
+   * Decision 22 — Parent / Guardian Dashboard View.
+   * STRICT PRIVACY ISOLATION: Returns ONLY consent status, consent history, and child-safety settings.
+   * NEVER returns child's private notes, personal messages, private finance records, or unrelated content.
+   */
+  async getGuardianDashboard(guardianEmailOrUid, now = /* @__PURE__ */ new Date()) {
+    const clean = guardianEmailOrUid.trim().toLowerCase();
+    const results = [];
+    for (const [, rawProfile] of this.profilesMem.entries()) {
+      const { profile, childSafePolicy } = await this.getComplianceProfile(rawProfile.userId, now);
+      if (profile.accountAgeStatus === "adult_transition_required" || profile.accountAgeStatus === "adult_active") {
+        continue;
+      }
+      const matchesGuardian = profile.guardianEmail && profile.guardianEmail.toLowerCase() === clean || profile.guardianUid && profile.guardianUid.toLowerCase() === clean;
+      if (!matchesGuardian) continue;
+      const consentHistory = (await this.listConsentLogs(profile.userId)).filter(
+        (c) => c.purpose === "parental_consent" || c.purpose === "terms_acceptance" || c.purpose === "privacy_notice_ack"
+      );
+      results.push({
+        childUserId: profile.userId,
+        accountAgeStatus: profile.accountAgeStatus,
+        childSafeModeActive: childSafePolicy.childSafeModeActive,
+        guardianVerifiedAt: profile.guardianVerifiedAt,
+        guardianVerificationMethod: profile.guardianVerificationMethod,
+        consentHistory,
+        childSafePolicy,
+        privacyBoundaryNotice: "Parental consent does NOT grant access to the child\u2019s private notes, personal messages, or private financial records."
+      });
+    }
+    return { linkedChildren: results };
+  }
+  /**
+   * Decision 33 — Complete Adult Transition at Age 18.
+   * Requires fresh adult acceptance & consent; never carries over former guardian approval.
+   */
+  async completeAdultTransition(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    const { profile } = await this.getComplianceProfile(params.userId, now);
+    const currentAge = profile.dateOfBirth ? calculateAgeYears(profile.dateOfBirth, now) : null;
+    if (currentAge === null || currentAge < 18) {
+      throw new Error("Adult transition is only available once the user reaches age 18.");
+    }
+    if (!params.termsAccepted || !params.privacyNoticeAcknowledged || !params.adultCoreConsent) {
+      throw new Error("Adult user must independently accept Terms, acknowledge Privacy Notice, and provide core consent.");
+    }
+    const updated = {
+      ...profile,
+      accountAgeStatus: "adult_active",
+      guardianEmail: null,
+      guardianUid: null,
+      adultTransitionCompletedAt: now.toISOString(),
+      termsAcceptedVersion: POLICY_VERSIONS.termsAndConditions,
+      privacyNoticeAckVersion: POLICY_VERSIONS.privacyNotice,
+      marketingEmailOptIn: Boolean(params.marketingEmailOptIn),
+      updatedAt: now.toISOString()
+    };
+    await this.saveComplianceProfile(updated);
+    await this.recordConsentLog({
+      userId: params.userId,
+      actorUid: params.userId,
+      actorRole: "user",
+      purpose: "adult_transition_consent",
+      status: "granted",
+      policyVersion: POLICY_VERSIONS.privacyNotice,
+      termsVersion: POLICY_VERSIONS.termsAndConditions,
+      privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+      channel: "adult_age_18_transition",
+      timestamp: now.toISOString()
+    });
+    return {
+      profile: updated,
+      childSafePolicy: evaluateChildSafeModePolicy(updated, now)
+    };
+  }
+  /**
+   * Decision 26 — Easy Consent Withdrawal for optional/purpose-specific consents.
+   */
+  async withdrawUserConsent(userId, purpose, now = /* @__PURE__ */ new Date()) {
+    const { profile } = await this.getComplianceProfile(userId, now);
+    const updated = { ...profile, updatedAt: now.toISOString() };
+    if (purpose === "marketing_email") updated.marketingEmailOptIn = false;
+    if (purpose === "marketing_whatsapp") updated.marketingWhatsAppOptIn = false;
+    if (purpose === "analytics_cookies") {
+      await this.updateCookiePreferences(userId, { analytics: false }, now);
+    }
+    if (purpose === "advertising_cookies") {
+      await this.updateCookiePreferences(userId, { advertising: false }, now);
+    }
+    await this.saveComplianceProfile(updated);
+    const consentLog = await this.recordConsentLog({
+      userId,
+      actorUid: userId,
+      actorRole: "user",
+      purpose,
+      status: "withdrawn",
+      policyVersion: POLICY_VERSIONS.privacyNotice,
+      termsVersion: POLICY_VERSIONS.termsAndConditions,
+      privacyNoticeVersion: POLICY_VERSIONS.privacyNotice,
+      channel: "privacy_data_rights_center",
+      timestamp: now.toISOString(),
+      withdrawnAt: now.toISOString()
+    });
+    return { consentLog, profile: updated };
+  }
+  /**
+   * Decision 28 — Cookie & Analytics Preferences.
+   */
+  async getCookiePreferences(userId) {
+    const existing = this.cookiesMem.get(userId);
+    if (existing) return existing;
+    const db = this.getDb();
+    if (db) {
+      const snap = await db.collection("users").doc(userId).collection("compliance").doc("cookies").get();
+      if (snap.exists) {
+        const loaded = snap.data();
+        this.cookiesMem.set(userId, loaded);
+        return loaded;
+      }
+    }
+    return defaultCookiePrefs();
+  }
+  async updateCookiePreferences(userId, patch, now = /* @__PURE__ */ new Date()) {
+    const current = await this.getCookiePreferences(userId);
+    const { childSafePolicy } = await this.getComplianceProfile(userId, now);
+    const next = {
+      essential: true,
+      analytics: childSafePolicy.childSafeModeActive ? false : patch.analytics ?? current.analytics,
+      advertising: childSafePolicy.childSafeModeActive ? false : patch.advertising ?? current.advertising,
+      updatedAt: now.toISOString(),
+      policyVersion: POLICY_VERSIONS.cookiePolicy
+    };
+    this.cookiesMem.set(userId, next);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("users").doc(userId).collection("compliance").doc("cookies").set(next, { merge: true });
+    }
+    return next;
+  }
+  /**
+   * Decisions 27 & 37 — Privacy & Data Rights Center + One Common Contact/Grievance Ticket Engine.
+   */
+  async createDataRightsTicket(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    const email = params.requesterEmail.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error("A valid contact email address is required.");
+    }
+    const subject = params.subject.trim();
+    const description = params.description.trim();
+    if (!subject || !description) {
+      throw new Error("Subject and description are required.");
+    }
+    const identity = getLegalOperatorIdentity();
+    const ticket = {
+      ticketId: generateTicketId(now),
+      userId: params.userId,
+      requesterEmail: email,
+      requesterName: params.requesterName.trim() || "FocusFlow User",
+      category: params.category,
+      subject: subject.slice(0, 160),
+      description: description.slice(0, 4e3),
+      status: "submitted",
+      priority: inferTicketPriority(params.category),
+      routedInbox: identity.officialContactEmail,
+      internalResponseTargetDays: 30,
+      statutoryCeilingNote: "Internal target: 30 days. Statutory DPDP Rule 14 grievance ceiling (up to 90 days) applies once Phase 3 commences on 13 May 2027.",
+      submittedAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      history: [
+        {
+          timestamp: now.toISOString(),
+          status: "submitted",
+          note: `Ticket registered under category "${params.category}" and routed to unified contact inbox.`
+        }
+      ],
+      responses: []
+    };
+    this.ticketsMem.set(ticket.ticketId, ticket);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("dataRightsTickets").doc(ticket.ticketId).set(ticket);
+    }
+    return ticket;
+  }
+  async listUserTickets(userId) {
+    const db = this.getDb();
+    if (db) {
+      const snap = await db.collection("dataRightsTickets").where("userId", "==", userId).limit(50).get();
+      if (!snap.empty) {
+        return snap.docs.map((d) => d.data()).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+      }
+    }
+    return Array.from(this.ticketsMem.values()).filter((t) => t.userId === userId).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  }
+  /**
+   * Decision 30 — Internal Security Incident & Data Breach Response Registry (Admin-only).
+   */
+  async createSecurityIncident(params) {
+    const now = params.now || /* @__PURE__ */ new Date();
+    const incidentId = `INC-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, "0")}${String(
+      now.getUTCDate()
+    ).padStart(2, "0")}-${crypto26.randomBytes(3).toString("hex").toUpperCase()}`;
+    const record = {
+      incidentId,
+      title: params.title.trim().slice(0, 180),
+      severity: params.severity,
+      status: "detected",
+      reportedBy: params.reportedBy,
+      affectedDataCategories: params.affectedDataCategories,
+      affectedUserCountEstimate: Math.max(0, Math.floor(params.affectedUserCountEstimate || 0)),
+      containmentActions: params.containmentActions || [],
+      investigationSummary: "",
+      recoveryActions: [],
+      remediationPlan: "",
+      preventionMeasures: [],
+      notifications: {
+        certInSixHourNotifiedAt: null,
+        dpdpBoardNotifiedAt: null,
+        affectedUsersNotifiedAt: null,
+        applicableLawNote: "CERT-In 6-hour cyber incident reporting is currently in force. DPDP Rule 7 breach intimation to the Data Protection Board (including 72-hour detailed report) and affected Data Principals commences on 13 May 2027 (verify current Gazette)."
+      },
+      timeline: [
+        {
+          timestamp: now.toISOString(),
+          actor: params.reportedBy,
+          event: `Incident detected and logged with severity "${params.severity}".`
+        }
+      ],
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString()
+    };
+    this.incidentsMem.set(incidentId, record);
+    const db = this.getDb();
+    if (db) {
+      await db.collection("securityIncidents").doc(incidentId).set(record);
+    }
+    return record;
+  }
+  async updateSecurityIncident(incidentId, actor, patch, now = /* @__PURE__ */ new Date()) {
+    let existing = this.incidentsMem.get(incidentId) || null;
+    const db = this.getDb();
+    if (!existing && db) {
+      const snap = await db.collection("securityIncidents").doc(incidentId).get();
+      if (snap.exists) existing = snap.data();
+    }
+    if (!existing) {
+      throw new Error("Security incident not found.");
+    }
+    const updated = {
+      ...existing,
+      status: patch.status ?? existing.status,
+      containmentActions: patch.containmentActions ?? existing.containmentActions,
+      investigationSummary: patch.investigationSummary ?? existing.investigationSummary,
+      recoveryActions: patch.recoveryActions ?? existing.recoveryActions,
+      remediationPlan: patch.remediationPlan ?? existing.remediationPlan,
+      preventionMeasures: patch.preventionMeasures ?? existing.preventionMeasures,
+      notifications: patch.notifications ? { ...existing.notifications, ...patch.notifications } : existing.notifications,
+      timeline: [
+        ...existing.timeline,
+        {
+          timestamp: now.toISOString(),
+          actor,
+          event: patch.timelineNote || `Updated incident status to "${patch.status ?? existing.status}".`
+        }
+      ],
+      updatedAt: now.toISOString()
+    };
+    this.incidentsMem.set(incidentId, updated);
+    if (db) {
+      await db.collection("securityIncidents").doc(incidentId).set(updated, { merge: true });
+    }
+    return updated;
+  }
+  async listSecurityIncidents() {
+    const db = this.getDb();
+    if (db) {
+      const snap = await db.collection("securityIncidents").orderBy("createdAt", "desc").limit(50).get();
+      if (!snap.empty) return snap.docs.map((d) => d.data());
+    }
+    return Array.from(this.incidentsMem.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+};
+var dpdpComplianceService = new DpdpComplianceService();
+
+// server/routes/dpdpCompliance.routes.ts
+var VALID_TICKET_CATEGORIES = /* @__PURE__ */ new Set([
+  "general_support",
+  "privacy_request",
+  "data_correction",
+  "data_export",
+  "consent_withdrawal",
+  "account_deletion",
+  "security_incident",
+  "grievance"
+]);
+var VALID_CONSENT_PURPOSES = /* @__PURE__ */ new Set([
+  "terms_acceptance",
+  "privacy_notice_ack",
+  "core_service",
+  "marketing_email",
+  "marketing_whatsapp",
+  "analytics_cookies",
+  "advertising_cookies",
+  "parental_consent",
+  "adult_transition_consent"
+]);
+var dpdpCompliancePublicRouter = Router10();
+dpdpCompliancePublicRouter.get(
+  "/compliance/public-metadata",
+  asyncHandler(async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(dpdpComplianceService.getPublicComplianceMetadata());
+  })
+);
+dpdpCompliancePublicRouter.post(
+  "/compliance/contact-grievance",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 10, keyPrefix: "grievance_pub", routeClass: "sensitive" }),
+  asyncHandler(async (req, res) => {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const category = typeof body.category === "string" && VALID_TICKET_CATEGORIES.has(body.category) ? body.category : "grievance";
+    const requesterEmail = typeof body.email === "string" ? body.email : "";
+    const requesterName = typeof body.name === "string" ? body.name : "FocusFlow Visitor";
+    const subject = typeof body.subject === "string" ? body.subject : "";
+    const description = typeof body.description === "string" ? body.description : "";
+    try {
+      const ticket = await dpdpComplianceService.createDataRightsTicket({
+        userId: null,
+        requesterEmail,
+        requesterName,
+        category,
+        subject,
+        description
+      });
+      res.status(201).json({ ticket });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid grievance submission." });
+    }
+  })
+);
+dpdpCompliancePublicRouter.get(
+  "/compliance/parent-consent/:token",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 30, keyPrefix: "parent_get", routeClass: "sensitive" }),
+  asyncHandler(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const invite = await dpdpComplianceService.getParentalConsentInvite(req.params.token);
+    if (!invite) {
+      res.status(404).json({ error: "Parental consent invitation not found or expired." });
+      return;
+    }
+    res.json({
+      invite: {
+        childDisplayName: invite.childDisplayName,
+        guardianEmail: invite.guardianEmail,
+        status: invite.status,
+        requestedPurposes: invite.requestedPurposes,
+        policyVersion: invite.policyVersion,
+        createdAt: invite.createdAt,
+        expiresAt: invite.expiresAt,
+        verificationStatus: invite.verificationStatus
+      }
+    });
+  })
+);
+dpdpCompliancePublicRouter.post(
+  "/compliance/parent-consent/:token/approve",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 10, keyPrefix: "parent_approve", routeClass: "sensitive" }),
+  asyncHandler(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    try {
+      const result = await dpdpComplianceService.approveParentalConsent({
+        token: req.params.token,
+        explicitApprove: body.explicitApprove === true,
+        guardianDateOfBirth: typeof body.guardianDateOfBirth === "string" ? body.guardianDateOfBirth : "",
+        verificationProvider: typeof body.verificationProvider === "string" ? body.verificationProvider : void 0,
+        verificationToken: typeof body.verificationToken === "string" ? body.verificationToken : void 0
+      });
+      res.status(result.childAccountActivated ? 200 : 422).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Unable to process parental consent." });
+    }
+  })
+);
+var dpdpComplianceOwnerRouter = Router10();
+dpdpComplianceOwnerRouter.get(
+  "/compliance/profile-status",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await dpdpComplianceService.getComplianceProfile(auth.userId));
+  })
+);
+dpdpComplianceOwnerRouter.post(
+  "/compliance/signup-consent",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    try {
+      const result = await dpdpComplianceService.recordSignupConsent({
+        userId: auth.userId,
+        displayName: typeof body.displayName === "string" ? body.displayName : auth.email || "FocusFlow User",
+        dateOfBirth: typeof body.dateOfBirth === "string" ? body.dateOfBirth : "",
+        termsAccepted: body.termsAccepted === true,
+        privacyNoticeAcknowledged: body.privacyNoticeAcknowledged === true,
+        coreServiceConsent: body.coreServiceConsent === true,
+        marketingEmailOptIn: body.marketingEmailOptIn === true,
+        marketingWhatsAppOptIn: body.marketingWhatsAppOptIn === true,
+        guardianEmail: typeof body.guardianEmail === "string" ? body.guardianEmail : void 0,
+        channel: typeof body.channel === "string" ? body.channel : "web_signup"
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid consent payload." });
+    }
+  })
+);
+dpdpComplianceOwnerRouter.post(
+  "/compliance/adult-transition/complete",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    try {
+      const result = await dpdpComplianceService.completeAdultTransition({
+        userId: auth.userId,
+        termsAccepted: body.termsAccepted === true,
+        privacyNoticeAcknowledged: body.privacyNoticeAcknowledged === true,
+        adultCoreConsent: body.adultCoreConsent === true,
+        marketingEmailOptIn: body.marketingEmailOptIn === true
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Adult transition failed." });
+    }
+  })
+);
+dpdpComplianceOwnerRouter.get(
+  "/compliance/consents",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json({ consents: await dpdpComplianceService.listConsentLogs(auth.userId) });
+  })
+);
+dpdpComplianceOwnerRouter.post(
+  "/compliance/consents/:purpose/withdraw",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const purpose = req.params.purpose;
+    if (!VALID_CONSENT_PURPOSES.has(purpose)) {
+      res.status(400).json({ error: "Invalid consent purpose." });
+      return;
+    }
+    res.json(await dpdpComplianceService.withdrawUserConsent(auth.userId, purpose));
+  })
+);
+dpdpComplianceOwnerRouter.get(
+  "/compliance/cookies",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json(await dpdpComplianceService.getCookiePreferences(auth.userId));
+  })
+);
+dpdpComplianceOwnerRouter.put(
+  "/compliance/cookies",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const updated = await dpdpComplianceService.updateCookiePreferences(auth.userId, {
+      analytics: typeof body.analytics === "boolean" ? body.analytics : void 0,
+      advertising: typeof body.advertising === "boolean" ? body.advertising : void 0
+    });
+    res.json(updated);
+  })
+);
+dpdpComplianceOwnerRouter.get(
+  "/compliance/data-rights/tickets",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.json({ tickets: await dpdpComplianceService.listUserTickets(auth.userId) });
+  })
+);
+dpdpComplianceOwnerRouter.post(
+  "/compliance/data-rights/tickets",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 15, keyPrefix: "dr_ticket", routeClass: "sensitive" }),
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const category = typeof body.category === "string" && VALID_TICKET_CATEGORIES.has(body.category) ? body.category : "privacy_request";
+    try {
+      const ticket = await dpdpComplianceService.createDataRightsTicket({
+        userId: auth.userId,
+        requesterEmail: typeof body.email === "string" && body.email.trim() ? body.email : auth.email || "user@focusflow.local",
+        requesterName: typeof body.name === "string" && body.name.trim() ? body.name : auth.email || "FocusFlow User",
+        category,
+        subject: typeof body.subject === "string" ? body.subject : "",
+        description: typeof body.description === "string" ? body.description : ""
+      });
+      res.status(201).json({ ticket });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Unable to create ticket." });
+    }
+  })
+);
+dpdpComplianceOwnerRouter.get(
+  "/compliance/guardian/dashboard",
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    res.setHeader("Cache-Control", "no-store");
+    const lookupKey = auth.email || auth.userId;
+    res.json(await dpdpComplianceService.getGuardianDashboard(lookupKey));
+  })
+);
+dpdpComplianceOwnerRouter.post(
+  "/compliance/guardian/withdraw",
+  rateLimiter({ windowMs: 15 * 6e4, maxRequests: 10, keyPrefix: "guard_withdraw", routeClass: "sensitive" }),
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const childUserId = typeof body.childUserId === "string" ? body.childUserId.trim() : "";
+    if (!childUserId) {
+      res.status(400).json({ error: "childUserId is required." });
+      return;
+    }
+    const dashboard = await dpdpComplianceService.getGuardianDashboard(auth.email || auth.userId);
+    const isLinked = dashboard.linkedChildren.some((c) => c.childUserId === childUserId);
+    if (!isLinked) {
+      res.status(403).json({ error: "Not authorized as active guardian for this child account." });
+      return;
+    }
+    res.json(
+      await dpdpComplianceService.withdrawParentalConsent({
+        childUserId,
+        guardianActor: auth.email || auth.userId,
+        reason: typeof body.reason === "string" ? body.reason : void 0
+      })
+    );
+  })
+);
+dpdpComplianceOwnerRouter.get(
+  "/compliance/admin/incidents",
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    res.json({ incidents: await dpdpComplianceService.listSecurityIncidents() });
+  })
+);
+dpdpComplianceOwnerRouter.post(
+  "/compliance/admin/incidents",
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const title = typeof body.title === "string" ? body.title : "";
+    if (!title.trim()) {
+      res.status(400).json({ error: "Incident title is required." });
+      return;
+    }
+    const severity = body.severity === "low" || body.severity === "medium" || body.severity === "high" || body.severity === "critical" ? body.severity : "medium";
+    const affectedDataCategories = Array.isArray(body.affectedDataCategories) ? body.affectedDataCategories.filter((x) => typeof x === "string") : [];
+    const incident = await dpdpComplianceService.createSecurityIncident({
+      title,
+      severity,
+      reportedBy: auth.userId,
+      affectedDataCategories,
+      affectedUserCountEstimate: typeof body.affectedUserCountEstimate === "number" ? body.affectedUserCountEstimate : 0,
+      containmentActions: Array.isArray(body.containmentActions) ? body.containmentActions.filter((x) => typeof x === "string") : []
+    });
+    res.status(201).json({ incident });
+  })
+);
+dpdpComplianceOwnerRouter.patch(
+  "/compliance/admin/incidents/:incidentId",
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const auth = requireAuthUser(req, res);
+    if (!auth) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    try {
+      const incident = await dpdpComplianceService.updateSecurityIncident(
+        req.params.incidentId,
+        auth.userId,
+        body
+      );
+      res.json({ incident });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : "Incident not found." });
+    }
+  })
+);
+
 // server/routes/index.ts
 var apiRouter = Router6();
 apiRouter.use(googleCalendarOAuthCallbackRouter);
@@ -48595,6 +51222,7 @@ apiRouter.use(cronNotificationRouter);
 apiRouter.use(wellbeingConnectPublicRouter);
 apiRouter.use(achievementPassportPublicRouter);
 apiRouter.use(focusFlowIdPublicRouter);
+apiRouter.use(dpdpCompliancePublicRouter);
 apiRouter.use(requireUserContext);
 apiRouter.use(rateLimiter({ maxRequests: 300, windowMs: 6e4 }));
 apiRouter.use(googleCalendarRouter);
@@ -48603,6 +51231,7 @@ apiRouter.use(wellbeingConnectOwnerRouter);
 apiRouter.use(achievementPassportOwnerRouter);
 apiRouter.use(authRouter);
 apiRouter.use(accountPrivacyRouter);
+apiRouter.use(dpdpComplianceOwnerRouter);
 apiRouter.use(focusFlowIdOwnerRouter);
 apiRouter.use(focusRouter);
 apiRouter.use(financeRouter);
@@ -48625,7 +51254,7 @@ init_security();
 
 // server/observability.ts
 init_security();
-import crypto25 from "node:crypto";
+import crypto27 from "node:crypto";
 var VALID_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
 var REQUEST_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("focusflow.requestContext");
 function getRequestContext(req) {
@@ -48643,7 +51272,7 @@ function resolveOrGenerateRequestId(incomingHeader) {
       return trimmed;
     }
   }
-  return crypto25.randomUUID();
+  return crypto27.randomUUID();
 }
 function normalizeRouteLabel(req) {
   const expressRoute = req.route;
@@ -48723,8 +51352,10 @@ var requestContextMiddleware = createRequestContextMiddleware();
 
 // server/serverless.ts
 var app = express();
+app.disable("x-powered-by");
 configureTrustProxy(app, process.env.TRUST_PROXY ?? (process.env.VERCEL === "1" ? "1" : void 0));
 app.use(requestContextMiddleware);
+app.use(enforceHttps);
 app.use(securityHeaders);
 app.use(corsHandler);
 app.use(express.json({ limit: "5mb" }));

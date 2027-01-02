@@ -46,6 +46,11 @@ import { api } from './lib/api.ts';
 import { getTodayDateString } from './lib/dateTime.ts';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { FocusFlowLoginPage, FocusFlowIdReadyScreen } from './components/auth/FocusFlowLoginPage.tsx';
+import { LegalPagesView, type LegalPageSlug } from './components/legal/LegalPagesView.tsx';
+import { ParentConsentApprovalView } from './components/legal/ParentConsentApprovalView.tsx';
+import { CookieConsentBanner } from './components/legal/CookieConsentBanner.tsx';
+import { PublicLegalFooter } from './components/legal/PublicLegalFooter.tsx';
+import { CameraWorkoutFullBodyPreview } from './components/fitness/system/CameraWorkoutFullBodyPreview.tsx';
 import {
   GAME_MODE_EVENT,
   loadGameModeSettings,
@@ -1558,9 +1563,93 @@ function extractPublicPassportToken(pathname: string): string | null {
   return cleaned || null;
 }
 
+function extractLegalPageSlug(pathname: string): LegalPageSlug | null {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/privacy') return 'privacy';
+  if (clean === '/terms') return 'terms';
+  if (clean === '/contact') return 'contact';
+  if (clean === '/third-party-services') return 'third-party-services';
+  if (clean === '/data-retention') return 'data-retention';
+  return null;
+}
+
+function extractParentConsentToken(pathname: string): string | null {
+  const match = pathname.match(/^\/parent-consent\/([^/?#]+)\/?$/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]).trim() || null;
+  } catch {
+    return match[1].trim() || null;
+  }
+}
+
 export default function App() {
-  const publicPassportToken =
-    typeof window !== 'undefined' ? extractPublicPassportToken(window.location.pathname) : null;
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const [forceOpenCookies, setForceOpenCookies] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPop = () => setPathname(window.location.pathname);
+    const onOpenCookies = () => setForceOpenCookies(true);
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('ff:open-cookie-settings', onOpenCookies);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('ff:open-cookie-settings', onOpenCookies);
+    };
+  }, []);
+
+  const navigateTo = (nextPath: string) => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', nextPath);
+      setPathname(nextPath);
+    }
+  };
+
+  const legalSlug = extractLegalPageSlug(pathname);
+  if (legalSlug) {
+    return (
+      <>
+        <LegalPagesView slug={legalSlug} onNavigate={navigateTo} />
+        <PublicLegalFooter onOpenCookieSettings={() => setForceOpenCookies(true)} />
+        <CookieConsentBanner
+          forceOpen={forceOpenCookies}
+          onCloseForceOpen={() => setForceOpenCookies(false)}
+        />
+      </>
+    );
+  }
+
+  const parentConsentToken = extractParentConsentToken(pathname);
+  if (parentConsentToken) {
+    return (
+      <>
+        <ParentConsentApprovalView token={parentConsentToken} onBackHome={() => navigateTo('/')} />
+        <CookieConsentBanner
+          forceOpen={forceOpenCookies}
+          onCloseForceOpen={() => setForceOpenCookies(false)}
+        />
+      </>
+    );
+  }
+
+  if (pathname.replace(/\/+$/, '') === '/camera-workout-preview') {
+    const demoMode =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('demo') === '1';
+    return (
+      <CameraWorkoutFullBodyPreview
+        open={true}
+        demoSimulationMode={demoMode}
+        onClose={() => navigateTo('/')}
+        onFallbackManual={() => navigateTo('/')}
+      />
+    );
+  }
+
+  const publicPassportToken = extractPublicPassportToken(pathname);
 
   if (publicPassportToken) {
     return (
@@ -1593,6 +1682,10 @@ export default function App() {
   return (
     <AppProvider>
       <MainContent />
+      <CookieConsentBanner
+        forceOpen={forceOpenCookies}
+        onCloseForceOpen={() => setForceOpenCookies(false)}
+      />
     </AppProvider>
   );
 }

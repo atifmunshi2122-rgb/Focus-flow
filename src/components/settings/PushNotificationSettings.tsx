@@ -538,6 +538,38 @@ export const PushNotificationSettings: React.FC<PushNotificationSettingsProps> =
               <span>Security (Locked On)</span>
             </label>
           </div>
+          <div className="pt-2 border-t border-[var(--ff-border-color)] space-y-1.5">
+            <div className="text-[11px] font-semibold">Automated Email Reports (Independent of Push)</div>
+            <div className="text-[11px] text-[var(--ff-text-muted)]">
+              Delivered automatically to your verified account email. No push subscription required.
+            </div>
+            <div className="flex flex-wrap gap-4 pt-1">
+              {(
+                [
+                  ['dailyReport', 'Daily Email Report'],
+                  ['weeklyReport', 'Weekly Email Report'],
+                  ['monthlyReport', 'Monthly Email Report'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smartPrefs.emailDigest?.[key] !== false}
+                    onChange={(e) =>
+                      void persistSmartPrefs({
+                        ...smartPrefs,
+                        emailDigest: {
+                          ...smartPrefs.emailDigest,
+                          [key]: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 

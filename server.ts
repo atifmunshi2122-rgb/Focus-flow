@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { apiRouter } from './server/routes.js';
-import { securityHeaders, corsHandler, errorHandler, configureTrustProxy } from './server/security.js';
+import { securityHeaders, corsHandler, errorHandler, configureTrustProxy, enforceHttps } from './server/security.js';
 import { requestContextMiddleware } from './server/observability.js';
 import { buildHealthPayload, evaluateReadiness } from './server/version.js';
 import { setupGracefulShutdown } from './server/shutdown.js';
@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   configureTrustProxy(app, process.env.TRUST_PROXY);
   // Port resolution: CLI flag --port, DEFAULT_APP_PORT, or fallback to 3000 (avoid nginx port 8080)
   const portArgIndex = process.argv.indexOf('--port');
@@ -21,6 +22,7 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   app.use(requestContextMiddleware);
+  app.use(enforceHttps);
   app.use(securityHeaders);
   app.use(corsHandler);
   app.use(express.json({ limit: '5mb' }));

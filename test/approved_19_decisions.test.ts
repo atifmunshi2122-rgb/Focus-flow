@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
+import express from 'express';
 import {
   applyFailedAttempt,
   createMemoryLockoutStore,
@@ -9,6 +11,7 @@ import {
   INITIAL_ALLOWED_ATTEMPTS,
   LOCKOUT_LADDER_MS,
 } from '../server/services/focusFlowIdLockoutService.ts';
+import { accountPrivacyRouter } from '../server/routes/accountPrivacy.routes.ts';
 import {
   EmailNotificationService,
   renderEmailTemplate,
@@ -492,4 +495,279 @@ test('Decisions 13, 14 & 19: Release notes match package.json, Accessibility cla
   assert.deepEqual(mob.hiddenWidgets, ['gamification']);
   assert.equal(desk.preset, 'finance_pulse');
   assert.deepEqual(desk.hiddenWidgets, []);
+});
+
+function createInMemoryFirestore(store: Map<string, Record<string, any>>) {
+  const makeRef = (fullPath: string): any => ({
+    id: fullPath.split('/').pop(),
+    path: fullPath,
+    async get() {
+      const d = store.get(fullPath);
+      return { exists: Boolean(d), id: fullPath.split('/').pop(), data: () => d, ref: makeRef(fullPath) };
+    },
+    async set(data: Record<string, unknown>, opts?: { merge?: boolean }) {
+      const prev = opts?.merge ? store.get(fullPath) || {} : {};
+      store.set(fullPath, { ...prev, ...data });
+    },
+    async delete() {
+      store.delete(fullPath);
+    },
+    collection(sub: string) {
+      return makeCol(`${fullPath}/${sub}`);
+    },
+  });
+  const makeCol = (prefix: string): any => ({
+    doc: (id: string) => makeRef(`${prefix}/${id}`),
+    where: (field: string, op: string, val: unknown) => ({
+      async get() {
+        const docs: any[] = [];
+        for (const [k, v] of store.entries()) {
+          if (!k.startsWith(`${prefix}/`)) continue;
+          const rest = k.slice(prefix.length + 1);
+          if (rest.includes('/')) continue;
+          if (op === '==' && v[field] === val) docs.push({ id: rest, data: () => v, ref: makeRef(k) });
+          if (op === 'array-contains' && Array.isArray(v[field]) && v[field].includes(val)) {
+            docs.push({ id: rest, data: () => v, ref: makeRef(k) });
+          }
+        }
+        return { docs };
+      },
+    }),
+    async get() {
+      const docs: any[] = [];
+      for (const [k, v] of store.entries()) {
+        if (!k.startsWith(`${prefix}/`)) continue;
+        const rest = k.slice(prefix.length + 1);
+        if (rest.includes('/')) continue;
+        docs.push({ id: rest, data: () => v, ref: makeRef(k) });
+      }
+      return { docs };
+    },
+  });
+
+  return {
+    collection: (name: string) => makeCol(name),
+    async recursiveDelete(ref: { path: string }) {
+      for (const key of [...store.keys()]) {
+        if (key === ref.path || key.startsWith(`${ref.path}/`)) store.delete(key);
+      }
+    },
+  };
+}
+
+test('Critical A: POST /account/delete-permanently rejects missing or stale auth.authTime even with forged reauthenticatedAt', async () => {
+  const buildApp = (authTime?: number) => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).auth = {
+        userId: 'u_reauth_test',
+        uid: 'u_reauth_test',
+        isGuest: false,
+        authMode: 'firebase',
+        email: 'reauth@example.com',
+        authTime,
+      };
+      next();
+    });
+    app.use('/api', accountPrivacyRouter);
+    return app;
+  };
+
+  // Missing authTime -> 401 REAUTH_REQUIRED
+  const appMissing = buildApp(undefined);
+  const srv1 = appMissing.listen(0);
+  try {
+    const addr = srv1.address() as { port: number };
+    const r = await fetch(`http://127.0.0.1:${addr.port}/api/account/delete-permanently`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmationPhrase: 'DELETE PERMANENTLY',
+        reauthenticatedAt: Date.now(), // forged client timestamp must be ignored
+      }),
+    });
+    assert.equal(r.status, 401);
+    const body = (await r.json()) as { code?: string };
+    assert.equal(body.code, 'REAUTH_REQUIRED');
+  } finally {
+    srv1.close();
+  }
+
+  // Stale authTime (> 300s ago) -> 401 REAUTH_REQUIRED
+  const staleAuthTime = Math.floor(Date.now() / 1000) - 301;
+  const appStale = buildApp(staleAuthTime);
+  const srv2 = appStale.listen(0);
+  try {
+    const addr = srv2.address() as { port: number };
+    const r = await fetch(`http://127.0.0.1:${addr.port}/api/account/delete-permanently`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmationPhrase: 'DELETE PERMANENTLY',
+        reauthenticatedAt: new Date().toISOString(),
+      }),
+    });
+    assert.equal(r.status, 401);
+    const body = (await r.json()) as { code?: string };
+    assert.equal(body.code, 'REAUTH_REQUIRED');
+  } finally {
+    srv2.close();
+  }
+});
+
+test('Critical B & D: Last-member Study Squad is archived & invites revoked (not deleted), and raw UID is replaced with deterministic tombstone across shared records', async () => {
+  const uid = 'uid_alice_secret_99';
+  const expectedTombstone = `deleted_${crypto.createHash('sha256').update(uid).digest('hex').slice(0, 16)}`;
+  const store = new Map<string, Record<string, any>>();
+  const fakeDb = createInMemoryFirestore(store);
+
+  // User doc
+  store.set(`users/${uid}`, { email: 'alice@example.com', name: 'Alice' });
+
+  // Couple vault where Alice is the last remaining member (also tests archive & full tombstone replacement)
+  store.set('sharedVaults/v_solo', { createdBy: uid, memberUids: [uid] });
+  store.set(`sharedVaults/v_solo/members/${uid}`, { uid, name: 'Alice', email: 'alice@example.com', avatarUrl: 'https://a' });
+  store.set('sharedVaults/v_solo/contributions/c1', { contributedByUid: uid, contributorName: 'Alice', amountPaise: 10000 });
+  store.set('sharedVaults/v_solo/expenses/e1', { paidByUid: uid, payerName: 'Alice', amountPaise: 5000 });
+  store.set('sharedVaults/v_solo/activity/a1', { actorUid: uid, actorName: 'Alice', type: 'expense' });
+  store.set('sharedVaults/v_solo/withdrawalRequests/w1', {
+    requestedByUid: uid,
+    requesterName: 'Alice',
+    approvedByUid: uid,
+    approverName: 'Alice',
+    rejectedByUid: uid,
+    rejectorName: 'Alice',
+    status: 'pending',
+  });
+  store.set('sharedVaults/v_solo/invitations/inv1', { invitedByUid: uid, invitedByName: 'Alice', status: 'pending' });
+  store.set('vaultInvitations/tinv1', { invitedByUid: uid, invitedByName: 'Alice', status: 'pending' });
+
+  // Solo Study Squad + invite + message with reactionUsers
+  store.set('study_squads/sq_solo', { ownerUid: uid, memberUids: [uid] });
+  store.set('squad_invites/sqi_1', { squadId: 'sq_solo', ownerUid: uid, status: 'active' });
+  store.set('study_squads/sq_solo/messages/m1', {
+    senderId: uid,
+    senderName: 'Alice',
+    senderAvatar: 'https://a',
+    text: 'Notes saved',
+    reactionUsers: { '🔥': [uid, 'u_bob'] },
+  });
+
+  // Study DM
+  store.set('study_dms/dm_1', { participantUids: [uid, 'u_bob'] });
+  store.set('study_dms/dm_1/messages/dm_m1', {
+    senderId: uid,
+    senderName: 'Alice',
+    senderAvatar: 'https://a',
+    text: 'Hey Bob',
+  });
+
+  const res = await permanentlyDeleteAccount(uid, 'DELETE PERMANENTLY', {
+    db: fakeDb as any,
+    lookupUser: async () => ({ uid, disabled: false, email: 'alice@example.com', emailVerified: true }),
+    deleteAuthUser: async () => ({ deleted: true, alreadyMissing: false }),
+    revokeTokens: async () => ({ revokedAtSec: 123 }),
+    deleteStoragePrefix: async () => {},
+    sendConfirmationEmail: async () => ({ id: 'e1', status: 'sent', provider: 'resend', deduped: false }),
+  });
+
+  assert.equal(res.deleted, true);
+
+  // Critical B: Solo squad and its invite MUST exist (archived / revoked, NOT deleted)
+  assert.equal(store.has('study_squads/sq_solo'), true);
+  assert.equal(store.get('study_squads/sq_solo')!.status, 'archived');
+  assert.deepEqual(store.get('study_squads/sq_solo')!.memberUids, []);
+  assert.equal(store.get('study_squads/sq_solo')!.ownerUid, expectedTombstone);
+  assert.equal(store.has('squad_invites/sqi_1'), true);
+  assert.equal(store.get('squad_invites/sqi_1')!.status, 'revoked');
+  assert.equal(store.get('squad_invites/sqi_1')!.ownerUid, expectedTombstone);
+
+  // Critical D: No raw UID remains in shared vault, squad, or DM records
+  assert.equal(store.get('sharedVaults/v_solo')!.createdBy, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo')!.status, 'archived');
+  assert.equal(store.get(`sharedVaults/v_solo/members/${uid}`)!.uid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/contributions/c1')!.contributedByUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/expenses/e1')!.paidByUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/activity/a1')!.actorUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/withdrawalRequests/w1')!.requestedByUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/withdrawalRequests/w1')!.approvedByUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/withdrawalRequests/w1')!.rejectedByUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/withdrawalRequests/w1')!.status, 'cancelled');
+  assert.equal(store.get('sharedVaults/v_solo/invitations/inv1')!.invitedByUid, expectedTombstone);
+  assert.equal(store.get('sharedVaults/v_solo/invitations/inv1')!.status, 'revoked');
+  assert.equal(store.get('vaultInvitations/tinv1')!.invitedByUid, expectedTombstone);
+  assert.equal(store.get('vaultInvitations/tinv1')!.status, 'revoked');
+
+  const squadMsg = store.get('study_squads/sq_solo/messages/m1')!;
+  assert.equal(squadMsg.senderId, expectedTombstone);
+  assert.equal(squadMsg.senderName, DELETED_USER_LABEL);
+  assert.deepEqual(squadMsg.reactionUsers['🔥'], [expectedTombstone, 'u_bob']);
+
+  const dm = store.get('study_dms/dm_1')!;
+  assert.deepEqual(dm.participantUids, [expectedTombstone, 'u_bob']);
+  const dmMsg = store.get('study_dms/dm_1/messages/dm_m1')!;
+  assert.equal(dmMsg.senderId, expectedTombstone);
+  assert.equal(dmMsg.senderName, DELETED_USER_LABEL);
+});
+
+test('Critical C: Storage deletion failure or shared-anonymization failure sets deleted=false and audit status=partial_retry_needed', async () => {
+  // Case 1: Storage deletion fails
+  const store1 = new Map<string, Record<string, any>>();
+  store1.set('users/u_fail1', { email: 'f1@example.com' });
+  const fakeDb1 = createInMemoryFirestore(store1);
+
+  const res1 = await permanentlyDeleteAccount('u_fail1', 'DELETE PERMANENTLY', {
+    db: fakeDb1 as any,
+    lookupUser: async () => ({ uid: 'u_fail1', disabled: false, email: 'f1@example.com', emailVerified: true }),
+    deleteAuthUser: async () => ({ deleted: true, alreadyMissing: false }),
+    revokeTokens: async () => ({ revokedAtSec: 123 }),
+    deleteStoragePrefix: async () => {
+      throw new Error('Permission denied on bucket');
+    },
+    sendConfirmationEmail: async () => ({ id: 'e1', status: 'sent', provider: 'resend', deduped: false }),
+  });
+
+  assert.equal(res1.deleted, false);
+  const storageStep = res1.steps.find((s) => s.step === 'delete_storage_objects');
+  assert.equal(storageStep?.ok, false);
+  const audit1 = store1.get(`account_deletion_audit/${res1.deletionId}`);
+  assert.equal(audit1?.status, 'partial_retry_needed');
+
+  // Case 2: Shared anonymization fails (study_squads query throws)
+  const store2 = new Map<string, Record<string, any>>();
+  store2.set('users/u_fail2', { email: 'f2@example.com' });
+  const baseDb2 = createInMemoryFirestore(store2);
+  const fakeDb2 = {
+    ...baseDb2,
+    collection(name: string) {
+      if (name === 'study_squads') {
+        return {
+          where() {
+            return {
+              async get() {
+                throw new Error('Transient Firestore error');
+              },
+            };
+          },
+        };
+      }
+      return baseDb2.collection(name);
+    },
+  };
+
+  const res2 = await permanentlyDeleteAccount('u_fail2', 'DELETE PERMANENTLY', {
+    db: fakeDb2 as any,
+    lookupUser: async () => ({ uid: 'u_fail2', disabled: false, email: 'f2@example.com', emailVerified: true }),
+    deleteAuthUser: async () => ({ deleted: true, alreadyMissing: false }),
+    revokeTokens: async () => ({ revokedAtSec: 123 }),
+    deleteStoragePrefix: async () => {},
+    sendConfirmationEmail: async () => ({ id: 'e2', status: 'sent', provider: 'resend', deduped: false }),
+  });
+
+  assert.equal(res2.deleted, false);
+  const squadStep = res2.steps.find((s) => s.step === 'anonymize_study_squads');
+  assert.equal(squadStep?.ok, false);
+  const audit2 = store2.get(`account_deletion_audit/${res2.deletionId}`);
+  assert.equal(audit2?.status, 'partial_retry_needed');
 });

@@ -128,6 +128,11 @@ export function createDefaultSmartNotificationPreferences(
       studyRevisionSummary: false,
       rpgAchievementsSummary: false,
     },
+    emailDigest: {
+      dailyReport: true,
+      weeklyReport: true,
+      monthlyReport: true,
+    },
     antiSpam: {
       maxPerHour: 12,
       groupLowPriority: true,
@@ -212,6 +217,20 @@ export function normalizeSmartNotificationPreferences(
       missedReminders: Boolean(r.digest?.missedReminders),
       studyRevisionSummary: Boolean(r.digest?.studyRevisionSummary),
       rpgAchievementsSummary: Boolean(r.digest?.rpgAchievementsSummary),
+    },
+    emailDigest: {
+      dailyReport:
+        typeof r.emailDigest?.dailyReport === 'boolean'
+          ? r.emailDigest.dailyReport
+          : base.emailDigest.dailyReport,
+      weeklyReport:
+        typeof r.emailDigest?.weeklyReport === 'boolean'
+          ? r.emailDigest.weeklyReport
+          : base.emailDigest.weeklyReport,
+      monthlyReport:
+        typeof r.emailDigest?.monthlyReport === 'boolean'
+          ? r.emailDigest.monthlyReport
+          : base.emailDigest.monthlyReport,
     },
     antiSpam: {
       maxPerHour:

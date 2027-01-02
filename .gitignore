@@ -12,3 +12,8 @@ data/idempotency_ledger.json
 
 .vercel
 desktop-companion/src-tauri/target/
+/.agents/
+/docs/screenshots/
+/qa/
+/qa-reports/
+/test-results/

@@ -92,6 +92,16 @@ export interface DigestPreferences {
   rpgAchievementsSummary: boolean;
 }
 
+/**
+ * Independent automated Email Digest Report preferences (enabled by default for new eligible users).
+ * Completely independent of FCM push notification preferences and in-app digest summaries.
+ */
+export interface EmailDigestPreferences {
+  dailyReport: boolean;
+  weeklyReport: boolean;
+  monthlyReport: boolean;
+}
+
 export interface AntiSpamPreferences {
   maxPerHour: number;
   groupLowPriority: boolean;
@@ -154,6 +164,7 @@ export interface SmartNotificationPreferences {
   quietHours: QuietHoursConfig;
   privacyMode: NotificationPrivacyMode;
   digest: DigestPreferences;
+  emailDigest: EmailDigestPreferences;
   antiSpam: AntiSpamPreferences;
   categories: Record<SmartNotificationCategory, CategoryChannelPreference>;
   emailCategories: EmailCategoryPreferences;

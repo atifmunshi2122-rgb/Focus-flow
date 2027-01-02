@@ -119,6 +119,15 @@ export class SmartNotificationService {
         ...existing.categories,
         ...((patch as Partial<SmartNotificationPreferences>)?.categories || {}),
       },
+      emailDigest: {
+        ...existing.emailDigest,
+        ...((patch as Partial<SmartNotificationPreferences>)?.emailDigest || {}),
+      },
+      emailCategories: {
+        ...existing.emailCategories,
+        ...((patch as Partial<SmartNotificationPreferences>)?.emailCategories || {}),
+        security: true,
+      },
       updatedAt: new Date().toISOString(),
     };
     const next = normalizeSmartNotificationPreferences(mergedRaw, existing.quietHours.timezone);

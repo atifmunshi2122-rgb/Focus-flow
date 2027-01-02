@@ -14,8 +14,20 @@ interface State {
   retryCount: number;
 }
 
-const RETRY_STORAGE_KEY = 'ff_lazy_chunk_retry_ts_v2';
+const RETRY_STORAGE_KEY = 'chunk-reload-at';
 const RETRY_COOLDOWN_MS = 15_000;
+
+function isDynamicChunkError(error: Error | null | undefined): boolean {
+  if (!error) return false;
+  const msg = error.message || '';
+  return (
+    error.name === 'ChunkLoadError' ||
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('Loading chunk') ||
+    msg.includes('ChunkLoadError')
+  );
+}
 
 export class LazyChunkErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {
@@ -48,15 +60,12 @@ export class LazyChunkErrorBoundary extends Component<Props, State> {
     console.error('[LazyChunkErrorBoundary] Caught chunk loading error:', error, errorInfo);
 
     // Check if error is related to dynamic import / chunk failure
-    const isChunkFailure =
-      error.message?.includes('Failed to fetch dynamically imported module') ||
-      error.message?.includes('Loading chunk') ||
-      error.name === 'ChunkLoadError';
+    const isChunkFailure = isDynamicChunkError(error);
 
     if (isChunkFailure) {
       try {
         const lastRetryTs = Number(sessionStorage.getItem(RETRY_STORAGE_KEY) || '0');
-        if (!lastRetryTs || Date.now() - lastRetryTs > RETRY_COOLDOWN_MS) {
+        if (!lastRetryTs || Date.now() - lastRetryTs >= RETRY_COOLDOWN_MS) {
           sessionStorage.setItem(RETRY_STORAGE_KEY, String(Date.now()));
           // Perform a single automatic page reload to fetch updated chunks cleanly
           window.location.reload();
@@ -90,10 +99,7 @@ export class LazyChunkErrorBoundary extends Component<Props, State> {
 
   render(): ReactNode {
     if (this.state.hasError) {
-      const isChunkError =
-        this.state.error?.message?.includes('Failed to fetch dynamically imported module') ||
-        this.state.error?.message?.includes('Loading chunk') ||
-        this.state.error?.name === 'ChunkLoadError';
+      const isChunkError = isDynamicChunkError(this.state.error);
 
       return (
         <div className="flex items-center justify-center min-h-[360px] p-4 w-full">

@@ -69,6 +69,11 @@ import { SETTINGS_CATEGORIES } from './settingsCategories.ts';
 import { AboutArchitecturePanel } from './AboutArchitecturePanel.tsx';
 import { PrivacySecurityCenter } from './PrivacySecurityCenter.tsx';
 import { PersonalizationStudioPanel } from './PersonalizationStudioPanel.tsx';
+import {
+  INITIAL_SIGNUP_CONSENT_STATE,
+  SignupConsentPanel,
+  type SignupConsentState,
+} from '../auth/SignupConsentPanel.tsx';
 
 export type { SettingsCategory, CategoryMeta };
 export { SETTINGS_CATEGORIES };
@@ -351,23 +356,62 @@ export const SettingsView: React.FC = () => {
   const [emailAuthMode, setEmailAuthMode] = useState<'signin' | 'signup'>('signin');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [signupConsent, setSignupConsent] = useState<SignupConsentState>(INITIAL_SIGNUP_CONSENT_STATE);
   const [emailAuthLoading, setEmailAuthLoading] = useState(false);
   const [emailAuthError, setEmailAuthError] = useState<string | null>(null);
 
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!emailInput || !passwordInput) return;
+    if (emailAuthMode === 'signup') {
+      if (!signupConsent.dateOfBirth) {
+        setEmailAuthError('Date of birth is required for age determination and DPDP child safety.');
+        return;
+      }
+      if (!signupConsent.termsAccepted || !signupConsent.privacyNoticeAcknowledged || !signupConsent.coreServiceConsent) {
+        setEmailAuthError('Please explicitly accept the Terms, Privacy Notice, and Core Service consent.');
+        return;
+      }
+    }
     setEmailAuthLoading(true);
     setEmailAuthError(null);
     try {
       if (emailAuthMode === 'signup') {
         await signUpWithEmail(emailInput, passwordInput);
+        try {
+          const { getFirebaseIdToken } = await import('../../lib/firebase.ts');
+          const idToken = await getFirebaseIdToken();
+          if (idToken) {
+            await fetch('/api/compliance/age/determine', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+              body: JSON.stringify({
+                dateOfBirth: signupConsent.dateOfBirth,
+                guardianEmail: signupConsent.guardianEmail || undefined,
+              }),
+            });
+            await fetch('/api/compliance/consents', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+              body: JSON.stringify({
+                termsAccepted: signupConsent.termsAccepted,
+                privacyNoticeAcknowledged: signupConsent.privacyNoticeAcknowledged,
+                coreServiceConsent: signupConsent.coreServiceConsent,
+                marketingEmailOptIn: signupConsent.marketingEmailOptIn,
+                marketingWhatsAppOptIn: signupConsent.marketingWhatsAppOptIn,
+              }),
+            });
+          }
+        } catch {
+          // Non-blocking fallback; user can review/manage consents in Privacy & Data Rights Center
+        }
       } else {
         await signInWithEmail(emailInput, passwordInput);
       }
       setShowEmailAuth(false);
       setEmailInput('');
       setPasswordInput('');
+      setSignupConsent(INITIAL_SIGNUP_CONSENT_STATE);
     } catch (err: unknown) {
       setEmailAuthError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
@@ -978,6 +1022,14 @@ export const SettingsView: React.FC = () => {
                           />
                         </div>
                       </div>
+
+                      {emailAuthMode === 'signup' && (
+                        <SignupConsentPanel
+                          value={signupConsent}
+                          onChange={setSignupConsent}
+                          isLightMode={theme === 'light'}
+                        />
+                      )}
 
                       <div className="flex justify-end gap-2 mt-1">
                         <ThemeButton

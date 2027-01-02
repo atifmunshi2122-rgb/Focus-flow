@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Award,
   BookOpen,
+  Camera,
   Droplets,
   Dumbbell,
   Flame,
@@ -57,6 +58,7 @@ import { ThemeBadge, ThemeButton, ThemeCard, ThemeSegmentedControl } from '../ui
 import HomeWorkoutHubView from './HomeWorkoutHubView.tsx';
 import { NutritionBudgetTab } from './NutritionBudgetTab.tsx';
 import { HealthSystemHub } from './system/HealthSystemHub.tsx';
+import { CameraWorkoutFullBodyPreview } from './system/CameraWorkoutFullBodyPreview.tsx';
 
 type FitnessSubTab = 'system' | 'diet' | 'home_workout' | 'workouts' | 'hiit' | 'daily' | 'body';
 
@@ -69,6 +71,7 @@ export const FitnessHubView: React.FC = () => {
   const soundVolume = settings?.soundVolume ?? 70;
 
   const [store, setStore] = useState<FitnessStore>(() => loadFitnessStore(uid));
+  const [cameraPreviewOpen, setCameraPreviewOpen] = useState(false);
   const [subTab, setSubTab] = useState<FitnessSubTab>(() =>
     loadFitnessStore(uid).phaseMode === 'exam_control' ? 'diet' : 'home_workout'
   );
@@ -558,27 +561,37 @@ export const FitnessHubView: React.FC = () => {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const nextSafe = !store.forearmSafeMode;
-              persistStore((s) => ({ ...s, forearmSafeMode: nextSafe }));
-              showToast(
-                nextSafe
-                  ? 'Forearm-Safe Filter ON — neutral-grip templates & wrist warnings active.'
-                  : 'Forearm-Safe Filter OFF — all standard gym templates visible.',
-                'info'
-              );
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border transition-colors ${
-              store.forearmSafeMode
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Forearm-Safe Filter: {store.forearmSafeMode ? 'ON' : 'OFF'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCameraPreviewOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border bg-sky-500/15 border-sky-400/40 text-sky-300 hover:bg-sky-500/25 transition-colors cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>Full-Body Camera Workout</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextSafe = !store.forearmSafeMode;
+                persistStore((s) => ({ ...s, forearmSafeMode: nextSafe }));
+                showToast(
+                  nextSafe
+                    ? 'Forearm-Safe Filter ON — neutral-grip templates & wrist warnings active.'
+                    : 'Forearm-Safe Filter OFF — all standard gym templates visible.',
+                  'info'
+                );
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold border transition-colors ${
+                store.forearmSafeMode
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                  : 'bg-[var(--ff-surface-muted)] border-[var(--ff-border-color)] text-[var(--ff-text-muted)]'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Forearm-Safe Filter: {store.forearmSafeMode ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
         </div>
 
         {store.phaseMode === 'exam_control' && (
@@ -1649,6 +1662,15 @@ export const FitnessHubView: React.FC = () => {
           </ThemeCard>
         </div>
       )}
+
+      <CameraWorkoutFullBodyPreview
+        open={cameraPreviewOpen}
+        onClose={() => setCameraPreviewOpen(false)}
+        onFallbackManual={() => {
+          setCameraPreviewOpen(false);
+          setSubTab('home_workout');
+        }}
+      />
     </div>
   );
 };

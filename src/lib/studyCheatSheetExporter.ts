@@ -5,7 +5,8 @@ function escapeHtml(text: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export interface ExamCheatSheetInput {
@@ -134,20 +135,22 @@ export function exportExamCheatSheet(input: ExamCheatSheetInput): {
   }
 
   if (typeof window !== 'undefined') {
-    const popup = window.open('', '_blank', 'noopener,noreferrer,width=900,height=720');
+    const safeHtml = html.replace(
+      '<head>',
+      `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">`
+    );
+    const blob = new Blob([safeHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const popup = window.open(url, '_blank', 'noopener,noreferrer,width=900,height=720');
     if (popup) {
-      popup.document.open();
-      popup.document.write(html);
-      popup.document.close();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       return { exported: true, itemCount, method: 'print_window' };
     }
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `exam-cheat-sheet-${input.subjectCode || 'all'}.html`;
+    a.download = `exam-cheat-sheet-${(input.subjectCode || 'all').replace(/[^a-zA-Z0-9_-]/g, '')}.html`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
     return { exported: true, itemCount, method: 'download' };
   }
 

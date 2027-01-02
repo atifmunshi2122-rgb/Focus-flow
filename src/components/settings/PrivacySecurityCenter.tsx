@@ -20,6 +20,7 @@ import {
 import { ThemeBadge, ThemeButton, ThemeCard, ThemeInput } from '../ui/ThemePrimitives.tsx';
 import { auth } from '../../lib/firebase.ts';
 import { useApp } from '../../context/AppContext.tsx';
+import { DataRightsCenterPanel } from '../legal/DataRightsCenterPanel.tsx';
 
 interface PrivacySettingsState {
   profileVisibility: 'public' | 'squadmates' | 'private';
@@ -270,6 +271,8 @@ export const PrivacySecurityCenter: React.FC<{ onOpenDataExport?: () => void }> 
       } else {
         throw new Error('Enter your password to reauthenticate.');
       }
+      // Force-refresh ID token so the server receives an updated cryptographic auth_time claim
+      await auth.currentUser.getIdToken(true);
       setReauthenticatedAt(Date.now());
       showToast('Reauthentication confirmed', 'success');
     } catch (err) {
@@ -288,7 +291,6 @@ export const PrivacySecurityCenter: React.FC<{ onOpenDataExport?: () => void }> 
         method: 'POST',
         body: JSON.stringify({
           confirmationPhrase: confirmPhrase,
-          reauthenticatedAt,
         }),
       });
       await clearClientStorageAfterAccountDeletion();
@@ -568,6 +570,9 @@ export const PrivacySecurityCenter: React.FC<{ onOpenDataExport?: () => void }> 
           </div>
         )}
       </ThemeCard>
+
+      {/* Decisions 22, 26, 27, 28, 32–37: Privacy & Data Rights Center, Consent Log, Guardian Dashboard & Virtual Coins Policy */}
+      <DataRightsCenterPanel onOpenDataExport={onOpenDataExport} />
 
       {/* Decision 1: Complete Permanent Account Deletion */}
       <ThemeCard className="p-4 border border-rose-500/40 bg-rose-500/5 space-y-3 text-xs">
